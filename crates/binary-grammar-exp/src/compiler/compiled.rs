@@ -39,6 +39,8 @@ fn op(o: Op) -> u8 {
         Op::And => 9,
         Op::Or => 10,
         Op::ByteAt => 11,
+        Op::ByteConcat => 12,
+        Op::BytePush => 13,
     }
 }
 struct Writer(Vec<u8>);
@@ -375,6 +377,9 @@ impl<'a> Reader<'a> {
                     9 => Op::And,
                     10 => Op::Or,
                     11 => Op::ByteAt,
+                    12 => Op::ByteConcat,
+                    13 => Op::BytePush,
+
                     _ => return Err("invalid IR operator".into()),
                 };
                 let a = self.expr(env, sigs, depth + 1)?;
@@ -382,7 +387,8 @@ impl<'a> Reader<'a> {
                 let valid = match o {
                     Op::Eq | Op::Ne => a.ty() == b.ty(),
                     Op::And | Op::Or => a.ty() == Ty::Bool && b.ty() == Ty::Bool,
-                    Op::ByteAt => a.ty() == Ty::Bytes && b.ty() == Ty::Int,
+                    Op::ByteAt | Op::BytePush => a.ty() == Ty::Bytes && b.ty() == Ty::Int,
+                    Op::ByteConcat => a.ty() == Ty::Bytes && b.ty() == Ty::Bytes,
                     _ => a.ty() == Ty::Int && b.ty() == Ty::Int,
                 };
                 if !valid {

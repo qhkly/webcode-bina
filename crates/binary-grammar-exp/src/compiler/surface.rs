@@ -102,7 +102,10 @@ impl Parser {
             self.expect("fn")?;
         }
         let mut name = self.name()?;
-        if matches!(name.as_str(), "bytes" | "byte_len" | "byte_at") {
+        if matches!(
+            name.as_str(),
+            "bytes" | "byte_len" | "byte_at" | "byte_concat" | "byte_push"
+        ) {
             return Err("reserved byte intrinsic name".into());
         }
         if imported {
@@ -289,13 +292,13 @@ impl Parser {
                 self.expect(")")?;
                 self.node("byte_len_op", &[("left", value)])
             }
-            "byte_at" if self.peek() == "(" => {
+            "byte_at" | "byte_concat" | "byte_push" if self.peek() == "(" => {
                 self.expect("(")?;
                 let value = self.expr(0)?;
                 self.expect(",")?;
                 let index = self.expr(0)?;
                 self.expect(")")?;
-                self.node("byte_at_op", &[("left", value), ("right", index)])
+                self.node(&format!("{t}_op"), &[("left", value), ("right", index)])
             }
             _ if matches!(self.peek(), "(" | ".") => {
                 let mut t = t;
@@ -489,6 +492,8 @@ pub(super) fn graph_with_predicates(
         ("bytes_lit", "bytes"),
         ("byte_len_op", "byte_length"),
         ("byte_at_op", "byte_at"),
+        ("byte_concat_op", "byte_concat"),
+        ("byte_push_op", "byte_push"),
     ] {
         if p.facts.iter().any(|f| f.ends_with(&format!(" {id}"))) {
             out.push_str(&format!("node {id} label \"{label}\"\n"));

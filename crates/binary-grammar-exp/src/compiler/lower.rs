@@ -238,7 +238,7 @@ impl<'a> Lower<'a> {
                 Ok(Expr::If(Box::new(c), Box::new(a), Box::new(b)))
             }
             "add" | "sub" | "mul" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "and" | "or"
-            | "byte_at" => {
+            | "byte_at" | "byte_concat" | "byte_push" => {
                 let a = self.sub(n, "left", depth)?;
                 let b = self.sub(n, "right", depth)?;
                 let k = match op.as_str() {
@@ -254,12 +254,16 @@ impl<'a> Lower<'a> {
                     "and" => Op::And,
                     "or" => Op::Or,
                     "byte_at" => Op::ByteAt,
+                    "byte_concat" => Op::ByteConcat,
+                    "byte_push" => Op::BytePush,
+
                     _ => unreachable!(),
                 };
                 let valid = match k {
                     Op::Eq | Op::Ne => a.ty() == b.ty(),
                     Op::And | Op::Or => a.ty() == Ty::Bool && b.ty() == Ty::Bool,
-                    Op::ByteAt => a.ty() == Ty::Bytes && b.ty() == Ty::Int,
+                    Op::ByteAt | Op::BytePush => a.ty() == Ty::Bytes && b.ty() == Ty::Int,
+                    Op::ByteConcat => a.ty() == Ty::Bytes && b.ty() == Ty::Bytes,
                     _ => a.ty() == Ty::Int && b.ty() == Ty::Int,
                 };
                 if !valid {

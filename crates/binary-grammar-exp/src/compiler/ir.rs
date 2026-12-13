@@ -97,6 +97,8 @@ pub(super) enum Op {
     And,
     Or,
     ByteAt,
+    ByteConcat,
+    BytePush,
 }
 /// A suspended interpreter frame. Function and binding IDs belong to the
 /// checked graph snapshot, not to memory addresses or machine instructions.
@@ -271,6 +273,8 @@ impl Expr {
             Self::Lit(Val::Bool(_)) => Ty::Bool,
             Self::Lit(Val::Bytes(_)) => Ty::Bytes,
             Self::ByteLen(_) => Ty::Int,
+            Self::Bin(Op::ByteConcat | Op::BytePush, _, _) => Ty::Bytes,
+
             Self::Bin(
                 Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::And | Op::Or,
                 _,
@@ -408,6 +412,26 @@ impl Expr {
                         a != b
                     }));
                 }
+                if matches!(op, Op::ByteConcat | Op::BytePush) {
+                    let Val::Bytes(left) = a else {
+                        return Err("expected Bytes".into());
+                    };
+                    let right = match (op, b) {
+                        (Op::ByteConcat, Val::Bytes(bytes)) => bytes,
+                        (Op::BytePush, Val::Int(n)) => {
+                            Bytes::new(&[u8::try_from(n).map_err(|_| "byte value out of range")?])?
+                        }
+                        _ => return Err("invalid byte construction operands".into()),
+                    };
+                    let len = left.as_slice().len() + right.as_slice().len();
+                    if len > Bytes::MAX_LEN {
+                        return Err("byte array limit exceeded".into());
+                    }
+                    let mut data = Vec::with_capacity(len);
+                    data.extend_from_slice(left.as_slice());
+                    data.extend_from_slice(right.as_slice());
+                    return Ok(Val::Bytes(Bytes(data.into())));
+                }
                 if matches!(op, Op::ByteAt) {
                     let (Val::Bytes(bytes), Val::Int(index)) = (a, b) else {
                         return Err("expected Bytes and Int".into());
@@ -471,6 +495,8 @@ impl Expr {
             Self::Lit(Val::Bool(n)) => n.to_string(),
             Self::Lit(Val::Bytes(b))=>format!("BinaBytes(vec!{:?})",b.as_slice()),
             Self::ByteLen(a)=>format!("({}).0.len() as i64",a.rust_for(native)),
+            Self::Bin(Op::ByteConcat,a,b)=>format!("bina_concat({}, {})",a.rust_for(native),b.rust_for(native)),
+            Self::Bin(Op::BytePush,a,b)=>format!("bina_concat({}, BinaBytes(vec![u8::try_from({}).expect(\"byte value out of range\")]))",a.rust_for(native),b.rust_for(native)),
             Self::Bin(Op::ByteAt,a,b)=>format!("{{let bytes={};let index={}; *bytes.0.get(usize::try_from(index).expect(\"byte index out of bounds\")).expect(\"byte index out of bounds\") as i64}}",a.rust_for(native),b.rust_for(native)),
             Self::If(c, a, b) => format!(
                 "(if {} {{ {} }} else {{ {} }})",
@@ -698,6 +724,11 @@ impl Executable {
         let mut out = String::from("#![allow(unused_variables, unused_parens, dead_code)]\n");
         if self.contains_bytes() {
             out.push_str(r#"#[derive(Clone, PartialEq, Eq)] struct BinaBytes(Vec<u8>);
+fn bina_concat(mut a:BinaBytes,b:BinaBytes)->BinaBytes{
+assert!(a.0.len()+b.0.len()<=65536,"byte array limit exceeded");
+a.0.extend_from_slice(&b.0);a
+}
+
 impl std::fmt::Display for BinaBytes{
 fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{write!(f,"0x")?;for b in &self.0{write!(f,"{b:02x}")?;}Ok(())}
 }

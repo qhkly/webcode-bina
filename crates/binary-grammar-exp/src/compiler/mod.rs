@@ -1,10 +1,12 @@
 //! Compiler API shared by the CLI and future IDE/MCP integrations.
 //! All functions are pure with respect to files, subprocesses and network.
+mod bootstrap_lexer;
 mod compiled;
 mod ir;
 mod lower;
 mod surface;
 use crate::{grammar::World, wml};
+pub use bootstrap_lexer::source_tokens_with_bina_lexer;
 pub use ir::{
     Bytes, DebugEvent, DebugFault, DebugFrame, DebugHook, ExecutionStats, FunctionSignature,
     Import, Ty, Val,

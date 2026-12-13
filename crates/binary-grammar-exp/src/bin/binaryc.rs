@@ -19,6 +19,9 @@ fn cli() -> R<()> {
     if a.len() < 2 {
         return Err("usage: bina check|run|graph|build <file.bina|file.wml|file.bnet|store-dir> [output]; bina store <file.bina|file.wml> <new-dir>; bina store-file <program> <new.bnet>; bina inspect <store-dir|file.bnet>; bina propose-int <store-dir> <statement-id> <expected-object-id> <value> <new-dir>".into());
     }
+    if matches!(a[0].as_str(), "network-stats" | "profile-run") && a.len() == 2 {
+        return observe_network(Path::new(&a[1]), a[0] == "profile-run");
+    }
     if a[0].starts_with("package-") {
         return package_cli(&a);
     }
@@ -195,6 +198,75 @@ fn cli() -> R<()> {
 }
 
 /// Local resident editor protocol; one bounded command per line.
+/// Read one bounded snapshot and bind all reported metrics to its bytes.
+fn observe_network(path: &Path, run: bool) -> R<()> {
+    use sha2::{Digest, Sha256};
+    const MAX_SNAPSHOT: u64 = 64 * 1024 * 1024;
+    if path.extension().and_then(|v| v.to_str()) != Some("bnet") {
+        return Err("observation requires a saved .bnet snapshot".into());
+    }
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_SNAPSHOT {
+        return Err("invalid or oversized network snapshot".into());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .map_err(|e| e.to_string())?
+        .take(MAX_SNAPSHOT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_SNAPSHOT {
+        return Err("network snapshot too large".into());
+    }
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let store = Store::from_checkpoint(&bytes).map_err(|e| e.to_string())?;
+    let world = persist::load(&store).map_err(|e| e.to_string())?;
+    let nodes = world.graph.node_count();
+    let links = world.graph.links().count();
+    println!("BINA-NETWORK-STATS 1");
+    println!("sha256 {digest}");
+    println!("snapshot_bytes {}", bytes.len());
+    println!("nodes {nodes}");
+    println!("links {links}");
+    if !run {
+        return Ok(());
+    }
+    // Compile separately: profile timing covers interpreter evaluation only.
+    let program = compiler::check_world(&world)?;
+    let start = std::time::Instant::now();
+    let (result, stats) = program.profile_run();
+    let elapsed = start.elapsed().as_nanos();
+    println!("BINA-EXECUTION-STATS 1");
+    println!("expressions {}", stats.expressions);
+    println!("calls {}", stats.calls);
+    println!("max_call_depth {}", stats.max_call_depth);
+    println!("peak_live_bindings {}", stats.peak_live_bindings);
+    println!("elapsed_ns {elapsed}");
+    let mut visits = stats.node_visits.into_iter().collect::<Vec<_>>();
+    visits.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    println!("visited_nodes {}", visits.len());
+    for (node, count) in visits.into_iter().take(32) {
+        println!("hot_node {} {count}", node.0);
+    }
+    match result {
+        Ok(value) => {
+            println!("result {value}");
+            println!("status passed");
+            Ok(())
+        }
+        Err(error) => {
+            let message = error
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(256)
+                .collect::<String>();
+            println!("error {message}");
+            println!("status failed");
+            Err(error)
+        }
+    }
+}
+
 /// Synchronous debugger: the interpreter remains suspended inside the
 /// observer while commands inspect its actual call frames.
 fn debug_session(program: &compiler::Program, located: bool) -> R<()> {

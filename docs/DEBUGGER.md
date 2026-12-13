@@ -95,3 +95,40 @@ node discovery, node breakpoint, correct function/depth/node, exact
 64-bit parameter value and same innermost error node, clear breakpoint,
 unchanged graph; v1 session regression and full workspace tests
 67/67 Rust plus 2/2 MCP passed on macOS.
+
+## Resource observation (first stage)
+
+`bina network-stats program.bnet` reads a single saved, checksummed
+snapshot, limited to 64 MiB, and reports its SHA-256, exact file size,
+physical graph node count and directed link count. It does not run or
+modify the program. All statistics refer to the loaded bytes, not a
+subsequent read of the path.
+
+`bina profile-run program.bnet` adds opt-in counters to the same checked
+interpreter used by normal execution. It reports:
+
+- expressions: expression evaluations entered, excluding location wrappers;
+- calls: function bodies entered, excluding the main entry body;
+- max_call_depth: nested function calls, main at depth zero;
+- peak_live_bindings: maximum number of lexical bindings in active frames
+  at expression boundaries, excluding temporaries and pending arguments;
+- elapsed_ns: instrumented interpreter wall-clock duration, excluding
+  snapshot loading and compilation; not an uninstrumented benchmark;
+- visited_nodes: distinct executed source expression node IDs;
+- hot_node: up to 32 most frequently visited nodes, ordered by count then ID.
+
+The profile uses no interactive debug snapshots and does not change normal
+run behavior. It has a separate one-million-expression budget in addition
+to existing call limits. Runtime failures retain partial counters and a
+bounded error message, then exit nonzero. Compilation failures do not
+produce a complete execution report. Both commands reject non-BNET inputs
+and oversized or corrupt snapshots. They do not execute native packages.
+
+These are logical graph and interpreter measurements, not actual heap
+allocation bytes, CPU time, native stack usage, RSS, or a leak detector.
+Physical memory profiling, allocation attribution, graph state diffs,
+native instrumentation and desktop/MCP resource views remain future work.
+
+Acceptance: exact SHA-256/bytes and graph counts, 13 expressions/1 call/
+3 live bindings and result 22, recursive call and binding counts, skipped
+short-circuit branch, failure counters, and unchanged source snapshot.

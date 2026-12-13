@@ -5,7 +5,10 @@ mod ir;
 mod lower;
 mod surface;
 use crate::{grammar::World, wml};
-pub use ir::{DebugEvent, DebugFault, DebugFrame, DebugHook, FunctionSignature, Import, Ty, Val};
+pub use ir::{
+    DebugEvent, DebugFault, DebugFrame, DebugHook, ExecutionStats, FunctionSignature, Import, Ty,
+    Val,
+};
 type R<T> = Result<T, String>;
 
 /// Opaque checked program: only the validator can construct it.
@@ -17,6 +20,11 @@ impl Program {
     }
     pub fn run(&self) -> R<Val> {
         self.0.run()
+    }
+    /// Measure the interpreter directly, without debugger snapshots or pauses.
+    /// The instrumented run has its own one-million-expression budget.
+    pub fn profile_run(&self) -> (R<Val>, ExecutionStats) {
+        self.0.profile_run()
     }
     /// Invoke the same interpreter as run(), with a synchronous observation
     /// hook. Returning Err from the hook aborts execution; no speculative replay.

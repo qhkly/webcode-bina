@@ -119,6 +119,33 @@ impl DebugContext<'_> {
         result
     }
 }
+/// Opt-in interpreter counters. Counts logical lexical bindings, not
+/// allocation bytes, native stack usage, or operating-system RSS.
+#[derive(Debug, Default)]
+pub struct ExecutionStats {
+    pub expressions: u64,
+    pub calls: u64,
+    pub max_call_depth: usize,
+    pub peak_live_bindings: usize,
+    pub node_visits: BTreeMap<NodeId, u64>,
+    suspended_bindings: usize,
+}
+impl ExecutionStats {
+    fn observe(&mut self, node: Option<NodeId>, depth: usize, bindings: usize) -> R<()> {
+        if self.expressions >= 1_000_000 {
+            return Err("profile expression budget exceeded".into());
+        }
+        self.expressions += 1;
+        self.max_call_depth = self.max_call_depth.max(depth);
+        self.peak_live_bindings = self
+            .peak_live_bindings
+            .max(self.suspended_bindings + bindings);
+        if let Some(node) = node {
+            *self.node_visits.entry(node).or_default() += 1;
+        }
+        Ok(())
+    }
+}
 impl Expr {
     fn kind(&self) -> &'static str {
         match self {
@@ -201,12 +228,16 @@ impl Expr {
         depth: usize,
         fuel: &mut usize,
         debug: &mut Option<DebugContext<'_>>,
+        profile: &mut Option<ExecutionStats>,
     ) -> R<Val> {
         if let Self::Located(node, expr) = self {
+            if let Some(stats) = profile {
+                stats.observe(Some(*node), depth, env.len())?;
+            }
             if let Some(observer) = debug {
                 observer.observe(env, expr.kind(), Some(*node), *fuel)?;
             }
-            let result = expr.eval_inner(env, functions, depth, fuel, debug);
+            let result = expr.eval_inner(env, functions, depth, fuel, debug, profile);
             if let (Err(message), Some(observer)) = (&result, debug) {
                 if observer.fault.is_none() && !observer.hook_failed {
                     observer.fault = Some(DebugFault {
@@ -219,10 +250,13 @@ impl Expr {
             }
             return result;
         }
+        if let Some(stats) = profile {
+            stats.observe(None, depth, env.len())?;
+        }
         if let Some(observer) = debug {
             observer.observe(env, self.kind(), None, *fuel)?;
         }
-        self.eval_inner(env, functions, depth, fuel, debug)
+        self.eval_inner(env, functions, depth, fuel, debug, profile)
     }
     fn eval_inner(
         &self,
@@ -231,6 +265,7 @@ impl Expr {
         depth: usize,
         fuel: &mut usize,
         debug: &mut Option<DebugContext<'_>>,
+        profile: &mut Option<ExecutionStats>,
     ) -> R<Val> {
         match self {
             Self::Located(..) => unreachable!("locations handled by eval"),
@@ -238,7 +273,7 @@ impl Expr {
                 let f = functions.get(id).ok_or("missing checked function")?;
                 let mut callee = BTreeMap::new();
                 for ((param, _), arg) in f.params.iter().zip(args) {
-                    let val = arg.eval(env, functions, depth, fuel, debug)?;
+                    let val = arg.eval(env, functions, depth, fuel, debug, profile)?;
                     callee.insert(*param, val);
                 }
                 if depth >= MAX_DEPTH || *fuel == 0 {
@@ -256,7 +291,16 @@ impl Expr {
                         .clone_from(env);
                     observer.enter(*id);
                 }
-                let result = f.body.eval(&mut callee, functions, depth + 1, fuel, debug);
+                if let Some(stats) = profile {
+                    stats.calls += 1;
+                    stats.suspended_bindings += env.len();
+                }
+                let result = f
+                    .body
+                    .eval(&mut callee, functions, depth + 1, fuel, debug, profile);
+                if let Some(stats) = profile {
+                    stats.suspended_bindings -= env.len();
+                }
                 if let Some(observer) = debug {
                     observer.leave();
                 }
@@ -267,33 +311,33 @@ impl Expr {
                 .copied()
                 .ok_or("unbound runtime variable".into()),
             Self::Let(id, init, body) => {
-                let value = init.eval(env, functions, depth, fuel, debug)?;
+                let value = init.eval(env, functions, depth, fuel, debug, profile)?;
                 if env.contains_key(id) {
                     return Err("duplicate active binding".into());
                 }
                 env.insert(*id, value);
-                let result = body.eval(env, functions, depth, fuel, debug);
+                let result = body.eval(env, functions, depth, fuel, debug, profile);
                 env.remove(id);
                 result
             }
             Self::Lit(v) => Ok(*v),
-            Self::If(c, a, b) => match c.eval(env, functions, depth, fuel, debug)? {
-                Val::Bool(true) => a.eval(env, functions, depth, fuel, debug),
-                Val::Bool(false) => b.eval(env, functions, depth, fuel, debug),
+            Self::If(c, a, b) => match c.eval(env, functions, depth, fuel, debug, profile)? {
+                Val::Bool(true) => a.eval(env, functions, depth, fuel, debug, profile),
+                Val::Bool(false) => b.eval(env, functions, depth, fuel, debug, profile),
                 _ => Err("invalid condition".into()),
             },
             Self::Bin(op, a, b) => {
-                let a = a.eval(env, functions, depth, fuel, debug)?;
+                let a = a.eval(env, functions, depth, fuel, debug, profile)?;
                 // Boolean operators are short-circuiting in both backends.
                 match (op, a) {
                     (Op::And, Val::Bool(false)) => return Ok(Val::Bool(false)),
                     (Op::Or, Val::Bool(true)) => return Ok(Val::Bool(true)),
                     (Op::And | Op::Or, Val::Bool(_)) => {
-                        return b.eval(env, functions, depth, fuel, debug)
+                        return b.eval(env, functions, depth, fuel, debug, profile)
                     }
                     _ => {}
                 }
-                let b = b.eval(env, functions, depth, fuel, debug)?;
+                let b = b.eval(env, functions, depth, fuel, debug, profile)?;
                 if matches!(op, Op::Eq | Op::Ne) {
                     return Ok(Val::Bool(if matches!(op, Op::Eq) {
                         a == b
@@ -435,7 +479,27 @@ impl Executable {
             0,
             &mut fuel,
             &mut None,
+            &mut None,
         )
+    }
+    pub fn profile_run(&self) -> (R<Val>, ExecutionStats) {
+        if !self.imports.is_empty() {
+            return (
+                Err("program has unresolved package imports".into()),
+                ExecutionStats::default(),
+            );
+        }
+        let mut fuel = MAX_CALLS;
+        let mut profile = Some(ExecutionStats::default());
+        let result = self.main.eval(
+            &mut BTreeMap::new(),
+            &self.functions,
+            0,
+            &mut fuel,
+            &mut None,
+            &mut profile,
+        );
+        (result, profile.unwrap_or_default())
     }
     pub fn debug_run<'a>(&self, hook: &'a mut DebugHook<'a>) -> R<Val> {
         self.debug_run_with_fault(hook).0
@@ -465,6 +529,7 @@ impl Executable {
             0,
             &mut fuel,
             &mut debug,
+            &mut None,
         );
         (result, debug.and_then(|d| d.fault))
     }
@@ -509,8 +574,14 @@ impl Executable {
             env.insert(*param, *arg);
         }
         let mut fuel = MAX_CALLS - 1;
-        f.body
-            .eval(&mut env, &self.functions, 1, &mut fuel, &mut None)
+        f.body.eval(
+            &mut env,
+            &self.functions,
+            1,
+            &mut fuel,
+            &mut None,
+            &mut None,
+        )
     }
     fn emit_rust_functions(&self) -> String {
         fn ty(t: Ty) -> &'static str {

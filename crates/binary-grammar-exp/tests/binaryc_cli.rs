@@ -621,3 +621,80 @@ fn debugger_locates_exact_graph_node_and_innermost_runtime_fault() {
     assert_eq!(fs::read(&graph).unwrap(), before);
     fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn network_and_profile_measure_exact_snapshot_without_editing() {
+    use sha2::{Digest, Sha256};
+    let d = dir();
+    let src=source(&d,"fn helper(x: Int) -> Int { let y: Int = x + 2; y * 3 } fn main() -> Int { let base: Int = 5; helper(base) + 1 }");
+    let graph = d.join("profile.bnet");
+    ok(&["store-file", &src, graph.to_str().unwrap()]);
+    let path = graph.to_str().unwrap();
+    let before = fs::read(&graph).unwrap();
+    let digest = format!("{:x}", Sha256::digest(&before));
+    let graph_info = out(&ok(&["inspect", path]));
+    let first = graph_info.lines().next().unwrap();
+    let (nodes, links) = first.split_once(" links=").unwrap();
+    let nodes = nodes.strip_prefix("nodes=").unwrap();
+    let network = out(&ok(&["network-stats", path]));
+    assert_eq!(network,format!("BINA-NETWORK-STATS 1\nsha256 {digest}\nsnapshot_bytes {}\nnodes {nodes}\nlinks {links}",before.len()));
+    let profile = out(&ok(&["profile-run", path]));
+    assert!(profile.starts_with(&network));
+    assert!(profile.contains("\ncalls 1\nmax_call_depth 1\npeak_live_bindings 3\n"));
+    let expression_count: usize = profile
+        .lines()
+        .find_map(|l| l.strip_prefix("expressions "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(expression_count, 13);
+    assert!(profile.ends_with("result 22\nstatus passed"));
+    let visits: u64 = profile
+        .lines()
+        .filter_map(|l| l.strip_prefix("hot_node "))
+        .map(|l| l.split_whitespace().last().unwrap().parse::<u64>().unwrap())
+        .sum();
+    assert_eq!(visits, expression_count as u64);
+    assert_eq!(fs::read(&graph).unwrap(), before);
+    assert!(!invoke(&["profile-run", &src]).status.success());
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn profile_counts_only_executed_branches_and_keeps_failure_metrics() {
+    use binary_grammar_exp::compiler;
+    let p = compiler::check_source(
+        "fn f(n: Int) -> Int { if n == 0 { 0 } else { f(n - 1) + 1 } } fn main() -> Int { f(3) }",
+    )
+    .unwrap();
+    let (result, stats) = p.profile_run();
+    assert_eq!(result.unwrap(), compiler::Val::Int(3));
+    assert_eq!(stats.calls, 4);
+    assert_eq!(stats.max_call_depth, 4);
+    assert_eq!(stats.peak_live_bindings, 4);
+    assert_eq!(stats.node_visits.values().sum::<u64>(), stats.expressions);
+    assert!(stats.node_visits.values().any(|n| *n == 4));
+
+    let p = compiler::check_source("fn main() -> Bool { false && (9223372036854775807 + 1 == 0) }")
+        .unwrap();
+    let (result, stats) = p.profile_run();
+    assert_eq!(result.unwrap(), compiler::Val::Bool(false));
+    assert_eq!(stats.expressions, 2);
+    assert_eq!(stats.calls, 0);
+    assert_eq!(stats.peak_live_bindings, 0);
+    assert_eq!(stats.node_visits.len(), 2);
+
+    let d = dir();
+    let src = source(
+        &d,
+        "fn overflow(x: Int) -> Int { x + 1 } fn main() -> Int { overflow(9223372036854775807) }",
+    );
+    let graph = d.join("error.bnet");
+    ok(&["store-file", &src, graph.to_str().unwrap()]);
+    let failed = invoke(&["profile-run", graph.to_str().unwrap()]);
+    assert!(!failed.status.success());
+    let report = out(&failed);
+    assert!(report.contains("\ncalls 1\nmax_call_depth 1\npeak_live_bindings 1\n"));
+    assert!(report.ends_with("error integer overflow\nstatus failed"));
+    fs::remove_dir_all(d).unwrap();
+}

@@ -16,3 +16,7 @@ Open language and tooling; separate closed-source AI Studio. No proprietary acco
 ## Bootstrap implementation strategy
 
 See [progressive self-hosting](docs/BOOTSTRAP.md). Rust hosts the first compiler; replace independently testable components with Bina gradually, rather than requiring self-hosting from day one.
+
+## Human and AI co-development
+
+See [product plan and acceptance gates](docs/PRODUCT-PLAN.md). Deliver an early read-only graph inspection and IDE/MCP vertical slice rather than postponing AI-facing capabilities until the full language is complete.

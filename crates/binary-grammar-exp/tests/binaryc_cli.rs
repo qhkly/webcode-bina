@@ -238,7 +238,7 @@ fn shared_compiler_api_checks_independent_call_frames() {
 }
 
 #[test]
-fn function_type_arity_scope_and_recursion_errors_are_rejected() {
+fn function_type_arity_and_scope_errors_are_rejected() {
     use binary_grammar_exp::compiler::check_source;
     for s in [
         "fn main() -> Int { f(true) } fn f(a: Int) -> Int { a }",
@@ -247,8 +247,6 @@ fn function_type_arity_scope_and_recursion_errors_are_rejected() {
         "fn main() -> Int { 0 } fn f(a: Int) -> Bool { a }",
         "fn main() -> Int { let x: Int = 1; f() } fn f() -> Int { x }",
         "fn main() -> Int { missing() }",
-        "fn main() -> Int { f(1) } fn f(x: Int) -> Int { f(x) }",
-        "fn main() -> Int { a() } fn a() -> Int { b() } fn b() -> Int { a() }",
         "fn main() -> Int { 0 } fn f(x: Int,x: Int) -> Int { x }",
     ] {
         assert!(check_source(s).is_err(), "accepted: {s}");
@@ -272,4 +270,65 @@ fn malformed_function_graph_does_not_bypass_scope_or_order() {
     let id = line.split_whitespace().nth(2).unwrap();
     let bad = format!("{g}\nfact forged: {id} target_role main\n");
     assert!(check_world(&parse_graph(&bad).unwrap()).is_err());
+}
+
+#[test]
+fn recursive_calls_from_persisted_graph_match_native() {
+    let d = dir();
+    let p=source(&d,"fn main() -> Int { fact(5) } fn fact(n: Int) -> Int { if n == 0 { 1 } else { n * fact(n - 1) } }");
+    let store = d.join("store");
+    let store = store.to_str().unwrap();
+    ok(&["store", &p, store]);
+    fs::remove_file(p).unwrap();
+    assert_eq!(out(&ok(&["run", store])), "120");
+    let exe = d.join(if cfg!(windows) {
+        "recursive.exe"
+    } else {
+        "recursive"
+    });
+    ok(&["build", store, exe.to_str().unwrap()]);
+    let result = Command::new(&exe).output().unwrap();
+    assert!(result.status.success());
+    assert_eq!(out(&result), "120");
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn mutual_recursion_and_compile_size() {
+    use binary_grammar_exp::compiler::{check_source, Val};
+    let p=check_source("fn main() -> Bool { even(10) } fn even(n: Int) -> Bool { if n == 0 { true } else { odd(n - 1) } } fn odd(n: Int) -> Bool { if n == 0 { false } else { even(n - 1) } }").unwrap();
+    assert_eq!(p.run().unwrap(), Val::Bool(true));
+    assert_eq!(p.emit_rust().matches("fn function_").count(), 2);
+    assert!(p.emit_rust().len() < 2500);
+}
+
+#[test]
+fn recursive_depth_and_total_calls_are_bounded_in_both_engines() {
+    let d = dir();
+    for (i,s) in [
+        "fn main() -> Int { f(32) } fn f(n: Int) -> Int { if n == 0 { 0 } else { f(n - 1) } }",
+        "fn main() -> Int { f(13) } fn f(n: Int) -> Int { if n == 0 { 1 } else { f(n - 1) + f(n - 1) } }",
+    ].iter().enumerate(){
+        let p=source(&d,s);
+        ok(&["check",&p]);
+        let r=invoke(&["run",&p]);
+        assert!(!r.status.success());
+        assert!(String::from_utf8_lossy(&r.stderr).contains("call budget exceeded"));
+        let exe=d.join(format!("budget{i}{}",if cfg!(windows){".exe"}else{""}));
+        ok(&["build",&p,exe.to_str().unwrap()]);
+        let r=Command::new(&exe).output().unwrap();
+        assert!(!r.status.success());
+        assert!(String::from_utf8_lossy(&r.stderr).contains("call budget exceeded"));
+    }
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn last_permitted_recursive_frame_succeeds() {
+    use binary_grammar_exp::compiler::{check_source, Val};
+    let p = check_source(
+        "fn main() -> Int { f(31) } fn f(n: Int) -> Int { if n == 0 { 42 } else { f(n - 1) } }",
+    )
+    .unwrap();
+    assert_eq!(p.run().unwrap(), Val::Int(42));
 }

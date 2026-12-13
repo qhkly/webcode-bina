@@ -1,6 +1,6 @@
 //! Deterministic graph validation and lowering.
 use super::{
-    ir::{Expr, Op, Ty, Val},
+    ir::{Executable, Expr, Function, Op, Ty, Val},
     R,
 };
 use crate::{
@@ -14,7 +14,7 @@ pub(super) struct Lower<'a> {
     fields: BTreeMap<(NodeId, NodeId), Vec<Option<NodeId>>>,
     active: BTreeSet<NodeId>,
     bindings: BTreeMap<NodeId, Ty>,
-    active_functions: BTreeSet<NodeId>,
+    signatures: BTreeMap<NodeId, (Vec<(NodeId, Ty)>, Ty)>,
     budget: usize,
     labels: BTreeMap<NodeId, Vec<String>>,
 }
@@ -49,7 +49,7 @@ impl<'a> Lower<'a> {
             fields,
             active: BTreeSet::new(),
             bindings: BTreeMap::new(),
-            active_functions: BTreeSet::new(),
+            signatures: BTreeMap::new(),
             budget: 4096,
             labels,
         })
@@ -104,36 +104,44 @@ impl<'a> Lower<'a> {
         }
         Ok(out)
     }
-    fn function(&mut self, id: NodeId, depth: usize) -> R<(Vec<(NodeId, Ty)>, Expr)> {
-        if depth >= 128 || !self.active_functions.insert(id) {
-            return Err("recursive functions not supported in this preview".into());
+    fn signature(&self, id: NodeId) -> R<(Vec<(NodeId, Ty)>, Ty)> {
+        if self.label(self.get(id, "op")?)? != "function" {
+            return Err("invalid function target".into());
         }
-        let saved = std::mem::take(&mut self.bindings);
-        let result = (|| {
-            if self.label(self.get(id, "op")?)? != "function" {
-                return Err("invalid function target".into());
+        let mut seen = BTreeSet::new();
+        let mut params = vec![];
+        for param in self.list(self.get(id, "parameters")?)? {
+            let ty = match self.label(self.get(param, "type")?)?.as_str() {
+                "IntType" => Ty::Int,
+                "BoolType" => Ty::Bool,
+                _ => return Err("unknown parameter type".into()),
+            };
+            if !seen.insert(param) {
+                return Err("duplicate parameter identity".into());
             }
-            let mut params = vec![];
-            for param in self.list(self.get(id, "parameters")?)? {
-                let ty = match self.label(self.get(param, "type")?)?.as_str() {
-                    "IntType" => Ty::Int,
-                    "BoolType" => Ty::Bool,
-                    _ => return Err("unknown parameter type".into()),
-                };
-                if self.bindings.insert(param, ty).is_some() {
-                    return Err("duplicate parameter identity".into());
-                }
-                params.push((param, ty));
-            }
-            let body = self.sub(id, "body", depth)?;
-            if self.label(self.get(id, "returns")?)? != format!("{:?}Type", body.ty()) {
-                return Err("type error: function return type".into());
-            }
-            Ok((params, body))
-        })();
-        self.bindings = saved;
-        self.active_functions.remove(&id);
-        result
+            params.push((param, ty));
+        }
+        let ret = match self.label(self.get(id, "returns")?)?.as_str() {
+            "IntType" => Ty::Int,
+            "BoolType" => Ty::Bool,
+            _ => return Err("unknown return type".into()),
+        };
+        Ok((params, ret))
+    }
+    fn function(&mut self, id: NodeId) -> R<Function> {
+        let (params, ret) = self
+            .signatures
+            .get(&id)
+            .cloned()
+            .ok_or("missing function signature")?;
+        self.bindings = params.iter().copied().collect();
+        let body = self.sub(id, "body", 0);
+        self.bindings.clear();
+        let body = body?;
+        if body.ty() != ret {
+            return Err("type error: function return type".into());
+        }
+        Ok(Function { params, body })
     }
     fn inner(&mut self, n: NodeId, depth: usize) -> R<Expr> {
         let op = self.label(self.get(n, "op")?)?;
@@ -187,18 +195,16 @@ impl<'a> Lower<'a> {
                 for arg in self.list(self.get(n, "arguments")?)? {
                     args.push(self.lower(arg, depth + 1)?)
                 }
-                let (params, body) = self.function(id, depth + 1)?;
+                let (params, ret) = self.signatures.get(&id).ok_or("unknown function target")?;
                 if params.len() != args.len() {
                     return Err("function arity mismatch".into());
                 }
-                let mut pairs = vec![];
-                for ((param, ty), arg) in params.into_iter().zip(args) {
-                    if ty != arg.ty() {
+                for ((_, ty), arg) in params.iter().zip(&args) {
+                    if *ty != arg.ty() {
                         return Err("type error: function argument".into());
                     }
-                    pairs.push((param, arg));
                 }
-                Ok(Expr::Call(pairs, Box::new(body)))
+                Ok(Expr::Call(id, *ret, args))
             }
             "if" => {
                 let c = self.sub(n, "condition", depth)?;
@@ -228,7 +234,7 @@ impl<'a> Lower<'a> {
             _ => Err(format!("unknown operation: {op}")),
         }
     }
-    pub(super) fn program(&mut self) -> R<Expr> {
+    pub(super) fn program(&mut self) -> R<Executable> {
         let main = self.resolve("main")?;
         // Legacy WML entry has no function marker. New programs check every declared function.
         if let Resolution::Unique(role) = self.world.resolve("op") {
@@ -241,16 +247,24 @@ impl<'a> Lower<'a> {
                         (p == role && v.contains(&Some(function_op))).then_some(id)
                     })
                     .collect();
+                for &id in &funcs {
+                    let sig = self.signature(id)?;
+                    self.signatures.insert(id, sig);
+                }
+                let mut functions = BTreeMap::new();
                 for id in funcs {
                     if id != main {
-                        self.function(id, 0)?;
+                        functions.insert(id, self.function(id)?);
                     }
                 }
-                let (params, body) = self.function(main, 0)?;
-                if !params.is_empty() {
+                let f = self.function(main)?;
+                if !f.params.is_empty() {
                     return Err("main must have no parameters".into());
                 }
-                return Ok(body);
+                return Ok(Executable {
+                    main: f.body,
+                    functions,
+                });
             }
         }
         let root = self.get(main, "body")?;
@@ -263,6 +277,9 @@ impl<'a> Lower<'a> {
                 }
             }
         }
-        Ok(expr)
+        Ok(Executable {
+            main: expr,
+            functions: BTreeMap::new(),
+        })
     }
 }

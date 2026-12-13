@@ -8,7 +8,7 @@ pub use ir::{Ty, Val};
 type R<T> = Result<T, String>;
 
 /// Opaque checked program: only the validator can construct it.
-pub struct Program(ir::Expr);
+pub struct Program(ir::Executable);
 impl Program {
     pub fn ty(&self) -> Ty {
         self.0.ty()
@@ -18,10 +18,7 @@ impl Program {
     }
     /// Transitional AOT backend. No graph-provided text is interpolated as Rust code.
     pub fn emit_rust(&self) -> String {
-        format!(
-            "fn main() {{ let value = {}; println!(\"{{}}\", value); }}",
-            self.0.rust()
-        )
+        self.0.emit_rust()
     }
 }
 pub fn source_to_graph(source: &str) -> R<String> {

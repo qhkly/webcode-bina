@@ -1,0 +1,296 @@
+//! Deterministic graph validation and lowering.
+use super::{
+    ir::{Executable, Expr, Function, Op, Ty, Val},
+    R,
+};
+use crate::{
+    grammar::{Resolution, World},
+    semantics,
+};
+use binary_core::NodeId;
+use std::collections::{BTreeMap, BTreeSet};
+pub(super) struct Lower<'a> {
+    world: &'a World,
+    fields: BTreeMap<(NodeId, NodeId), Vec<Option<NodeId>>>,
+    active: BTreeSet<NodeId>,
+    bindings: BTreeMap<NodeId, Ty>,
+    signatures: BTreeMap<NodeId, (Vec<(NodeId, Ty)>, Ty)>,
+    budget: usize,
+    labels: BTreeMap<NodeId, Vec<String>>,
+}
+impl<'a> Lower<'a> {
+    pub(super) fn new(world: &'a World) -> R<Self> {
+        let mut fields: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for stmt in world.all_statements() {
+            if !semantics::is_current(world, stmt) {
+                continue;
+            }
+            let f = world.cached_fact(stmt).map_err(|_| "malformed fact")?;
+            let plain = !f.is_negated()
+                && f.scopes.is_empty()
+                && f.conditions.is_empty()
+                && f.time.is_none()
+                && f.place.is_none();
+            fields
+                .entry((f.subject, f.base_predicate()))
+                .or_default()
+                .push(plain.then_some(f.object));
+        }
+        let mut labels: BTreeMap<NodeId, Vec<String>> = BTreeMap::new();
+        for (k, n) in world.label_bindings() {
+            let s = world.label_display(&k).unwrap_or(k);
+            let e = labels.entry(n).or_default();
+            if !e.contains(&s) {
+                e.push(s);
+            }
+        }
+        Ok(Self {
+            world,
+            fields,
+            active: BTreeSet::new(),
+            bindings: BTreeMap::new(),
+            signatures: BTreeMap::new(),
+            budget: 4096,
+            labels,
+        })
+    }
+    fn resolve(&self, s: &str) -> R<NodeId> {
+        match self.world.resolve(s) {
+            Resolution::Unique(n) => Ok(n),
+            _ => Err(format!("unknown or ambiguous symbol: {s}")),
+        }
+    }
+    fn label(&self, n: NodeId) -> R<String> {
+        match self.labels.get(&n).map(Vec::as_slice) {
+            Some([s]) if self.resolve(s)? == n => Ok(s.clone()),
+            _ => Err(format!("ambiguous or missing label on {n:?}")),
+        }
+    }
+    fn get(&self, n: NodeId, p: &str) -> R<NodeId> {
+        let role = self.resolve(p)?;
+        match self.fields.get(&(n, role)).map(Vec::as_slice) {
+            Some([Some(v)]) => Ok(*v),
+            _ => Err(format!(
+                "missing, conflicting or contextual field {p} on {n:?}"
+            )),
+        }
+    }
+    fn sub(&mut self, n: NodeId, p: &str, depth: usize) -> R<Expr> {
+        let v = self.get(n, p)?;
+        self.lower(v, depth + 1)
+    }
+    fn lower(&mut self, n: NodeId, depth: usize) -> R<Expr> {
+        if self.budget == 0 || depth >= 128 {
+            return Err("graph compilation budget".into());
+        }
+        self.budget -= 1;
+        if !self.active.insert(n) {
+            return Err("cycle in expression".into());
+        }
+        let result = self.inner(n, depth);
+        self.active.remove(&n);
+        result
+    }
+    fn list(&self, mut n: NodeId) -> R<Vec<NodeId>> {
+        let nil = self.resolve("empty-list")?;
+        let mut seen = BTreeSet::new();
+        let mut out = vec![];
+        while n != nil {
+            if out.len() >= 32 || !seen.insert(n) {
+                return Err("invalid or cyclic argument/parameter list".into());
+            }
+            out.push(self.get(n, "item")?);
+            n = self.get(n, "next")?;
+        }
+        Ok(out)
+    }
+    fn signature(&self, id: NodeId) -> R<(Vec<(NodeId, Ty)>, Ty)> {
+        if self.label(self.get(id, "op")?)? != "function" {
+            return Err("invalid function target".into());
+        }
+        let mut seen = BTreeSet::new();
+        let mut params = vec![];
+        for param in self.list(self.get(id, "parameters")?)? {
+            let ty = match self.label(self.get(param, "type")?)?.as_str() {
+                "IntType" => Ty::Int,
+                "BoolType" => Ty::Bool,
+                _ => return Err("unknown parameter type".into()),
+            };
+            if !seen.insert(param) {
+                return Err("duplicate parameter identity".into());
+            }
+            params.push((param, ty));
+        }
+        let ret = match self.label(self.get(id, "returns")?)?.as_str() {
+            "IntType" => Ty::Int,
+            "BoolType" => Ty::Bool,
+            _ => return Err("unknown return type".into()),
+        };
+        Ok((params, ret))
+    }
+    fn function(&mut self, id: NodeId) -> R<Function> {
+        let (params, ret) = self
+            .signatures
+            .get(&id)
+            .cloned()
+            .ok_or("missing function signature")?;
+        self.bindings = params.iter().copied().collect();
+        let body = self.sub(id, "body", 0);
+        self.bindings.clear();
+        let body = body?;
+        if body.ty() != ret {
+            return Err("type error: function return type".into());
+        }
+        Ok(Function { params, body })
+    }
+    fn inner(&mut self, n: NodeId, depth: usize) -> R<Expr> {
+        let op = self.label(self.get(n, "op")?)?;
+        match op.as_str() {
+            "int" => Ok(Expr::Lit(Val::Int(
+                self.label(self.get(n, "value")?)?
+                    .parse()
+                    .map_err(|_| "invalid i64 literal")?,
+            ))),
+            "bool" => Ok(Expr::Lit(Val::Bool(
+                match self.label(self.get(n, "value")?)?.as_str() {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err("invalid Bool literal".into()),
+                },
+            ))),
+            "ref" => {
+                let id = self.get(n, "binding")?;
+                let ty = self
+                    .bindings
+                    .get(&id)
+                    .copied()
+                    .ok_or("reference outside lexical scope")?;
+                Ok(Expr::Ref(id, ty))
+            }
+            "let" => {
+                let id = self.get(n, "binding")?;
+                let ty = match self.label(self.get(id, "type")?)?.as_str() {
+                    "IntType" => Ty::Int,
+                    "BoolType" => Ty::Bool,
+                    _ => return Err("unknown binding type".into()),
+                };
+                let init = self.sub(n, "init", depth)?;
+                if init.ty() != ty {
+                    return Err("type error: variable initializer".into());
+                }
+                if self.bindings.contains_key(&id) {
+                    return Err("duplicate active binding identity".into());
+                }
+                self.bindings.insert(id, ty);
+                let body = self.sub(n, "body", depth);
+                self.bindings.remove(&id);
+                Ok(Expr::Let(id, Box::new(init), Box::new(body?)))
+            }
+            "call" => {
+                let id = self.get(n, "target")?;
+                if id == self.resolve("main")? {
+                    return Err("main is not callable".into());
+                }
+                let mut args = vec![];
+                for arg in self.list(self.get(n, "arguments")?)? {
+                    args.push(self.lower(arg, depth + 1)?)
+                }
+                let (params, ret) = self.signatures.get(&id).ok_or("unknown function target")?;
+                if params.len() != args.len() {
+                    return Err("function arity mismatch".into());
+                }
+                for ((_, ty), arg) in params.iter().zip(&args) {
+                    if *ty != arg.ty() {
+                        return Err("type error: function argument".into());
+                    }
+                }
+                Ok(Expr::Call(id, *ret, args))
+            }
+            "if" => {
+                let c = self.sub(n, "condition", depth)?;
+                let a = self.sub(n, "then", depth)?;
+                let b = self.sub(n, "else", depth)?;
+                if c.ty() != Ty::Bool || a.ty() != b.ty() {
+                    return Err(format!("type error: invalid if at {n:?}"));
+                }
+                Ok(Expr::If(Box::new(c), Box::new(a), Box::new(b)))
+            }
+            "add" | "sub" | "mul" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "and" | "or" => {
+                let a = self.sub(n, "left", depth)?;
+                let b = self.sub(n, "right", depth)?;
+                let k = match op.as_str() {
+                    "add" => Op::Add,
+                    "sub" => Op::Sub,
+                    "mul" => Op::Mul,
+                    "eq" => Op::Eq,
+                    "ne" => Op::Ne,
+                    "lt" => Op::Lt,
+                    "le" => Op::Le,
+                    "gt" => Op::Gt,
+                    "ge" => Op::Ge,
+                    "and" => Op::And,
+                    "or" => Op::Or,
+                    _ => unreachable!(),
+                };
+                let valid = match k {
+                    Op::Eq | Op::Ne => a.ty() == b.ty(),
+                    Op::And | Op::Or => a.ty() == Ty::Bool && b.ty() == Ty::Bool,
+                    _ => a.ty() == Ty::Int && b.ty() == Ty::Int,
+                };
+                if !valid {
+                    return Err(format!("type error: {op} at {n:?}"));
+                }
+                Ok(Expr::Bin(k, Box::new(a), Box::new(b)))
+            }
+            _ => Err(format!("unknown operation: {op}")),
+        }
+    }
+    pub(super) fn program(&mut self) -> R<Executable> {
+        let main = self.resolve("main")?;
+        // Legacy WML entry has no function marker. New programs check every declared function.
+        if let Resolution::Unique(role) = self.world.resolve("op") {
+            if self.fields.contains_key(&(main, role)) {
+                let function_op = self.resolve("function")?;
+                let funcs: Vec<_> = self
+                    .fields
+                    .iter()
+                    .filter_map(|(&(id, p), v)| {
+                        (p == role && v.contains(&Some(function_op))).then_some(id)
+                    })
+                    .collect();
+                for &id in &funcs {
+                    let sig = self.signature(id)?;
+                    self.signatures.insert(id, sig);
+                }
+                let mut functions = BTreeMap::new();
+                for id in funcs {
+                    if id != main {
+                        functions.insert(id, self.function(id)?);
+                    }
+                }
+                let f = self.function(main)?;
+                if !f.params.is_empty() {
+                    return Err("main must have no parameters".into());
+                }
+                return Ok(Executable {
+                    main: f.body,
+                    functions,
+                });
+            }
+        }
+        let root = self.get(main, "body")?;
+        let expr = self.lower(root, 0)?;
+        if let Resolution::Unique(role) = self.world.resolve("returns") {
+            if self.fields.contains_key(&(main, role)) {
+                let declared = self.label(self.get(main, "returns")?)?;
+                if declared != format!("{:?}Type", expr.ty()) {
+                    return Err("type error: declared result differs".into());
+                }
+            }
+        }
+        Ok(Executable {
+            main: expr,
+            functions: BTreeMap::new(),
+        })
+    }
+}

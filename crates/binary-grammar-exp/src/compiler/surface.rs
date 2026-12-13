@@ -9,6 +9,8 @@ struct Parser {
     values: BTreeSet<String>,
     depth: usize,
     bindings: Vec<(String, String)>,
+    functions: BTreeSet<String>,
+    calls: BTreeSet<String>,
 }
 impl Parser {
     fn peek(&self) -> &str {
@@ -45,6 +47,91 @@ impl Parser {
             self.nodes.push(format!("node {id} label \"{v}\""))
         }
         self.node(op, &[("value", id)])
+    }
+    fn name(&mut self) -> R<String> {
+        let n = self.take()?;
+        if !n.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            || !n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            || ["let", "if", "else", "true", "false", "fn", "Int", "Bool"].contains(&n.as_str())
+        {
+            return Err("invalid identifier".into());
+        }
+        Ok(n)
+    }
+    fn type_id(&mut self) -> R<String> {
+        match self.take()?.as_str() {
+            "Int" => Ok("type_int".into()),
+            "Bool" => Ok("type_bool".into()),
+            _ => Err("unknown type".into()),
+        }
+    }
+    fn list(&mut self, items: Vec<String>) -> String {
+        let mut tail = "nil_list".to_string();
+        for item in items.into_iter().rev() {
+            let n = format!("list{}", self.nodes.len());
+            self.nodes.push(format!("node {n}"));
+            self.facts.push(format!("{n} item_role {item}"));
+            self.facts.push(format!("{n} next_role {tail}"));
+            tail = n;
+        }
+        tail
+    }
+    fn function(&mut self) -> R<()> {
+        self.expect("fn")?;
+        let name = self.name()?;
+        if !self.functions.insert(name.clone()) {
+            return Err(format!("duplicate function {name}"));
+        }
+        let id = if name == "main" {
+            "main".into()
+        } else {
+            format!("fn_{name}")
+        };
+        if name != "main" {
+            self.nodes
+                .push(format!("node {id} label \"function:{name}\""));
+        }
+        self.expect("(")?;
+        let mut params = vec![];
+        while self.peek() != ")" {
+            if params.len() >= 32 {
+                return Err("parameter limit".into());
+            }
+            let name = self.name()?;
+            if self.bindings.iter().any(|(n, _)| n == &name) {
+                return Err("duplicate parameter".into());
+            }
+            self.expect(":")?;
+            let ty = self.type_id()?;
+            let n = format!("param{}", self.nodes.len());
+            self.nodes
+                .push(format!("node {n} label \"parameter:{name}\""));
+            self.facts.push(format!("{n} type_role {ty}"));
+            self.bindings.push((name, n.clone()));
+            params.push(n);
+            if self.peek() == ")" {
+                break;
+            }
+            self.expect(",")?;
+        }
+        self.expect(")")?;
+        if id == "main" && !params.is_empty() {
+            return Err("main must have no parameters".into());
+        }
+        let list = self.list(params);
+        self.expect("->")?;
+        let ty = self.type_id()?;
+        self.expect("{")?;
+        let body = self.expr(0)?;
+        self.expect("}")?;
+        self.bindings.clear();
+        self.facts.extend([
+            format!("{id} op function_op"),
+            format!("{id} params_role {list}"),
+            format!("{id} returns {ty}"),
+            format!("{id} body {body}"),
+        ]);
+        Ok(())
     }
     fn expr(&mut self, min: u8) -> R<String> {
         if self.depth >= 100 {
@@ -120,6 +207,30 @@ impl Parser {
                 let parsed = v.parse::<i64>().map_err(|_| "expected signed i64")?;
                 self.literal(&parsed.to_string(), "int")
             }
+            _ if self.peek() == "(" => {
+                if t == "main" {
+                    return Err("main is not callable".into());
+                }
+                self.calls.insert(t.clone());
+                self.expect("(")?;
+                let mut args = vec![];
+                while self.peek() != ")" {
+                    if args.len() >= 32 {
+                        return Err("argument limit".into());
+                    }
+                    args.push(self.expr(0)?);
+                    if self.peek() == ")" {
+                        break;
+                    }
+                    self.expect(",")?;
+                }
+                self.expect(")")?;
+                let args = self.list(args);
+                self.node(
+                    "call_op",
+                    &[("target_role", format!("fn_{t}")), ("args_role", args)],
+                )
+            }
             _ => {
                 if let Ok(parsed) = t.parse::<i64>() {
                     self.literal(&parsed.to_string(), "int")
@@ -137,10 +248,17 @@ impl Parser {
         };
         loop {
             let (prec, op) = match self.peek() {
-                "==" => (1, "eq"),
-                "+" => (2, "add"),
-                "-" => (2, "sub"),
-                "*" => (3, "mul"),
+                "||" => (1, "or"),
+                "&&" => (2, "and"),
+                "==" => (3, "eq"),
+                "!=" => (3, "ne"),
+                "<" => (4, "lt"),
+                "<=" => (4, "le"),
+                ">" => (4, "gt"),
+                ">=" => (4, "ge"),
+                "+" => (5, "add"),
+                "-" => (5, "sub"),
+                "*" => (6, "mul"),
                 _ => break,
             };
             if prec < min {
@@ -172,9 +290,12 @@ pub fn graph(source: &str) -> R<String> {
                 t.push(it.next().unwrap())
             }
             tokens.push(t);
-        } else if (c == '=' && it.peek() == Some(&'=')) || (c == '-' && it.peek() == Some(&'>')) {
+        } else if (matches!(c, '=' | '!' | '<' | '>') && it.peek() == Some(&'='))
+            || (c == '-' && it.peek() == Some(&'>'))
+            || (matches!(c, '&' | '|') && it.peek() == Some(&c))
+        {
             tokens.push(format!("{c}{}", it.next().unwrap()));
-        } else if "(){}+-*:=;".contains(c) {
+        } else if "(){}+-*:=;,<>".contains(c) {
             tokens.push(c.to_string())
         } else {
             return Err(format!("invalid character {c}"));
@@ -191,25 +312,29 @@ pub fn graph(source: &str) -> R<String> {
         values: BTreeSet::new(),
         depth: 0,
         bindings: vec![],
+        functions: BTreeSet::new(),
+        calls: BTreeSet::new(),
     };
-    for t in ["fn", "main", "(", ")", "->"] {
-        p.expect(t)?
+    while !p.peek().is_empty() {
+        p.function()?;
     }
-    let ty = p.take()?;
-    let type_id = match ty.as_str() {
-        "Int" => "type_int",
-        "Bool" => "type_bool",
-        _ => return Err("unknown result type".into()),
-    };
-    p.expect("{")?;
-    let body = p.expr(0)?;
-    p.expect("}")?;
-    if !p.peek().is_empty() {
-        return Err("unexpected trailing input".into());
+    if !p.functions.contains("main") {
+        return Err("missing main".into());
+    }
+    if let Some(name) = p.calls.difference(&p.functions).next() {
+        return Err(format!("unknown function {name}"));
     }
     let mut out = String::from("wml 0\n");
     for (id, label) in [
         ("main", "main"),
+        ("function_op", "function"),
+        ("call_op", "call"),
+        ("params_role", "parameters"),
+        ("args_role", "arguments"),
+        ("target_role", "target"),
+        ("item_role", "item"),
+        ("next_role", "next"),
+        ("nil_list", "empty-list"),
         ("letop", "let"),
         ("refop", "ref"),
         ("binding_role", "binding"),
@@ -230,6 +355,13 @@ pub fn graph(source: &str) -> R<String> {
         ("sub", "sub"),
         ("mul", "mul"),
         ("eq", "eq"),
+        ("ne", "ne"),
+        ("lt", "lt"),
+        ("le", "le"),
+        ("gt", "gt"),
+        ("ge", "ge"),
+        ("and", "and"),
+        ("or", "or"),
         ("returns", "returns"),
         ("type_int", "IntType"),
         ("type_bool", "BoolType"),
@@ -240,8 +372,6 @@ pub fn graph(source: &str) -> R<String> {
         out.push_str(&n);
         out.push('\n')
     }
-    p.facts.push(format!("main body {body}"));
-    p.facts.push(format!("main returns {type_id}"));
     for (i, f) in p.facts.iter().enumerate() {
         out.push_str(&format!("fact r{i}: {f}\n"))
     }

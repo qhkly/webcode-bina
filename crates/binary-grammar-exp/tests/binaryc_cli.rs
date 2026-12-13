@@ -184,3 +184,227 @@ fn lexical_and_type_errors_fail_closed() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("outside lexical scope"));
     fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn functions_and_ordered_arguments_survive_persistence() {
+    let d = dir();
+    let p = source(&d, "fn main() -> Int { let a: Int = 50; difference(a, 8) + difference(4, 4) } fn difference(a: Int, b: Int) -> Int { a - b }");
+    assert_eq!(out(&ok(&["check", &p])), "OK: Int");
+    assert_eq!(out(&ok(&["run", &p])), "42");
+    let store = d.join("store");
+    let store = store.to_str().unwrap();
+    ok(&["store", &p, store]);
+    fs::remove_file(p).unwrap();
+    assert_eq!(out(&ok(&["run", store])), "42");
+    let exe = d.join(if cfg!(windows) {
+        "functions.exe"
+    } else {
+        "functions"
+    });
+    ok(&["build", store, exe.to_str().unwrap()]);
+    let result = Command::new(&exe).output().unwrap();
+    assert!(result.status.success());
+    assert_eq!(out(&result), "42");
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn shared_compiler_api_checks_independent_call_frames() {
+    use binary_grammar_exp::compiler::{
+        check_source, check_world, parse_graph, source_to_graph, Ty, Val,
+    };
+    let s = "fn twice(x: Int) -> Int { x + x } fn inc(x: Int) -> Int { x + 1 } fn main() -> Int { let x: Int = 20; twice(inc(x)) }";
+    let a = check_source(s).unwrap();
+    let graph = source_to_graph(s).unwrap();
+    let b = check_world(&parse_graph(&graph).unwrap()).unwrap();
+    assert_eq!(a.ty(), Ty::Int);
+    assert_eq!(a.run().unwrap(), Val::Int(42));
+    assert_eq!(b.run().unwrap(), Val::Int(42));
+    assert_eq!(a.emit_rust(), b.emit_rust());
+    assert_eq!(
+        check_source("fn yes() -> Bool { true } fn main() -> Bool { yes() }")
+            .unwrap()
+            .run()
+            .unwrap(),
+        Val::Bool(true)
+    );
+    assert_eq!(
+        check_source("fn main() -> Int { f(10, f(12, 20)) } fn f(a: Int, b: Int) -> Int { a + b }")
+            .unwrap()
+            .run()
+            .unwrap(),
+        Val::Int(42)
+    );
+}
+
+#[test]
+fn function_type_arity_and_scope_errors_are_rejected() {
+    use binary_grammar_exp::compiler::check_source;
+    for s in [
+        "fn main() -> Int { f(true) } fn f(a: Int) -> Int { a }",
+        "fn main() -> Int { f() } fn f(a: Int) -> Int { a }",
+        "fn main() -> Int { f(1,2) } fn f(a: Int) -> Int { a }",
+        "fn main() -> Int { 0 } fn f(a: Int) -> Bool { a }",
+        "fn main() -> Int { let x: Int = 1; f() } fn f() -> Int { x }",
+        "fn main() -> Int { missing() }",
+        "fn main() -> Int { 0 } fn f(x: Int,x: Int) -> Int { x }",
+    ] {
+        assert!(check_source(s).is_err(), "accepted: {s}");
+    }
+}
+
+#[test]
+fn malformed_function_graph_does_not_bypass_scope_or_order() {
+    use binary_grammar_exp::compiler::{check_world, parse_graph, source_to_graph};
+    let g = source_to_graph("fn main() -> Int { f(42) } fn f(x: Int) -> Int { x }").unwrap();
+    // Replace a list's next link with a self-loop, without relying on textual source checks.
+    let line = g
+        .lines()
+        .find(|s| s.contains(" next_role nil_list"))
+        .unwrap();
+    let id = line.split_whitespace().nth(2).unwrap();
+    let bad = g.replace(line, &format!("fact forged: {id} next_role {id}"));
+    assert!(check_world(&parse_graph(&bad).unwrap()).is_err());
+    // Conflicting target facts cannot silently select a callee.
+    let line = g.lines().find(|s| s.contains(" target_role fn_f")).unwrap();
+    let id = line.split_whitespace().nth(2).unwrap();
+    let bad = format!("{g}\nfact forged: {id} target_role main\n");
+    assert!(check_world(&parse_graph(&bad).unwrap()).is_err());
+}
+
+#[test]
+fn recursive_calls_from_persisted_graph_match_native() {
+    let d = dir();
+    let p=source(&d,"fn main() -> Int { fact(5) } fn fact(n: Int) -> Int { if n == 0 { 1 } else { n * fact(n - 1) } }");
+    let store = d.join("store");
+    let store = store.to_str().unwrap();
+    ok(&["store", &p, store]);
+    fs::remove_file(p).unwrap();
+    assert_eq!(out(&ok(&["run", store])), "120");
+    let exe = d.join(if cfg!(windows) {
+        "recursive.exe"
+    } else {
+        "recursive"
+    });
+    ok(&["build", store, exe.to_str().unwrap()]);
+    let result = Command::new(&exe).output().unwrap();
+    assert!(result.status.success());
+    assert_eq!(out(&result), "120");
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn mutual_recursion_and_compile_size() {
+    use binary_grammar_exp::compiler::{check_source, Val};
+    let p=check_source("fn main() -> Bool { even(10) } fn even(n: Int) -> Bool { if n == 0 { true } else { odd(n - 1) } } fn odd(n: Int) -> Bool { if n == 0 { false } else { even(n - 1) } }").unwrap();
+    assert_eq!(p.run().unwrap(), Val::Bool(true));
+    assert_eq!(p.emit_rust().matches("fn function_").count(), 2);
+    assert!(p.emit_rust().len() < 2500);
+}
+
+#[test]
+fn recursive_depth_and_total_calls_are_bounded_in_both_engines() {
+    let d = dir();
+    for (i,s) in [
+        "fn main() -> Int { f(32) } fn f(n: Int) -> Int { if n == 0 { 0 } else { f(n - 1) } }",
+        "fn main() -> Int { f(13) } fn f(n: Int) -> Int { if n == 0 { 1 } else { f(n - 1) + f(n - 1) } }",
+    ].iter().enumerate(){
+        let p=source(&d,s);
+        ok(&["check",&p]);
+        let r=invoke(&["run",&p]);
+        assert!(!r.status.success());
+        assert!(String::from_utf8_lossy(&r.stderr).contains("call budget exceeded"));
+        let exe=d.join(format!("budget{i}{}",if cfg!(windows){".exe"}else{""}));
+        ok(&["build",&p,exe.to_str().unwrap()]);
+        let r=Command::new(&exe).output().unwrap();
+        assert!(!r.status.success());
+        assert!(String::from_utf8_lossy(&r.stderr).contains("call budget exceeded"));
+    }
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn last_permitted_recursive_frame_succeeds() {
+    use binary_grammar_exp::compiler::{check_source, Val};
+    let p = check_source(
+        "fn main() -> Int { f(31) } fn f(n: Int) -> Int { if n == 0 { 42 } else { f(n - 1) } }",
+    )
+    .unwrap();
+    assert_eq!(p.run().unwrap(), Val::Int(42));
+}
+
+#[test]
+fn order_rules_are_bina_programs_and_graphs() {
+    use binary_grammar_exp::compiler::{check_source, Val};
+    let order_source = include_str!("../../../examples/order-system/order.bina");
+    let rules = order_source.split("fn main()").next().unwrap();
+    for (expr, want) in [
+        ("order_total(1999,3,10)", Val::Int(5997)),
+        ("order_total(1999,11,10)", Val::Int(-1)),
+        ("order_total(1999,0,10)", Val::Int(-1)),
+        ("order_total(-1,3,10)", Val::Int(-1)),
+        ("remaining_stock(3,10)", Val::Int(7)),
+        ("remaining_stock(11,10)", Val::Int(-1)),
+        ("can_pay(5997,5997,true)", Val::Bool(true)),
+        ("can_pay(5997,5996,true)", Val::Bool(false)),
+        ("can_pay(5997,5997,false)", Val::Bool(false)),
+        ("can_cancel(true,true)", Val::Bool(false)),
+        ("can_cancel(true,false)", Val::Bool(true)),
+    ] {
+        let ty = match want {
+            Val::Int(_) => "Int",
+            Val::Bool(_) => "Bool",
+        };
+        let program = check_source(&format!("{rules} fn main() -> {ty} {{ {expr} }}")).unwrap();
+        assert_eq!(program.run().unwrap(), want, "{expr}");
+    }
+    let d = dir();
+    let p = source(&d, order_source);
+    let store = d.join("order-graph");
+    let store = store.to_str().unwrap();
+    ok(&["store", &p, store]);
+    fs::remove_file(p).unwrap();
+    assert_eq!(out(&ok(&["run", store])), "5997");
+    let exe = d.join(if cfg!(windows) { "order.exe" } else { "order" });
+    ok(&["build", store, exe.to_str().unwrap()]);
+    let r = Command::new(&exe).output().unwrap();
+    assert!(r.status.success());
+    assert_eq!(out(&r), "5997");
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn comparison_types_and_short_circuit() {
+    use binary_grammar_exp::compiler::{check_source, Val};
+    for e in ["true < false", "1 && 2", "1 == true", "true >= 1"] {
+        assert!(check_source(&format!("fn main() -> Bool {{ {e} }}")).is_err());
+    }
+    let d = dir();
+    for (i, expr) in [
+        "false && boom()",
+        "true || boom()",
+        "1 + 2 * 3 == 7 && 4 >= 4 || false",
+        "4 <= 4 && 3 != 4 && 4 < 5 && 5 > 4",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let s = format!("fn main() -> Bool {{ {expr} }} fn boom() -> Bool {{ boom() }}");
+        let expected = if i == 0 {
+            Val::Bool(false)
+        } else {
+            Val::Bool(true)
+        };
+        assert_eq!(check_source(&s).unwrap().run().unwrap(), expected);
+        let p = source(&d, &s);
+        let exe = d.join(format!(
+            "boolean{i}{}",
+            if cfg!(windows) { ".exe" } else { "" }
+        ));
+        ok(&["build", &p, exe.to_str().unwrap()]);
+        let r = Command::new(exe).output().unwrap();
+        assert!(r.status.success());
+        assert_eq!(out(&r), if i == 0 { "false" } else { "true" });
+    }
+    fs::remove_dir_all(d).unwrap();
+}

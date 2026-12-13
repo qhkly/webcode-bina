@@ -9,6 +9,22 @@ Milestones are goals, not delivery dates. Features become supported only after r
 | 0.3 | Standard library, versioned packages, HTTP, FFI, file and network capabilities | Typed interfaces, dependency locks, deny-by-default effects, explicit native trust boundary, local service tests. |
 | 0.4 | MCP, LSP, AI Studio integration | Search/inspect/propose/check through MCP, approval gates, graph visualizer, editor completion, diagnostics, run/build in real IDE. |
 | 0.5 | Incremental checks, cache, native and WASM builds, multi-platform packaging | Measured benchmarks against Node/Rust, dependency invalidation, reproducible installation and builds. |
-| 1.0 | Stable specification, complete language and self-hosted compiler | Independent bootstrap stage comparison, security and compatibility gates, published specification, documentation, release artifacts. |
+| 1.0 | Stable specification, usable mall-backed language; progressive self-hosting follows | Mall acceptance, security and compatibility gates, published specification, documentation and release artifacts; then independent bootstrap stage comparison. |
 
 Open language and tooling; separate closed-source AI Studio. No proprietary account required for the open CLI. Roadmap is open to discussion. The current alpha is not a complete general-purpose language.
+
+
+## Native persistence and software evolution / 原生持久化与软件演化
+
+**Bina is the language and the native persistence platform.** No mandatory traditional ORM or separately maintained relational schema; one binary representation for types, properties, instances, relationships and logic. The same engine supports embedded persistence and a planned standalone Docker service.
+
+| Gate | Target and acceptance |
+|---|---|
+| P1 | Typed persistent objects, stable graph identity, direct property access; no opaque object serialization. |
+| P2 | Compatible property additions, defaults, versioned incompatible migrations, validation and rollback on existing data. |
+| P3 | Indexed queries, atomic inventory reservation, concurrent updates, idempotency, crash recovery, backup/restore. |
+| P4 | Order-to-mall demo, composed project networks, simulated payments, storefront and administration. |
+| P5 | Runtime-loaded graph and standalone native deployment, each with native application-data persistence; Docker service and benchmark verification. |
+| P6 | Progressive Bina compiler self-hosting after the first usable release passes application acceptance. |
+
+[Full design and acceptance criteria](docs/PERSISTENCE.md). These are planned capabilities, not claims about the current alpha.

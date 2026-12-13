@@ -5,7 +5,7 @@
 :root{color-scheme:light dark;--accent:#e60000}*{box-sizing:border-box}body{margin:0;font:16px/1.65 system-ui,sans-serif;background:Canvas;color:CanvasText}main{max-width:920px;margin:auto;padding:32px 24px 70px}nav{display:flex;gap:20px;flex-wrap:wrap;align-items:center;border-bottom:1px solid #8885;padding-bottom:20px}nav strong{margin-right:auto}a{color:inherit}h1{font-size:clamp(36px,7vw,64px);line-height:1.1;margin:52px 0 20px}h2{margin-top:42px}p{max-width:760px}.eyebrow{color:var(--accent);font-weight:700}.note{border-left:3px solid var(--accent);padding:8px 16px;background:#8881}pre{overflow:auto;padding:18px;border:1px solid #8886;border-radius:10px;background:#8881;font-size:14px}code{font-family:ui-monospace,monospace}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}.grid article{border:1px solid #8885;border-radius:12px;padding:18px}.grid h3{margin:0}footer{margin-top:50px;border-top:1px solid #8885;padding-top:20px}button{font:inherit;border:1px solid #8886;background:Canvas;color:CanvasText;border-radius:7px;padding:6px 12px;cursor:pointer}
 </style></head>
 <body><main>
-<nav><strong>WebCode Bina</strong><a href="https://github.com/qhkly/webcode-bina">GitHub</a><a href="https://github.com/qhkly/webcode-bina/releases">下载</a><a href="#start">快速开始</a><a href="#graph">二元图</a><a href="#roadmap">路线图</a></nav>
+<nav><strong>WebCode Bina</strong><a href="https://github.com/qhkly/webcode-bina">GitHub</a><a href="https://github.com/qhkly/webcode-bina/releases">下载</a><a href="#start">快速开始</a><a href="#graph">二元图</a><a href="#persistence">原生持久化</a><a href="#roadmap">路线图</a></nav>
 <p class="eyebrow">研究预览 · v0.1.0-alpha.1 · 2026-12-13</p><h1>以二元网络为源头的编程。</h1>
 <p>代码是供人阅读的视图。程序、类型与关系可以保存为 Node + Directed Link，再经过确定性检查与编译。人与 AI 操作同一程序结构。</p>
 <p class="note">首次公开研究预览；当前实验仅支持无参数 main、Int / Bool、不可变局部变量、算术、比较和条件表达式。不是稳定版本，不提供尚未实现的下载、包或服务。</p>
@@ -30,6 +30,11 @@ target/debug/bina build demo-store demo
     let y: Int = 2;
     x + y
 }</code></pre><p>运行 examples/binary-programming/variables.bina，输出 42。同名变量在不同词法作用域有不同节点身份。</p><h2>运行前与运行时安全</h2><pre><code>fn main() -&gt; Int { true + 1 }</code></pre><p>类型检查和打包拒绝此程序。整数溢出在解释运行和生成的可执行文件中均会失败。</p>
+<h2 id="persistence">原生持久化：编程语言即数据平台</h2>
+<p>Bina 的目标是让类、属性、实例、关系和业务逻辑统一存在于二元网络，不再需要传统 ORM 或独立维护关系表。程序变化时，数据通过兼容性检查、版本化迁移及事务保护共同演化。</p>
+<div class="grid"><article><h3>一个引擎，两种存储部署</h3><p>嵌入式持久化，也可将同一存储引擎作为 Docker 数据库服务运行。</p></article><article><h3>两种程序发布</h3><p>运行时加载程序网络，或编译成独立原生二进制；两者均保留数据持久化能力。</p></article><article><h3>真实业务验收</h3><p>订单 → 完整商城，验证索引、事务、并发、迁移、恢复和性能，再逐步实现自举。</p></article></div>
+<p class="note">以上为研发目标。当前 alpha 仅验证了程序图持久化及执行/编译，尚未提供完整对象数据库、Docker 服务或生产事务保证。</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/PERSISTENCE.md">完整原生持久化设计</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">GitHub 路线图</a></p>
 <h2 id="roadmap">开发路线</h2><div class="grid">
 <article><h3>已实测</h3><p>二元图、类型检测、解释运行、原生打包与有限自解释。</p></article>
 <article><h3>语言与编译器</h3><p>函数参数、作用域、闭包、类、类型版本、增量编译。</p></article>

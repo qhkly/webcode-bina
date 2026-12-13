@@ -63,6 +63,12 @@ Verified locally on macOS ARM64: six compiler integration tests and six bootstra
 
 General functions, closures, classes, mutable state, package manager, HTTP, FFI, MCP, LSP, graph editing, incremental compilation and complete self-hosting are roadmap items. This alpha is not a production sandbox, Rust-equivalent safety guarantee or performance claim. Do not compile untrusted graphs or use it for production or sensitive data.
 
+## Vision: a programming language with native persistence
+
+Bina aims to unite programming and data storage: classes, properties, instances and business logic share one binary graph, with no mandatory traditional ORM or separately maintained relational schema. Programs and persisted data can evolve together through explicit type compatibility, versioned migrations and transactional validation. The same storage engine will support embedded use and an optional standalone Docker database service. Both graph distribution (runtime-loaded) and native executable distribution will retain application-data persistence.
+
+This is a roadmap goal, not a feature claim for the current alpha. See [native persistence and evolution](docs/PERSISTENCE.md) and the [roadmap](ROADMAP.md).
+
 ## Ecosystem
 
 Bina's language, compiler, runtime, necessary graph storage, standard library and public extension interfaces are intended to be open. WebCode AI Studio is a separate commercial IDE; using it will not be required. The current preview is MIT-licensed.

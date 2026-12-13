@@ -313,6 +313,38 @@ fn package_cli(a: &[String]) -> R<()> {
             let lock = packages::PackageLock::read(Path::new(lock))?;
             print!("{}", lock.encode()?);
         }
+        [command, cache, lock, revision, owner, alias, function, expected, args @ ..]
+            if command == "package-test" => {
+            let lock = packages::PackageLock::read(Path::new(lock))?;
+            let actual_revision = lock.revision()?;
+            if actual_revision != *revision {
+                return Err("package lock changed; refresh before test".into());
+            }
+            let parse_value = |arg: &str| match arg {
+                "true" => Ok(compiler::Val::Bool(true)),
+                "false" => Ok(compiler::Val::Bool(false)),
+                _ => arg.parse::<i64>().map(compiler::Val::Int).map_err(|_| "expected Int or Bool value"),
+            };
+            let expected = parse_value(expected)?.to_string();
+            let values = args.iter().map(|arg| parse_value(arg)).collect::<Result<Vec<_>, _>>()?;
+            let owner = if owner == "-" { None } else { Some(owner.as_str()) };
+            let mut store = packages::PackageStore::open_existing(Path::new(cache))?;
+            let actual = if function == "-" {
+                if !values.is_empty() { return Err("main test does not accept arguments".into()); }
+                store.run(&lock, owner, alias)?
+            } else {
+                store.link(&lock, owner, alias)?.call_export(function, &values)?.to_string()
+            };
+            println!("BINA-PACKAGE-TEST 1");
+            println!("revision {actual_revision}");
+            println!("expected {expected}");
+            println!("actual {actual}");
+            if actual != expected {
+                println!("status failed");
+                return Err("package test assertion failed".into());
+            }
+            println!("status passed");
+        }
         [command, cache, lock, owner, alias, offset, limit] if command == "package-info" => {
             let offset=offset.parse::<usize>().map_err(|_|"invalid offset")?;
             let limit=limit.parse::<usize>().map_err(|_|"invalid limit")?;

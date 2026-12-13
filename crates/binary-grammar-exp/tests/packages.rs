@@ -183,6 +183,27 @@ fn package_cli_publishes_checks_out_and_runs_selected_graph() {
     )
     .unwrap();
     assert!(call(&["package-check", lock.to_str().unwrap()]).contains(&hash));
+    let before = fs::read(&lock).unwrap();
+    let revision = call(&["package-revision", lock.to_str().unwrap()]);
+    let test_args = |rev: &str, expected: &str| {
+        Command::new(env!("CARGO_BIN_EXE_bina"))
+            .args(["package-test", cache.to_str().unwrap(), lock.to_str().unwrap(),
+                   rev, "-", "util", "-", expected])
+            .output().unwrap()
+    };
+    let pass = test_args(&revision, "42");
+    assert!(pass.status.success(), "{:?}", pass);
+    let report = String::from_utf8(pass.stdout).unwrap();
+    assert!(report.contains(&format!("revision {revision}\n")));
+    assert!(report.contains("expected 42\nactual 42\nstatus passed\n"));
+    let fail = test_args(&revision, "43");
+    assert!(!fail.status.success());
+    assert!(String::from_utf8(fail.stdout).unwrap().contains("status failed"));
+    let stale = test_args(&"0".repeat(64), "42");
+    assert!(!stale.status.success());
+    assert!(stale.stdout.is_empty());
+    assert_eq!(fs::read(&lock).unwrap(), before);
+
     assert_eq!(
         call(&[
             "package-run",

@@ -335,3 +335,18 @@ It resolves the exact checked lock snapshot and refuses stale revisions,
 compiled packages or an existing destination. The legacy checkout command
 is unchanged. The checked command prints the snapshot revision; it does
 not change the active lock or package cache.
+
+## Revision-bound behavioral assertion
+
+    bina package-test .bina/packages candidate.lock CANDIDATE_REV - util increment 42 41
+
+The command runs the selected export with explicit Int/Bool arguments and
+compares the actual result with the expected value (42 above). Use a
+function name of "-" with no arguments to run main. It loads the exact
+revision before executing, reports expected/actual/status, and exits
+nonzero on assertion failure or execution error. It does not activate
+the lock or prove full test coverage. Only execute trusted packages:
+native code is not sandboxed by the revision check.
+
+Acceptance: workspace Rust tests 65/65 passed, including correct and
+incorrect assertions, stale revision rejection and unchanged lock bytes.

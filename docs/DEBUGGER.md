@@ -132,3 +132,43 @@ native instrumentation and desktop/MCP resource views remain future work.
 Acceptance: exact SHA-256/bytes and graph counts, 13 expressions/1 call/
 3 live bindings and result 22, recursive call and binding counts, skipped
 short-circuit branch, failure counters, and unchanged source snapshot.
+
+## Physical network snapshot comparison
+
+    bina network-diff before.bnet after.bnet - - 0 32
+
+Both inputs are independently read once (64 MiB limit per file), checksum
+validated and identified by SHA-256. Incompatible kernel metadata is
+rejected. The command does not execute a program or modify either file.
+It compares the actual stored graph and symbol bindings, not source text,
+derived facts or inferred semantic equivalence.
+
+    BINA-NETWORK-DIFF 1
+    before SHA256 BYTES NODES LINKS NEXT_ID SYMBOL_BINDINGS
+    after SHA256 BYTES NODES LINKS NEXT_ID SYMBOL_BINDINGS
+    counts ADDED_NODES REMOVED_NODES ADDED_LINKS REMOVED_LINKS ADDED_SYMBOLS REMOVED_SYMBOLS
+    page OFFSET LIMIT TOTAL
+    node added|removed NODE_ID
+    link added|removed FROM_ID TO_ID
+    symbol added|removed NODE_ID LABEL_SHA256
+
+Records are ordered by category (node, link, symbol), then by each
+category's actual comparison key (node ID, ordered pair, label and ID).
+Only up to 32 records are emitted; counts cover the whole comparison.
+Stored labels are represented by their UTF-8 byte SHA-256, rather than
+unbounded or potentially control-character-containing text. A symbol
+rebind is one removal and one addition. A link reversal is likewise
+a removal and an addition. Snapshot byte differences and allocator
+next_id differences can exist even if the change counts are zero.
+
+For subsequent pages, supply both exact digests returned on the first
+page, with an offset and limit in 1..32 for the limit. Any digest mismatch
+rejects the comparison. A nonzero offset without both digests is refused.
+Same-numbered nodes in unrelated networks are not necessarily the same
+semantic object. Use these ID-based changes on known related snapshots;
+the engine does not yet attest lineage or compute semantic diffs.
+
+Acceptance: actual storage snapshots with one node, edge, and label
+removed and added, equal counts but changed identities; 3 exact pages,
+same-file zero diff, end page, stale digest and invalid pagination
+rejection; both files remain byte-identical.

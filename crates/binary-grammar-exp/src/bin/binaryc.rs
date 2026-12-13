@@ -19,6 +19,12 @@ fn cli() -> R<()> {
     if a.len() < 2 {
         return Err("usage: bina check|run|graph|build <file.bina|file.wml|file.bnet|store-dir> [output]; bina store <file.bina|file.wml> <new-dir>; bina store-file <program> <new.bnet>; bina inspect <store-dir|file.bnet>; bina propose-int <store-dir> <statement-id> <expected-object-id> <value> <new-dir>".into());
     }
+    if a[0] == "network-diff" {
+        if a.len()!=7 {return Err("usage: bina network-diff <before.bnet> <after.bnet> <before-sha|-> <after-sha|-> <offset> <limit>".into());}
+        let offset=a[5].parse::<u64>().map_err(|_|"invalid diff offset")?;
+        let limit=a[6].parse::<usize>().map_err(|_|"invalid diff limit")?;
+        return network_diff(Path::new(&a[1]),Path::new(&a[2]),&a[3],&a[4],offset,limit);
+    }
     if matches!(a[0].as_str(), "network-stats" | "profile-run") && a.len() == 2 {
         return observe_network(Path::new(&a[1]), a[0] == "profile-run");
     }
@@ -199,7 +205,7 @@ fn cli() -> R<()> {
 
 /// Local resident editor protocol; one bounded command per line.
 /// Read one bounded snapshot and bind all reported metrics to its bytes.
-fn observe_network(path: &Path, run: bool) -> R<()> {
+fn read_network_snapshot(path: &Path) -> R<(Store, String, usize)> {
     use sha2::{Digest, Sha256};
     const MAX_SNAPSHOT: u64 = 64 * 1024 * 1024;
     if path.extension().and_then(|v| v.to_str()) != Some("bnet") {
@@ -220,12 +226,17 @@ fn observe_network(path: &Path, run: bool) -> R<()> {
     }
     let digest = format!("{:x}", Sha256::digest(&bytes));
     let store = Store::from_checkpoint(&bytes).map_err(|e| e.to_string())?;
+    Ok((store, digest, bytes.len()))
+}
+
+fn observe_network(path: &Path, run: bool) -> R<()> {
+    let (store, digest, size) = read_network_snapshot(path)?;
     let world = persist::load(&store).map_err(|e| e.to_string())?;
     let nodes = world.graph.node_count();
     let links = world.graph.links().count();
     println!("BINA-NETWORK-STATS 1");
     println!("sha256 {digest}");
-    println!("snapshot_bytes {}", bytes.len());
+    println!("snapshot_bytes {size}");
     println!("nodes {nodes}");
     println!("links {links}");
     if !run {
@@ -265,6 +276,159 @@ fn observe_network(path: &Path, run: bool) -> R<()> {
             Err(error)
         }
     }
+}
+
+/// Compare physical graph identities, not semantic equivalence. Both
+/// snapshots are loaded once; pagination is pinned to their exact bytes.
+fn network_diff(
+    before: &Path,
+    after: &Path,
+    expected_before: &str,
+    expected_after: &str,
+    offset: u64,
+    limit: usize,
+) -> R<()> {
+    use sha2::{Digest, Sha256};
+    if !(1..=32).contains(&limit) {
+        return Err("diff limit must be 1..32".into());
+    }
+    if (expected_before == "-") != (expected_after == "-")
+        || (offset != 0 && expected_before == "-")
+    {
+        return Err("pagination requires both exact snapshot digests".into());
+    }
+    let (left, ld, ls) = read_network_snapshot(before)?;
+    let (right, rd, rs) = read_network_snapshot(after)?;
+    if expected_before != "-" && (ld != expected_before || rd != expected_after) {
+        return Err("snapshot changed; restart comparison".into());
+    }
+    if left.kernel_info() != right.kernel_info() {
+        return Err("incompatible snapshot kernel metadata".into());
+    }
+    let a = left.graph();
+    let b = right.graph();
+    // Keep only the requested page in memory. Graph iterators for links
+    // are already ordered; sort the unordered node IDs once.
+    struct Page {
+        offset: u64,
+        limit: usize,
+        total: u64,
+        counts: [u64; 6],
+        records: Vec<String>,
+    }
+    impl Page {
+        fn push(&mut self, category: usize, record: impl FnOnce() -> String) {
+            if self.total >= self.offset && self.records.len() < self.limit {
+                self.records.push(record());
+            }
+            self.counts[category] += 1;
+            self.total += 1;
+        }
+    }
+    fn merge<T: Ord>(
+        a: impl Iterator<Item = T>,
+        b: impl Iterator<Item = T>,
+        mut changed: impl FnMut(bool, T),
+    ) {
+        let mut a = a.peekable();
+        let mut b = b.peekable();
+        loop {
+            match (a.peek(), b.peek()) {
+                (Some(x), Some(y)) => match x.cmp(y) {
+                    std::cmp::Ordering::Less => changed(false, a.next().unwrap()),
+                    std::cmp::Ordering::Greater => changed(true, b.next().unwrap()),
+                    std::cmp::Ordering::Equal => {
+                        a.next();
+                        b.next();
+                    }
+                },
+                (Some(_), None) => {
+                    for v in a {
+                        changed(false, v);
+                    }
+                    break;
+                }
+                (None, Some(_)) => {
+                    for v in b {
+                        changed(true, v);
+                    }
+                    break;
+                }
+                (None, None) => break,
+            }
+        }
+    }
+    let mut page = Page {
+        offset,
+        limit,
+        total: 0,
+        counts: [0; 6],
+        records: Vec::new(),
+    };
+    let mut an = a.nodes().collect::<Vec<_>>();
+    an.sort_unstable();
+    let mut bn = b.nodes().collect::<Vec<_>>();
+    bn.sort_unstable();
+    merge(an.into_iter(), bn.into_iter(), |added, id| {
+        page.push(if added { 0 } else { 1 }, || {
+            format!("node {} {}", if added { "added" } else { "removed" }, id.0)
+        });
+    });
+    merge(a.links(), b.links(), |added, (from, to)| {
+        page.push(if added { 2 } else { 3 }, || {
+            format!(
+                "link {} {} {}",
+                if added { "added" } else { "removed" },
+                from.0,
+                to.0
+            )
+        });
+    });
+    // Symbol bindings can change independently of physical edges. Use the
+    // exact stored label bytes' digest so output is bounded even for long
+    // or control-character-containing labels.
+    let al = left.symbols().entries();
+    let bl = right.symbols().entries();
+    let (asym, bsym) = (al.len(), bl.len());
+    merge(al.into_iter(), bl.into_iter(), |added, (label, id)| {
+        page.push(if added { 4 } else { 5 }, || {
+            format!(
+                "symbol {} {} {:x}",
+                if added { "added" } else { "removed" },
+                id.0,
+                Sha256::digest(label.as_bytes())
+            )
+        });
+    });
+    println!("BINA-NETWORK-DIFF 1");
+    println!(
+        "before {ld} {ls} {} {} {} {}",
+        a.node_count(),
+        a.link_count(),
+        a.next_id(),
+        asym
+    );
+    println!(
+        "after {rd} {rs} {} {} {} {}",
+        b.node_count(),
+        b.link_count(),
+        b.next_id(),
+        bsym
+    );
+    println!(
+        "counts {} {} {} {} {} {}",
+        page.counts[0],
+        page.counts[1],
+        page.counts[2],
+        page.counts[3],
+        page.counts[4],
+        page.counts[5]
+    );
+    println!("page {offset} {limit} {}", page.total);
+    for record in &page.records {
+        println!("{record}");
+    }
+    Ok(())
 }
 
 /// Synchronous debugger: the interpreter remains suspended inside the

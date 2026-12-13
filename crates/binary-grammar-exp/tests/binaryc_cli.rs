@@ -698,3 +698,65 @@ fn profile_counts_only_executed_branches_and_keeps_failure_metrics() {
     assert!(report.ends_with("error integer overflow\nstatus failed"));
     fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn network_diff_pages_are_pinned_to_exact_physical_snapshots() {
+    use binary_core::NodeId;
+    use binary_storage::{ChangeSet, Op, Store};
+    use sha2::{Digest, Sha256};
+    let d = dir();
+    let a = d.join("before.bnet");
+    let b = d.join("after.bnet");
+    let mut store = Store::in_memory();
+    let mut initial = ChangeSet::new();
+    initial.push(Op::CreateNode(NodeId(1)));
+    initial.push(Op::CreateNode(NodeId(2)));
+    initial.push(Op::Connect(NodeId(1), NodeId(2)));
+    initial.push(Op::BindSymbol("old".into(), NodeId(2)));
+    store.commit(&initial).unwrap();
+    store.save_final_state_if_unchanged(&a, None).unwrap();
+    let mut changes = ChangeSet::new();
+    changes.push(Op::UnbindSymbol("old".into()));
+    changes.push(Op::Disconnect(NodeId(1), NodeId(2)));
+    changes.push(Op::RemoveNode(NodeId(2)));
+    changes.push(Op::CreateNode(NodeId(3)));
+    changes.push(Op::Connect(NodeId(3), NodeId(1)));
+    changes.push(Op::BindSymbol("new".into(), NodeId(3)));
+    store.commit(&changes).unwrap();
+    store.save_final_state_if_unchanged(&b, None).unwrap();
+    let before = fs::read(&a).unwrap();
+    let after = fs::read(&b).unwrap();
+    let ad = format!("{:x}", Sha256::digest(&before));
+    let bd = format!("{:x}", Sha256::digest(&after));
+    let a = a.to_str().unwrap();
+    let b = b.to_str().unwrap();
+    let first = out(&ok(&["network-diff", a, b, "-", "-", "0", "2"]));
+    assert!(first.starts_with("BINA-NETWORK-DIFF 1\n"));
+    assert!(first.contains(&format!("before {ad} {} 2 1 3 1", before.len())));
+    assert!(first.contains(&format!("after {bd} {} 2 1 4 1", after.len())));
+    assert!(first.ends_with("counts 1 1 1 1 1 1\npage 0 2 6\nnode removed 2\nnode added 3"));
+    let second = out(&ok(&["network-diff", a, b, &ad, &bd, "2", "2"]));
+    assert!(second.ends_with("page 2 2 6\nlink removed 1 2\nlink added 3 1"));
+    let third = out(&ok(&["network-diff", a, b, &ad, &bd, "4", "2"]));
+    assert!(third.ends_with(&format!(
+        "page 4 2 6\nsymbol added 3 {:x}\nsymbol removed 2 {:x}",
+        Sha256::digest(b"new"),
+        Sha256::digest(b"old")
+    )));
+    let empty = out(&ok(&["network-diff", a, a, "-", "-", "0", "32"]));
+    assert!(empty.ends_with("counts 0 0 0 0 0 0\npage 0 32 0"));
+    let end = out(&ok(&["network-diff", a, b, &ad, &bd, "6", "2"]));
+    assert!(end.ends_with("page 6 2 6"));
+    assert!(!invoke(&["network-diff", a, b, "-", "-", "2", "2"])
+        .status
+        .success());
+    assert!(!invoke(&["network-diff", a, b, &ad, &ad, "2", "2"])
+        .status
+        .success());
+    assert!(!invoke(&["network-diff", a, b, &ad, &bd, "0", "33"])
+        .status
+        .success());
+    assert_eq!(fs::read(a).unwrap(), before);
+    assert_eq!(fs::read(b).unwrap(), after);
+    fs::remove_dir_all(d).unwrap();
+}

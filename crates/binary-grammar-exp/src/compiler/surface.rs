@@ -65,6 +65,7 @@ impl Parser {
         match self.take()?.as_str() {
             "Int" => Ok("type_int".into()),
             "Bool" => Ok("type_bool".into()),
+            "Bytes" => Ok("type_bytes".into()),
             _ => Err("unknown type".into()),
         }
     }
@@ -101,6 +102,9 @@ impl Parser {
             self.expect("fn")?;
         }
         let mut name = self.name()?;
+        if matches!(name.as_str(), "bytes" | "byte_len" | "byte_at") {
+            return Err("reserved byte intrinsic name".into());
+        }
         if imported {
             self.expect(".")?;
             name.push('.');
@@ -226,6 +230,7 @@ impl Parser {
                 let ty = match self.take()?.as_str() {
                     "Int" => "type_int",
                     "Bool" => "type_bool",
+                    "Bytes" => "type_bytes",
                     _ => return Err("unknown variable type".into()),
                 };
                 self.expect("=")?;
@@ -267,6 +272,30 @@ impl Parser {
                 let v = format!("-{n}");
                 let parsed = v.parse::<i64>().map_err(|_| "expected signed i64")?;
                 self.literal(&parsed.to_string(), "int")
+            }
+            "bytes" if self.peek() == "(" => {
+                self.expect("(")?;
+                let token = self.take()?;
+                let hex = token
+                    .strip_prefix("0x")
+                    .ok_or("expected hexadecimal byte literal")?;
+                super::Bytes::from_hex(hex)?;
+                self.expect(")")?;
+                self.literal(&format!("hex_{hex}"), "bytes_lit")
+            }
+            "byte_len" if self.peek() == "(" => {
+                self.expect("(")?;
+                let value = self.expr(0)?;
+                self.expect(")")?;
+                self.node("byte_len_op", &[("left", value)])
+            }
+            "byte_at" if self.peek() == "(" => {
+                self.expect("(")?;
+                let value = self.expr(0)?;
+                self.expect(",")?;
+                let index = self.expr(0)?;
+                self.expect(")")?;
+                self.node("byte_at_op", &[("left", value), ("right", index)])
             }
             _ if matches!(self.peek(), "(" | ".") => {
                 let mut t = t;
@@ -453,6 +482,17 @@ pub(super) fn graph_with_predicates(
         ("type_bool", "BoolType"),
     ] {
         out.push_str(&format!("node {id} label \"{label}\"\n"));
+    }
+    // Preserve the canonical graph of existing scalar-only programs.
+    for (id, label) in [
+        ("type_bytes", "BytesType"),
+        ("bytes_lit", "bytes"),
+        ("byte_len_op", "byte_length"),
+        ("byte_at_op", "byte_at"),
+    ] {
+        if p.facts.iter().any(|f| f.ends_with(&format!(" {id}"))) {
+            out.push_str(&format!("node {id} label \"{label}\"\n"));
+        }
     }
     for n in p.nodes {
         out.push_str(&n);

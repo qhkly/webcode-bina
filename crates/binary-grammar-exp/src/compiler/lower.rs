@@ -119,6 +119,7 @@ impl<'a> Lower<'a> {
             let ty = match self.label(self.get(param, "type")?)?.as_str() {
                 "IntType" => Ty::Int,
                 "BoolType" => Ty::Bool,
+                "BytesType" => Ty::Bytes,
                 _ => return Err("unknown parameter type".into()),
             };
             if !seen.insert(param) {
@@ -129,6 +130,7 @@ impl<'a> Lower<'a> {
         let ret = match self.label(self.get(id, "returns")?)?.as_str() {
             "IntType" => Ty::Int,
             "BoolType" => Ty::Bool,
+            "BytesType" => Ty::Bytes,
             _ => return Err("unknown return type".into()),
         };
         Ok((params, ret))
@@ -151,6 +153,20 @@ impl<'a> Lower<'a> {
     fn inner(&mut self, n: NodeId, depth: usize) -> R<Expr> {
         let op = self.label(self.get(n, "op")?)?;
         match op.as_str() {
+            "bytes" => {
+                let label = self.label(self.get(n, "value")?)?;
+                let hex = label
+                    .strip_prefix("hex_")
+                    .ok_or("invalid byte literal label")?;
+                Ok(Expr::Lit(Val::Bytes(super::Bytes::from_hex(hex)?)))
+            }
+            "byte_length" => {
+                let a = self.sub(n, "left", depth)?;
+                if a.ty() != Ty::Bytes {
+                    return Err("type error: byte_len expects Bytes".into());
+                }
+                Ok(Expr::ByteLen(Box::new(a)))
+            }
             "int" => Ok(Expr::Lit(Val::Int(
                 self.label(self.get(n, "value")?)?
                     .parse()
@@ -177,6 +193,7 @@ impl<'a> Lower<'a> {
                 let ty = match self.label(self.get(id, "type")?)?.as_str() {
                     "IntType" => Ty::Int,
                     "BoolType" => Ty::Bool,
+                    "BytesType" => Ty::Bytes,
                     _ => return Err("unknown binding type".into()),
                 };
                 let init = self.sub(n, "init", depth)?;
@@ -220,7 +237,8 @@ impl<'a> Lower<'a> {
                 }
                 Ok(Expr::If(Box::new(c), Box::new(a), Box::new(b)))
             }
-            "add" | "sub" | "mul" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "and" | "or" => {
+            "add" | "sub" | "mul" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "and" | "or"
+            | "byte_at" => {
                 let a = self.sub(n, "left", depth)?;
                 let b = self.sub(n, "right", depth)?;
                 let k = match op.as_str() {
@@ -235,11 +253,13 @@ impl<'a> Lower<'a> {
                     "ge" => Op::Ge,
                     "and" => Op::And,
                     "or" => Op::Or,
+                    "byte_at" => Op::ByteAt,
                     _ => unreachable!(),
                 };
                 let valid = match k {
                     Op::Eq | Op::Ne => a.ty() == b.ty(),
                     Op::And | Op::Or => a.ty() == Ty::Bool && b.ty() == Ty::Bool,
+                    Op::ByteAt => a.ty() == Ty::Bytes && b.ty() == Ty::Int,
                     _ => a.ty() == Ty::Int && b.ty() == Ty::Int,
                 };
                 if !valid {

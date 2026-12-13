@@ -354,6 +354,7 @@ fn order_rules_are_bina_programs_and_graphs() {
         let ty = match want {
             Val::Int(_) => "Int",
             Val::Bool(_) => "Bool",
+            Val::Bytes(_) => "Bytes",
         };
         let program = check_source(&format!("{rules} fn main() -> {ty} {{ {expr} }}")).unwrap();
         assert_eq!(program.run().unwrap(), want, "{expr}");

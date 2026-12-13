@@ -6,8 +6,8 @@ mod lower;
 mod surface;
 use crate::{grammar::World, wml};
 pub use ir::{
-    DebugEvent, DebugFault, DebugFrame, DebugHook, ExecutionStats, FunctionSignature, Import, Ty,
-    Val,
+    Bytes, DebugEvent, DebugFault, DebugFrame, DebugHook, ExecutionStats, FunctionSignature,
+    Import, Ty, Val,
 };
 type R<T> = Result<T, String>;
 

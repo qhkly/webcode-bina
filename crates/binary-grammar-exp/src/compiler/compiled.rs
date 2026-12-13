@@ -1,7 +1,7 @@
 //! Portable binary IR format v1. All decoded expressions are re-typechecked.
 //! No original graph, labels, statement IDs or source text are serialized.
 use super::{
-    ir::{Executable, Expr, Function, Import, Op, Ty, Val},
+    ir::{Bytes, Executable, Expr, Function, Import, Op, Ty, Val},
     COMPILED_MAGIC, R,
 };
 use binary_core::NodeId;
@@ -22,6 +22,7 @@ fn ty(t: Ty) -> u8 {
     match t {
         Ty::Int => 0,
         Ty::Bool => 1,
+        Ty::Bytes => 2,
     }
 }
 fn op(o: Op) -> u8 {
@@ -37,6 +38,7 @@ fn op(o: Op) -> u8 {
         Op::Ge => 8,
         Op::And => 9,
         Op::Or => 10,
+        Op::ByteAt => 11,
     }
 }
 struct Writer(Vec<u8>);
@@ -91,6 +93,15 @@ impl Writer {
             Expr::Lit(Val::Bool(v)) => {
                 self.u8(1);
                 self.u8(*v as u8);
+            }
+            Expr::Lit(Val::Bytes(b)) => {
+                self.u8(7);
+                self.u32(b.as_slice().len())?;
+                self.0.extend_from_slice(b.as_slice());
+            }
+            Expr::ByteLen(a) => {
+                self.u8(8);
+                self.expr(a, depth + 1, budget)?;
             }
             Expr::Ref(id, t) => {
                 self.u8(2);
@@ -187,6 +198,7 @@ pub(super) fn encode(p: &Executable) -> R<Vec<u8>> {
                 normalize(a, env, next)?;
                 normalize(b, env, next)?;
             }
+            Expr::ByteLen(a) => normalize(a, env, next)?,
             Expr::Lit(_) => {}
         }
         Ok(())
@@ -274,6 +286,7 @@ impl<'a> Reader<'a> {
         match self.u8()? {
             0 => Ok(Ty::Int),
             1 => Ok(Ty::Bool),
+            2 => Ok(Ty::Bytes),
             _ => Err("invalid IR type".into()),
         }
     }
@@ -361,6 +374,7 @@ impl<'a> Reader<'a> {
                     8 => Op::Ge,
                     9 => Op::And,
                     10 => Op::Or,
+                    11 => Op::ByteAt,
                     _ => return Err("invalid IR operator".into()),
                 };
                 let a = self.expr(env, sigs, depth + 1)?;
@@ -368,6 +382,7 @@ impl<'a> Reader<'a> {
                 let valid = match o {
                     Op::Eq | Op::Ne => a.ty() == b.ty(),
                     Op::And | Op::Or => a.ty() == Ty::Bool && b.ty() == Ty::Bool,
+                    Op::ByteAt => a.ty() == Ty::Bytes && b.ty() == Ty::Int,
                     _ => a.ty() == Ty::Int && b.ty() == Ty::Int,
                 };
                 if !valid {
@@ -383,6 +398,20 @@ impl<'a> Reader<'a> {
                     return Err("invalid IR branch types".into());
                 }
                 Expr::If(Box::new(c), Box::new(a), Box::new(b))
+            }
+            7 => {
+                let n = self.count()?;
+                if n > Bytes::MAX_LEN {
+                    return Err("byte array limit exceeded".into());
+                }
+                Expr::Lit(Val::Bytes(Bytes::new(self.take(n)?)?))
+            }
+            8 => {
+                let a = self.expr(env, sigs, depth + 1)?;
+                if a.ty() != Ty::Bytes {
+                    return Err("expected Bytes in IR length".into());
+                }
+                Expr::ByteLen(Box::new(a))
             }
             _ => return Err("unknown IR opcode".into()),
         };

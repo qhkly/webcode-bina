@@ -25,3 +25,28 @@ The four character predicates in examples/bootstrap/lexer_chars.bina are impleme
 The stage-0 host also provides bounded byte transfers on explicitly supplied, already-opened streams. Tests cover real files and loopback TCP. The host module is not a language intrinsic, permission grant, or time limit.
 
 Next gate: graph-backed byte arrays and UTF-8 strings; then token assembly, typed and bounded host effects, parser and checker. Compare complete results and errors with stage 0. Finally verify successive compiler generations and canonical outputs. HTTP and database libraries are not prerequisites.
+
+
+## First language-level byte values
+
+The current stage-0 compiler accepts bounded immutable Bytes values (up to
+65536 bytes in the host API), hexadecimal literals via bytes(0x...), byte_len
+and zero-based byte_at. The graph stores the literal as a symbol-bound
+value node; the checked interpreter shares its immutable payload, and the
+checked IR codec supports byte values. Source syntax has its own existing
+64 KiB limit. This representation is a first-stage literal encoding, not
+a general mutable graph array or a distinct UTF-8 String type.
+
+Acceptance: byte values containing the UTF-8 bytes of Chinese text plus
+NUL and 255 pass through exported functions and checked IR reload;
+length, individual bytes, invalid indices, argument types and allocation
+limit are checked. A persisted graph runs after its text source is removed;
+a standalone AOT executable runs after the graph is removed. Both return
+263. Native library ABI remains Int/Bool-only; no claim of native package
+Bytes interoperability, language-level I/O effects, or completed lexer.
+The byte-value and legacy suites passed 82 Rust tests and 2 MCP tests.
+
+Next gate: validated UTF-8 and sequence construction/concatenation with
+explicit bounds, then actual Bina token assembly, preserving deterministic
+stage-0 diagnostics. Connect typed host stream effects after the value
+and lifetime contracts are established.

@@ -6,17 +6,69 @@ use std::collections::BTreeMap;
 pub enum Ty {
     Int,
     Bool,
+    Bytes,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Immutable, bounded byte sequence. Sharing does not copy its payload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bytes(std::sync::Arc<[u8]>);
+impl Bytes {
+    pub const MAX_LEN: usize = 65536;
+    pub fn new(data: &[u8]) -> R<Self> {
+        if data.len() > Self::MAX_LEN {
+            return Err("byte array limit exceeded".into());
+        }
+        Ok(Self(data.into()))
+    }
+    pub fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+    pub fn from_hex(hex: &str) -> R<Self> {
+        if hex.len() % 2 != 0
+            || hex.len() / 2 > Self::MAX_LEN
+            || !hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err("invalid byte literal".into());
+        }
+        let data = hex
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|pair| {
+                let nibble = |b: u8| {
+                    if b.is_ascii_digit() {
+                        b - b'0'
+                    } else {
+                        b - b'a' + 10
+                    }
+                };
+                nibble(pair[0]) * 16 + nibble(pair[1])
+            })
+            .collect::<Vec<_>>();
+        Self::new(&data)
+    }
+}
+impl std::fmt::Display for Bytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "0x")?;
+        for b in self.as_slice() {
+            write!(f, "{b:02x}")?;
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Val {
     Int(i64),
     Bool(bool),
+    Bytes(Bytes),
 }
 impl std::fmt::Display for Val {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Int(v) => write!(f, "{v}"),
             Self::Bool(v) => write!(f, "{v}"),
+            Self::Bytes(v) => write!(f, "{v}"),
         }
     }
 }
@@ -28,6 +80,7 @@ pub(super) enum Expr {
     Call(NodeId, Ty, Vec<Expr>),
     Let(NodeId, Box<Expr>, Box<Expr>),
     Bin(Op, Box<Expr>, Box<Expr>),
+    ByteLen(Box<Expr>),
     If(Box<Expr>, Box<Expr>, Box<Expr>),
 }
 #[derive(Clone, Copy, Debug)]
@@ -43,6 +96,7 @@ pub(super) enum Op {
     Ge,
     And,
     Or,
+    ByteAt,
 }
 /// A suspended interpreter frame. Function and binding IDs belong to the
 /// checked graph snapshot, not to memory addresses or machine instructions.
@@ -156,6 +210,7 @@ impl Expr {
             Self::Lit(..) => "literal",
             Self::If(..) => "if",
             Self::Bin(..) => "binary",
+            Self::ByteLen(..) => "byte_length",
         }
     }
     fn collect_nodes(&self, nodes: &mut BTreeMap<NodeId, &'static str>) {
@@ -178,6 +233,7 @@ impl Expr {
                 b.collect_nodes(nodes);
                 c.collect_nodes(nodes);
             }
+            Self::ByteLen(a) => a.collect_nodes(nodes),
             Self::Lit(_) | Self::Ref(_, _) => {}
         }
     }
@@ -200,6 +256,7 @@ impl Expr {
                 b.remap_calls(ids)?;
                 c.remap_calls(ids)?;
             }
+            Self::ByteLen(a) => a.remap_calls(ids)?,
             Self::Lit(_) | Self::Ref(_, _) => {}
         }
         Ok(())
@@ -212,6 +269,8 @@ impl Expr {
             Self::Let(_, _, body) => body.ty(),
             Self::Lit(Val::Int(_)) => Ty::Int,
             Self::Lit(Val::Bool(_)) => Ty::Bool,
+            Self::Lit(Val::Bytes(_)) => Ty::Bytes,
+            Self::ByteLen(_) => Ty::Int,
             Self::Bin(
                 Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::And | Op::Or,
                 _,
@@ -308,7 +367,7 @@ impl Expr {
             }
             Self::Ref(id, _) => env
                 .get(id)
-                .copied()
+                .cloned()
                 .ok_or("unbound runtime variable".into()),
             Self::Let(id, init, body) => {
                 let value = init.eval(env, functions, depth, fuel, debug, profile)?;
@@ -320,7 +379,11 @@ impl Expr {
                 env.remove(id);
                 result
             }
-            Self::Lit(v) => Ok(*v),
+            Self::Lit(v) => Ok(v.clone()),
+            Self::ByteLen(a) => match a.eval(env, functions, depth, fuel, debug, profile)? {
+                Val::Bytes(b) => Ok(Val::Int(b.as_slice().len() as i64)),
+                _ => Err("expected Bytes".into()),
+            },
             Self::If(c, a, b) => match c.eval(env, functions, depth, fuel, debug, profile)? {
                 Val::Bool(true) => a.eval(env, functions, depth, fuel, debug, profile),
                 Val::Bool(false) => b.eval(env, functions, depth, fuel, debug, profile),
@@ -329,7 +392,7 @@ impl Expr {
             Self::Bin(op, a, b) => {
                 let a = a.eval(env, functions, depth, fuel, debug, profile)?;
                 // Boolean operators are short-circuiting in both backends.
-                match (op, a) {
+                match (op, &a) {
                     (Op::And, Val::Bool(false)) => return Ok(Val::Bool(false)),
                     (Op::Or, Val::Bool(true)) => return Ok(Val::Bool(true)),
                     (Op::And | Op::Or, Val::Bool(_)) => {
@@ -344,6 +407,17 @@ impl Expr {
                     } else {
                         a != b
                     }));
+                }
+                if matches!(op, Op::ByteAt) {
+                    let (Val::Bytes(bytes), Val::Int(index)) = (a, b) else {
+                        return Err("expected Bytes and Int".into());
+                    };
+                    let index = usize::try_from(index).map_err(|_| "byte index out of bounds")?;
+                    return bytes
+                        .as_slice()
+                        .get(index)
+                        .map(|b| Val::Int(*b as i64))
+                        .ok_or("byte index out of bounds".into());
                 }
                 let (Val::Int(a), Val::Int(b)) = (a, b) else {
                     return Err("expected Int".into());
@@ -385,6 +459,7 @@ impl Expr {
                     format!("{{ let args = ({values},); {name}({context}depth+1, fuel{fields}) }}")
                 }
             }
+            Self::Ref(id, Ty::Bytes) => format!("binding_{}.clone()", id.0),
             Self::Ref(id, _) => format!("binding_{}", id.0),
             Self::Let(id, init, body) => format!(
                 "{{ let binding_{} = {}; {} }}",
@@ -394,6 +469,9 @@ impl Expr {
             ),
             Self::Lit(Val::Int(n)) => format!("({n}i64)"),
             Self::Lit(Val::Bool(n)) => n.to_string(),
+            Self::Lit(Val::Bytes(b))=>format!("BinaBytes(vec!{:?})",b.as_slice()),
+            Self::ByteLen(a)=>format!("({}).0.len() as i64",a.rust_for(native)),
+            Self::Bin(Op::ByteAt,a,b)=>format!("{{let bytes={};let index={}; *bytes.0.get(usize::try_from(index).expect(\"byte index out of bounds\")).expect(\"byte index out of bounds\") as i64}}",a.rust_for(native),b.rust_for(native)),
             Self::If(c, a, b) => format!(
                 "(if {} {{ {} }} else {{ {} }})",
                 c.rust_for(native),
@@ -568,10 +646,13 @@ impl Executable {
         }
         let mut env = BTreeMap::new();
         for ((param, ty), arg) in f.params.iter().zip(args) {
-            if !matches!((ty, arg), (Ty::Int, Val::Int(_)) | (Ty::Bool, Val::Bool(_))) {
+            if !matches!(
+                (ty, arg),
+                (Ty::Int, Val::Int(_)) | (Ty::Bool, Val::Bool(_)) | (Ty::Bytes, Val::Bytes(_))
+            ) {
                 return Err("argument type mismatch".into());
             }
-            env.insert(*param, *arg);
+            env.insert(*param, arg.clone());
         }
         let mut fuel = MAX_CALLS - 1;
         f.body.eval(
@@ -583,14 +664,45 @@ impl Executable {
             &mut None,
         )
     }
+    fn contains_bytes(&self) -> bool {
+        fn uses(e: &Expr) -> bool {
+            if e.ty() == Ty::Bytes {
+                return true;
+            }
+            match e {
+                Expr::Located(_, a) | Expr::ByteLen(a) => uses(a),
+                Expr::Call(_, _, args) => args.iter().any(uses),
+                Expr::Let(_, a, b) | Expr::Bin(_, a, b) => uses(a) || uses(b),
+                Expr::If(a, b, c) => uses(a) || uses(b) || uses(c),
+                _ => false,
+            }
+        }
+        uses(&self.main)
+            || self
+                .functions
+                .values()
+                .any(|f| f.params.iter().any(|(_, t)| *t == Ty::Bytes) || uses(&f.body))
+            || self
+                .imports
+                .values()
+                .any(|i| i.returns == Ty::Bytes || i.parameters.contains(&Ty::Bytes))
+    }
     fn emit_rust_functions(&self) -> String {
         fn ty(t: Ty) -> &'static str {
             match t {
                 Ty::Int => "i64",
                 Ty::Bool => "bool",
+                Ty::Bytes => "BinaBytes",
             }
         }
         let mut out = String::from("#![allow(unused_variables, unused_parens, dead_code)]\n");
+        if self.contains_bytes() {
+            out.push_str(r#"#[derive(Clone, PartialEq, Eq)] struct BinaBytes(Vec<u8>);
+impl std::fmt::Display for BinaBytes{
+fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{write!(f,"0x")?;for b in &self.0{write!(f,"{b:02x}")?;}Ok(())}
+}
+"#);
+        }
         for (id, f) in &self.functions {
             let params = f
                 .params
@@ -605,6 +717,11 @@ impl Executable {
     /// the sorted public interface; namespace must be a canonical SHA-256 digest.
     /// This is the native code generation primitive, not a BPK file format.
     pub fn emit_native_library_rust(&self, namespace: &str) -> R<String> {
+        if self.contains_bytes() {
+            return Err(
+                "native package ABI supports Int and Bool only; use checked IR for Bytes".into(),
+            );
+        }
         if namespace.len() != 64
             || !namespace
                 .bytes()
@@ -616,6 +733,7 @@ impl Executable {
             match t {
                 Ty::Int => "i64",
                 Ty::Bool => "bool",
+                Ty::Bytes => "BinaBytes",
             }
         }
         let mut out = self.emit_rust_functions();
@@ -641,6 +759,11 @@ impl Executable {
     /// ABI 2 uses a context-specific, immutable import table. The same
     /// native object can be linked once and used by many locked instances.
     pub(super) fn emit_native_unit(&self, namespace: &str) -> R<String> {
+        if self.contains_bytes() {
+            return Err(
+                "native package ABI supports Int and Bool only; use checked IR for Bytes".into(),
+            );
+        }
         if namespace.len() != 64
             || !namespace
                 .bytes()
@@ -651,9 +774,11 @@ impl Executable {
         let ty = |t: Ty| match t {
             Ty::Int => "i64",
             Ty::Bool => "bool",
+            Ty::Bytes => "BinaBytes",
         };
         let from_slot = |t: Ty, expr: &str| match t {
             Ty::Int => expr.to_owned(),
+            Ty::Bytes => unreachable!("Bytes rejected before native ABI generation"),
             Ty::Bool => {
                 format!("match {expr} {{0=>false,1=>true,_=>panic!(\"invalid ABI boolean\")}}")
             }

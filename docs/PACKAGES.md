@@ -174,12 +174,12 @@ Cross-platform behavior and AS99 integration still require acceptance.
 
 ## Native BPK (default compiled distribution)
 
-The default package compiler now produces native relocatable machine code,
-not portable IR. A native .bpk uses BINANAT1, a versioned envelope with
-an embedded typed public interface, target triple, ABI 1, compiler
-fingerprint, symbol namespace, object payload and SHA-256 checksum.
-The same content-addressed cache and exact dependency locks manage both
-source and native packages.
+The default package compiler produces target-specific relocatable machine
+code, not portable IR. Native .bpk uses BINANAT2, a versioned envelope
+with typed public exports and imports, target triple, experimental ABI 2,
+compiler fingerprint, symbol namespace, object payload and SHA-256 checksum.
+The same content-addressed cache and exact dependency locks manage source
+and native packages.
 
     bina package-compile util.bnet util.bpk
     bina package-publish cache util.bpk
@@ -187,38 +187,44 @@ source and native packages.
     bina package-build cache bina.lock app app-executable
     bina package-run cache bina.lock app
 
-For a source package that imports other source or legacy IR packages,
-compile the exact locked closure into a native library:
+A native package can be compiled independently of its declared dependencies.
+At consumer build time, each import is resolved through the importing
+instance's exact lock and checked against the selected public signature.
+BNET and BPK may depend on either format, with the same import declarations.
+There is no separate header, and a native dependency does not need its
+original source. For an optional embedded source/legacy-IR closure:
 
     bina package-compile-linked cache bina.lock util util.bpk
 
-The dependency closure is statically embedded at library compilation.
-Consumers use the ordinary import declaration and exact lock, without
-a separate header. A source entry may import native libraries and other
-source packages together. Source instances are separately compiled using
-lock-context-derived symbols; native objects are linked directly.
-All generated calls share the existing depth and fuel budget.
-The source-only run path retains interpretation for development; a mixed
-source/native entry builds and executes a temporary native executable.
+The ordinary native package does not embed the dependencies. Each native
+artifact is linked once; each lock instance has its own immutable import
+table. Calls carry the callee's context and shared depth/fuel budget.
+The table is initialized dependency-first and lives for the synchronous
+entry execution. The ABI uses a uniform native C-call boundary with
+Int/Bool scalar slots; no bytecode interpreter, tracing GC or VM is needed.
+The source-only run path retains interpretation; a source entry with a
+native dependency builds and executes a temporary native executable.
+Library-only BPK entry execution and direct host calls still need work.
 
-Native output is optimized, has no debug information, and requires no
-Bina VM or tracing garbage collector. Native library packages expose
-public signatures but no editable source graph. Reverse engineering is
-not prevented. Legacy BINAIR01 remains readable and is available only
-through the explicit package-compile-ir migration command.
+Native output is optimized and omits debug information, but is not
+encrypted or reverse-engineering-proof. The old experimental BINANAT1
+objects have a different ABI and must be rebuilt from source. Legacy
+BINAIR01 stays readable for migration through package-compile-ir, not
+as the default distribution. The ABI is not yet stable between releases.
 
-Current acceptance: macOS arm64, two versions of a native library
-called by one BNET entry, a BPK compiled from a locked source dependency
-closure, independent executable after deleting the original source and
-cache, corruption and incompatible-signature rejection. Native target
-and exact compiler fingerprint must match. ABI 1 is experimental and
-may depend on Rust standard-library symbols; runtime failures abort
-rather than propagate a cross-package exception. Native objects are
-trusted executable code, not sandboxed or authenticated by a checksum.
-Object-header checks are not a full machine-code verifier.
+Acceptance on macOS arm64: one native wrapper payload linked once in two
+contexts, importing a BNET version in one context and a native BPK version
+in the other. The consumer produces 11012; deleting all source/cache/lock
+files leaves the executable functional. The tests also reject missing
+aliases, signature mismatches, checksum corruption and incompatible
+target/compiler identity. The existing linked-closure test yields 1112.
+Linking allows at most 8192 total import slots in addition to existing
+instance and payload budgets.
 
-Remaining work: native packages with separately resolved external
-dependencies (including native-to-source and native-to-native linking
-at consumer build time), native library host calls and entry points,
-portable ABI evolution, Linux/Windows build acceptance, package registry,
-source override/PR lifecycle, and actual AS99 integration.
+Native objects are trusted executable code; checksums and object-header
+checks do not establish authenticity or sandbox safety. ABI 2 still
+requires the exact compiler fingerprint and target, can use Rust
+standard-library symbols, and aborts on native execution failures.
+Linux/Windows, asynchronous context lifetimes, larger types/ownership,
+direct native host calls, registry, source override/PR workflow and
+actual AS99 integration remain separate acceptance milestones.

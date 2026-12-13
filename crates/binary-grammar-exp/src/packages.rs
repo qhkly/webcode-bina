@@ -249,7 +249,9 @@ impl PackageLock {
 /// Immutable graph payloads are shared by digest in one host process.
 /// Handles retain the logical context, not just the bytes.
 fn is_compiled_bytes(bytes: &[u8]) -> bool {
-    bytes.starts_with(compiler::COMPILED_MAGIC) || bytes.starts_with(crate::native_package::MAGIC)
+    bytes.starts_with(compiler::COMPILED_MAGIC)
+        || bytes.starts_with(crate::native_package::MAGIC)
+        || bytes.starts_with(b"BINANAT1")
 }
 const NATIVE_LINK_REQUIRED: &str = "native BPK requires native linking, not interpretation";
 enum Artifact {
@@ -263,6 +265,9 @@ struct Payload {
 }
 impl Payload {
     fn decode(bytes: &[u8]) -> R<Self> {
+        if bytes.starts_with(b"BINANAT1") {
+            return Err("experimental native ABI 1 is retired; recompile from source".into());
+        }
         let artifact = if bytes.starts_with(crate::native_package::MAGIC) {
             Artifact::Native(crate::native_package::NativePackage::decode(bytes)?)
         } else if bytes.starts_with(compiler::COMPILED_MAGIC) {
@@ -647,27 +652,23 @@ impl PackageStore {
             {
                 return Err("native link budget exceeded".into());
             }
-            match &pkg.payload.artifact {
+            let imports = match &pkg.payload.artifact {
                 Artifact::Native(p) => {
                     p.require_host(&target, &toolchain)?;
-                    // ABI 1 libraries embed their source closure. Never ignore
-                    // a declared external dependency of a native object.
-                    if !pkg.metadata().dependencies.is_empty() {
-                        return Err(
-                            "native ABI 1 package must have an embedded dependency closure".into(),
-                        );
-                    }
+                    p.imports().to_vec()
                 }
                 _ => {
                     let program = pkg.payload.program()?;
-                    for import in program.imports() {
-                        let dep = lock.resolve(Some(&instance), &import.alias)?.to_owned();
-                        edges.insert((instance.clone(), import.alias.clone()), dep.clone());
-                        if seen.insert(dep) {
-                            pending.push(self.load_dependency(lock, &pkg, &import.alias)?);
-                        }
-                    }
+                    let imports = program.imports();
                     programs.insert(instance.clone(), program);
+                    imports
+                }
+            };
+            for import in imports {
+                let dep = lock.resolve(Some(&instance), &import.alias)?.to_owned();
+                edges.insert((instance.clone(), import.alias.clone()), dep.clone());
+                if seen.insert(dep) {
+                    pending.push(self.load_dependency(lock, &pkg, &import.alias)?);
                 }
             }
             handles.insert(instance, pkg);
@@ -679,7 +680,7 @@ impl PackageStore {
             let namespace = match &pkg.payload.artifact {
                 Artifact::Native(p) => p.namespace().to_owned(),
                 _ => native::digest(
-                    format!("BINA-SOURCE-ABI1:{target}:{toolchain}:{lock_hash}:{instance}")
+                    format!("BINA-SOURCE-ABI2:{target}:{toolchain}:{lock_hash}:{instance}")
                         .as_bytes(),
                 ),
             };
@@ -693,33 +694,90 @@ impl PackageStore {
         }
         let mut generated = BTreeMap::new();
         for (instance, program) in &programs {
-            let mut bindings = BTreeMap::new();
-            for import in program.imports() {
-                let dependency = edges
+            generated.insert(
+                instance.clone(),
+                program.emit_native_unit(&namespaces[instance])?,
+            );
+        }
+        // Resolve every import against the public interface in its exact
+        // lock context before invoking the platform linker.
+        let mut bindings = BTreeMap::new();
+        for (instance, pkg) in &handles {
+            let imports = match &pkg.payload.artifact {
+                Artifact::Native(p) => p.imports().to_vec(),
+                _ => programs[instance].imports(),
+            };
+            let mut slots = Vec::new();
+            for import in imports {
+                let dep = edges
                     .get(&(instance.clone(), import.alias.clone()))
                     .ok_or("missing native dependency")?;
-                let sigs = handles[dependency].interface()?;
+                let sigs = handles[dep].interface()?;
                 let (ordinal, sig) = sigs
                     .iter()
                     .enumerate()
                     .find(|(_, f)| f.name == import.name)
-                    .ok_or_else(|| format!("{} is not exported by {}", import.name, dependency))?;
+                    .ok_or_else(|| format!("{} is not exported by {}", import.name, dep))?;
                 if sig.parameters != import.parameters || sig.returns != import.returns {
                     return Err(format!(
                         "signature mismatch: {}.{}",
                         import.alias, import.name
                     ));
                 }
-                bindings.insert(
-                    (import.alias, import.name),
-                    format!("bina1_{}_{ordinal}", namespaces[dependency]),
-                );
+                slots.push((dep.clone(), format!("bina2_{}_{ordinal}", namespaces[dep])));
             }
-            generated.insert(
-                instance.clone(),
-                program.emit_native_unit(&namespaces[instance], &bindings, instance == &root_id)?,
-            );
+            bindings.insert(instance.clone(), slots);
         }
+        if bindings.values().map(Vec::len).sum::<usize>() > 8192 {
+            return Err("native import context budget exceeded".into());
+        }
+        // Context tables are initialized dependency-first on the entry
+        // stack. Their lifetime covers the entire synchronous execution.
+        // The immutable code object is shared, while each instance has
+        // its own import table (including the callee's own context).
+        let mut contexts = BTreeMap::<String, String>::new();
+        let mut declarations = BTreeSet::new();
+        let mut setup = String::new();
+        while contexts.len() < bindings.len() {
+            let before = contexts.len();
+            for (instance, slots) in &bindings {
+                if contexts.contains_key(instance)
+                    || slots.iter().any(|(d, _)| !contexts.contains_key(d))
+                {
+                    continue;
+                }
+                let name = format!("context_{}", contexts.len());
+                let fields = slots
+                    .iter()
+                    .map(|(dep, symbol)| {
+                        if dep != &root_id {
+                            declarations.insert(symbol.clone());
+                        }
+                        format!(
+                            "Binding{{call:{symbol},context:{}.as_ptr()}}",
+                            contexts[dep]
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                setup.push_str(&format!(
+                    "let {name}:[Binding;{}]=[{fields}];\n",
+                    slots.len()
+                ));
+                contexts.insert(instance.clone(), name);
+            }
+            if before == contexts.len() {
+                return Err("native dependency context cycle".into());
+            }
+        }
+        let entry = generated.get_mut(&root_id).ok_or("missing native entry")?;
+        for symbol in declarations {
+            entry.push_str(&format!("extern \"C\" {{fn {symbol}(context:*const Binding,depth:usize,fuel:*mut usize,slots:*const i64,len:usize)->i64;}}\n"));
+        }
+        entry.push_str(
+            &programs[&root_id]
+                .emit_native_entry(&setup, &format!("{}.as_ptr()", contexts[&root_id])),
+        );
         // Build all objects in a fresh private directory. Deduplicate native
         // artifacts by namespace, but never conflate source lock contexts.
         let scratch = native::Scratch::new()?;

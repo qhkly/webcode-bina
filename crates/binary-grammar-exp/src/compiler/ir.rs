@@ -157,33 +157,41 @@ impl Expr {
         }
     }
     pub(super) fn rust(&self) -> String {
+        self.rust_for(false)
+    }
+    fn rust_for(&self, native: bool) -> String {
         match self {
             Self::Call(id, _, args) => {
                 let name = format!("function_{}", id.0);
+                let context = if native { "context, " } else { "" };
                 if args.is_empty() {
-                    format!("{name}(depth+1, fuel)")
+                    format!("{name}({context}depth+1, fuel)")
                 } else {
-                    let values = args.iter().map(|a| a.rust()).collect::<Vec<_>>().join(",");
+                    let values = args
+                        .iter()
+                        .map(|a| a.rust_for(native))
+                        .collect::<Vec<_>>()
+                        .join(",");
                     let fields = (0..args.len())
                         .map(|i| format!(", args.{i}"))
                         .collect::<String>();
-                    format!("{{ let args = ({values},); {name}(depth+1, fuel{fields}) }}")
+                    format!("{{ let args = ({values},); {name}({context}depth+1, fuel{fields}) }}")
                 }
             }
             Self::Ref(id, _) => format!("binding_{}", id.0),
             Self::Let(id, init, body) => format!(
                 "{{ let binding_{} = {}; {} }}",
                 id.0,
-                init.rust(),
-                body.rust()
+                init.rust_for(native),
+                body.rust_for(native)
             ),
             Self::Lit(Val::Int(n)) => format!("({n}i64)"),
             Self::Lit(Val::Bool(n)) => n.to_string(),
             Self::If(c, a, b) => format!(
                 "(if {} {{ {} }} else {{ {} }})",
-                c.rust(),
-                a.rust(),
-                b.rust()
+                c.rust_for(native),
+                a.rust_for(native),
+                b.rust_for(native)
             ),
             Self::Bin(
                 op @ (Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::And | Op::Or),
@@ -201,23 +209,24 @@ impl Expr {
                     Op::Or => "||",
                     _ => unreachable!(),
                 };
-                format!("({} {symbol} {})", a.rust(), b.rust())
+                format!("({} {symbol} {})", a.rust_for(native), b.rust_for(native))
             }
             Self::Bin(op, a, b) => format!(
                 "({}).{}({}).expect(\"integer overflow\")",
-                a.rust(),
+                a.rust_for(native),
                 match op {
                     Op::Add => "checked_add",
                     Op::Sub => "checked_sub",
                     Op::Mul => "checked_mul",
                     _ => unreachable!(),
                 },
-                b.rust()
+                b.rust_for(native)
             ),
         }
     }
 }
 
+pub(super) const NATIVE_CONTEXT:&str = "#[repr(C)] pub struct Binding { call: unsafe extern \"C\" fn(*const Binding,usize,*mut usize,*const i64,usize)->i64, context:*const Binding }\n";
 const MAX_DEPTH: usize = 32;
 const MAX_CALLS: usize = 4096;
 
@@ -347,72 +356,67 @@ impl Executable {
         }
         Ok(out)
     }
-    /// Native ABI 1 uses a shared depth and fuel across module boundaries.
-    /// Only canonical linker-generated symbols are accepted.
-    pub(super) fn emit_native_unit(
-        &self,
-        namespace: &str,
-        bindings: &BTreeMap<(String, String), String>,
-        entry: bool,
-    ) -> R<String> {
-        let valid_digest = |s: &str| {
-            s.len() == 64
-                && s.bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        };
-        if !valid_digest(namespace) {
+    /// ABI 2 uses a context-specific, immutable import table. The same
+    /// native object can be linked once and used by many locked instances.
+    pub(super) fn emit_native_unit(&self, namespace: &str) -> R<String> {
+        if namespace.len() != 64
+            || !namespace
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
             return Err("invalid native namespace".into());
         }
-        let valid_symbol = |s: &str| {
-            s.strip_prefix("bina1_")
-                .and_then(|s| s.split_once('_'))
-                .is_some_and(|(n, i)| {
-                    valid_digest(n)
-                        && i.parse::<u32>().is_ok()
-                        && i.bytes().all(|b| b.is_ascii_digit())
-                })
-        };
         let ty = |t: Ty| match t {
             Ty::Int => "i64",
             Ty::Bool => "bool",
         };
-        let mut out = self.emit_rust_functions();
-        for (id, import) in &self.imports {
-            let symbol = bindings
-                .get(&(import.alias.clone(), import.name.clone()))
-                .ok_or("unresolved native import")?;
-            if !valid_symbol(symbol) {
-                return Err("invalid native import symbol".into());
+        let from_slot = |t: Ty, expr: &str| match t {
+            Ty::Int => expr.to_owned(),
+            Ty::Bool => {
+                format!("match {expr} {{0=>false,1=>true,_=>panic!(\"invalid ABI boolean\")}}")
             }
-            let params = import
-                .parameters
-                .iter()
-                .enumerate()
-                .map(|(i, t)| format!(", arg_{i}: {}", ty(*t)))
-                .collect::<String>();
-            let args = (0..import.parameters.len())
-                .map(|i| format!(", arg_{i}"))
-                .collect::<String>();
-            out.push_str(&format!("extern \"C\" {{ #[link_name=\"{symbol}\"] fn foreign_{}(depth: usize, fuel: &mut usize{params}) -> {}; }}\n",id.0,ty(import.returns)));
-            out.push_str(&format!("fn function_{}(depth: usize, fuel: &mut usize{params}) -> {} {{ unsafe {{ foreign_{}(depth, fuel{args}) }} }}\n",id.0,ty(import.returns),id.0));
-        }
-        for (index, (_, id)) in self.exports.iter().enumerate() {
-            let f = &self.functions[id];
+        };
+        let mut out = String::from("#![allow(unused_variables, unused_parens, dead_code)]\n");
+        out.push_str(NATIVE_CONTEXT);
+        for (id, f) in &self.functions {
             let params = f
                 .params
                 .iter()
-                .enumerate()
-                .map(|(i, (_, t))| format!(", arg_{i}: {}", ty(*t)))
+                .map(|(p, t)| format!(", binding_{}: {}", p.0, ty(*t)))
                 .collect::<String>();
-            let args = (0..f.params.len())
-                .map(|i| format!(", arg_{i}"))
-                .collect::<String>();
-            out.push_str(&format!("#[no_mangle] pub extern \"C\" fn bina1_{namespace}_{index}(depth: usize, fuel: &mut usize{params}) -> {} {{ function_{}(depth, fuel{args}) }}\n",ty(f.body.ty()),id.0));
+            out.push_str(&format!("fn function_{}(context:*const Binding, depth:usize, fuel:&mut usize{params})->{} {{if depth>{MAX_DEPTH} || *fuel==0 {{panic!(\"call budget exceeded\");}} *fuel-=1; {}}}\n",id.0,ty(f.body.ty()),f.body.rust_for(true)));
         }
-        if entry {
-            out.push_str(&format!("fn main() {{ let depth = 0usize; let mut budget = {MAX_CALLS}usize; let fuel = &mut budget; let value = {}; println!(\"{{}}\", value); }}",self.main.rust()));
+        for (index, (id, i)) in self.imports.iter().enumerate() {
+            let params = i
+                .parameters
+                .iter()
+                .enumerate()
+                .map(|(n, t)| format!(", arg_{n}: {}", ty(*t)))
+                .collect::<String>();
+            let slots = (0..i.parameters.len())
+                .map(|n| format!("arg_{n} as i64"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let result = from_slot(i.returns, "result");
+            out.push_str(&format!("fn function_{}(context:*const Binding, depth:usize, fuel:&mut usize{params})->{} {{let slots:[i64;{}]=[{slots}]; let b=unsafe{{&*context.add({index})}}; let result=unsafe{{(b.call)(b.context,depth,fuel,slots.as_ptr(),slots.len())}}; {result}}}\n",id.0,ty(i.returns),i.parameters.len()));
+        }
+        for (index, (_, id)) in self.exports.iter().enumerate() {
+            let f = &self.functions[id];
+            let args = f
+                .params
+                .iter()
+                .enumerate()
+                .map(|(n, (_, t))| {
+                    format!(", {}", from_slot(*t, &format!("unsafe{{*slots.add({n})}}")))
+                })
+                .collect::<String>();
+            out.push_str(&format!("#[no_mangle] pub unsafe extern \"C\" fn bina2_{namespace}_{index}(context:*const Binding,depth:usize,fuel:*mut usize,slots:*const i64,len:usize)->i64 {{assert_eq!(len,{}); function_{}(context,depth,unsafe{{&mut *fuel}}{args}) as i64}}\n",f.params.len(),id.0));
         }
         Ok(out)
+    }
+    pub(super) fn emit_native_entry(&self, setup: &str, root_context: &str) -> String {
+        let expression = self.main.rust_for(true);
+        format!("fn main() {{{setup} let context={root_context}; let depth=0usize; let mut budget={MAX_CALLS}usize; let fuel=&mut budget; let value={expression}; println!(\"{{}}\",value); }}")
     }
     pub fn emit_rust(&self) -> String {
         let mut out = self.emit_rust_functions();

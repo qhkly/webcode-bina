@@ -1,9 +1,8 @@
-//! Native BPK v1: target-specific relocatable object and embedded typed interface.
+//! Native BPK v2: target-specific relocatable object and embedded typed interface.
 //! Native objects are executable trusted code, not a sandboxed input format.
-use crate::compiler::{self, FunctionSignature, Program, Ty};
+use crate::compiler::{self, FunctionSignature, Import, Program, Ty};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -11,7 +10,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 type R<T> = Result<T, String>;
-pub const MAGIC: &[u8; 8] = b"BINANAT1";
+pub const MAGIC: &[u8; 8] = b"BINANAT2";
 const MAX: usize = 64 * 1024 * 1024;
 static ID: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn digest(b: &[u8]) -> String {
@@ -110,6 +109,7 @@ pub struct NativePackage {
     toolchain: String,
     namespace: String,
     exports: Vec<FunctionSignature>,
+    imports: Vec<Import>,
     object: Vec<u8>,
 }
 impl NativePackage {
@@ -122,6 +122,9 @@ impl NativePackage {
     pub fn exports(&self) -> &[FunctionSignature] {
         &self.exports
     }
+    pub fn imports(&self) -> &[Import] {
+        &self.imports
+    }
     pub(crate) fn object(&self) -> &[u8] {
         &self.object
     }
@@ -130,11 +133,12 @@ impl NativePackage {
             || !hex(&self.namespace)
             || !hex(&self.toolchain)
             || self.exports.len() > 65536
+            || self.imports.len() > 65536
         {
             return Err("invalid native package metadata".into());
         }
         let mut text = format!(
-            "target {}\nabi 1\ntoolchain {}\nnamespace {}\n",
+            "target {}\nabi 2\ntoolchain {}\nnamespace {}\n",
             self.target, self.toolchain, self.namespace
         );
         let mut previous = None;
@@ -149,6 +153,22 @@ impl NativePackage {
             previous = Some(f.name.as_str());
             text.push_str(&format!("fn {} {:?}", f.name, f.returns));
             for t in &f.parameters {
+                text.push_str(&format!(" {t:?}"))
+            }
+            text.push('\n');
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for i in &self.imports {
+            if !identifier(&i.alias)
+                || !identifier(&i.name)
+                || i.name == "main"
+                || i.parameters.len() > 32
+                || !names.insert((&i.alias, &i.name))
+            {
+                return Err("invalid native imports".into());
+            }
+            text.push_str(&format!("import {} {} {:?}", i.alias, i.name, i.returns));
+            for t in &i.parameters {
                 text.push_str(&format!(" {t:?}"))
             }
             text.push('\n');
@@ -200,7 +220,7 @@ impl NativePackage {
             .and_then(|l| l.strip_prefix("target "))
             .ok_or("missing target")?
             .to_owned();
-        if lines.next() != Some("abi 1") {
+        if lines.next() != Some("abi 2") {
             return Err("unsupported native ABI".into());
         }
         let toolchain = lines
@@ -214,8 +234,21 @@ impl NativePackage {
             .ok_or("missing namespace")?
             .to_owned();
         let mut exports = Vec::new();
+        let mut imports = Vec::new();
         for line in lines {
             let fields: Vec<_> = line.split_ascii_whitespace().collect();
+            if let ["import", alias, name, ret, args @ ..] = fields.as_slice() {
+                if args.len() > 32 || imports.len() >= 65536 {
+                    return Err("native import limit".into());
+                }
+                imports.push(Import {
+                    alias: (*alias).into(),
+                    name: (*name).into(),
+                    parameters: args.iter().map(|t| parse_ty(t)).collect::<R<_>>()?,
+                    returns: parse_ty(ret)?,
+                });
+                continue;
+            }
             let ["fn", name, ret, args @ ..] = fields.as_slice() else {
                 return Err("invalid native export record".into());
             };
@@ -234,6 +267,7 @@ impl NativePackage {
             toolchain,
             namespace,
             exports,
+            imports,
             object,
         };
         if p.metadata()? != meta {
@@ -338,16 +372,15 @@ pub(crate) fn rustc(
     Ok(())
 }
 pub fn compile(program: &Program) -> R<NativePackage> {
-    program.require_linked()?;
     let (target, toolchain) = host_identity()?;
     // Include target and ABI in symbol identity; the IR is used only internally.
-    let mut seed = format!("BINA-NATIVE-ABI1:{target}:{toolchain}:").into_bytes();
+    let mut seed = format!("BINA-NATIVE-ABI2:{target}:{toolchain}:").into_bytes();
     seed.extend(compiler::compile_package(program)?);
     let namespace = digest(&seed);
     let scratch = Scratch::new()?;
     let path = scratch.0.join("unit.o");
     rustc(
-        &program.emit_native_unit(&namespace, &BTreeMap::new(), false)?,
+        &program.emit_native_unit(&namespace)?,
         &target,
         &namespace,
         &path,
@@ -360,6 +393,7 @@ pub fn compile(program: &Program) -> R<NativePackage> {
         toolchain,
         namespace,
         exports: program.exports(),
+        imports: program.imports(),
         object,
     };
     package.encode()?;

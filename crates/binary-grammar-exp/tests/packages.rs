@@ -784,3 +784,92 @@ fn native_bpk_default_compilation_and_mixed_link_without_source() {
     assert!(result.status.success());
     assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), "1112");
 }
+
+#[test]
+fn native_bpk_external_imports_share_code_but_keep_distinct_contexts() {
+    use binary_grammar_exp::{native_package::NativePackage, packages::compile_source_file};
+    use std::process::Command;
+    let d = Temp::new();
+    let cache = d.0.join("cache");
+    let mut store = PackageStore::open(&cache).unwrap();
+    let graph = |name: &str, code: &str| {
+        let path = d.0.join(name);
+        let world = compiler::parse_graph(&compiler::source_to_graph(code).unwrap()).unwrap();
+        let mut graph = Store::in_memory();
+        persist::install(&mut graph, &world).unwrap();
+        graph.save_final_state(&path).unwrap();
+        path
+    };
+    let publish_native = |src: &Path, dest: &Path, store: &PackageStore| {
+        compile_source_file(src, dest).unwrap();
+        let hash = store.publish(dest).unwrap();
+        fs::remove_file(src).unwrap();
+        fs::remove_file(dest).unwrap();
+        hash
+    };
+    let one = graph("one.bnet", "pub fn add(x: Int) -> Int { x + 1 } pub fn ready() -> Bool { true } fn main() -> Int { 0 }");
+    let h1 = store.publish(&one).unwrap();
+    fs::remove_file(one).unwrap();
+    let two = graph("two.bnet", "pub fn add(x: Int) -> Int { x + 2 } pub fn ready() -> Bool { false } fn main() -> Int { 0 }");
+    let h2 = publish_native(&two, &d.0.join("two.bpk"), &store);
+    // The wrapper is compiled without its dependencies present or linked.
+    let wrapper = graph("wrapper.bnet", "import util.add(x: Int) -> Int; import util.ready() -> Bool; pub fn add(x: Int) -> Int { if util.ready() { util.add(x) * 10 } else { util.add(x) } } fn main() -> Int { 0 }");
+    let hw = publish_native(&wrapper, &d.0.join("wrapper.bpk"), &store);
+    let bytes = fs::read(cache.join(format!("{hw}.bpk"))).unwrap();
+    let metadata = NativePackage::decode(&bytes).unwrap();
+    assert_eq!(metadata.imports().len(), 2);
+    assert_eq!(metadata.exports()[0].name, "add");
+    assert_eq!(metadata.encode().unwrap(), bytes);
+    let entry = graph("entry.bnet", "import a.add(x: Int) -> Int; import b.add(x: Int) -> Int; fn main() -> Int { a.add(10) * 100 + b.add(10) }");
+    let he = store.publish(&entry).unwrap();
+    let lock_text = format!("BINA-LOCK 1\npackage app app 1.0.0 {he}\npackage a wrapper 1.0.0 {hw}\npackage b wrapper 1.0.0 {hw}\npackage u1 util 1.0.0 {h1}\npackage u2 util 2.0.0 {h2}\nroot app app\ndep app a a\ndep app b b\ndep a util u1\ndep b util u2\n");
+    let lock = PackageLock::parse(&lock_text).unwrap();
+    let a = store.load(&lock, Some("app"), "a").unwrap();
+    let b = store.load(&lock, Some("app"), "b").unwrap();
+    assert!(a.shares_payload(&b));
+    assert!(a.graph().is_none());
+    assert_eq!(store.run(&lock, None, "app").unwrap(), "11012");
+    let path = d.0.join("bina.lock");
+    fs::write(&path, lock.encode().unwrap()).unwrap();
+    let exe = d.0.join(format!("mixed{}", std::env::consts::EXE_SUFFIX));
+    let build = Command::new(env!("CARGO_BIN_EXE_bina"))
+        .args([
+            "package-build",
+            cache.to_str().unwrap(),
+            path.to_str().unwrap(),
+            "app",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    // Missing bindings and type-incompatible source dependencies are rejected.
+    let bad = graph("bad.bnet", "pub fn add(x: Bool) -> Int { if x { 1 } else { 0 } } pub fn ready() -> Bool { true } fn main() -> Int { 0 }");
+    let bad_hash = store.publish(&bad).unwrap();
+    let wrong = PackageLock::parse(&lock_text.replace(&h1, &bad_hash)).unwrap();
+    let invalid = d.0.join("invalid");
+    assert!(store
+        .build_native(&wrong, None, "app", &invalid)
+        .unwrap_err()
+        .contains("signature mismatch"));
+    assert!(!invalid.exists());
+    // Keep u1 reachable through an unrelated root, but remove the required alias.
+    let missing =
+        PackageLock::parse(&lock_text.replace("dep a util u1\n", "root unused u1\n")).unwrap();
+    assert!(store.build_native(&missing, None, "app", &invalid).is_err());
+    assert!(!invalid.exists());
+    drop(a);
+    drop(b);
+    drop(store);
+    fs::remove_file(entry).unwrap();
+    fs::remove_file(bad).unwrap();
+    fs::remove_file(path).unwrap();
+    fs::remove_dir_all(cache).unwrap();
+    let output = Command::new(exe).output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "11012");
+}

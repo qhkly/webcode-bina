@@ -328,3 +328,10 @@ in exactly one success. Mixed BNET/BPK consumer output changes from
 1111 to 1911 on promotion and returns to 1111 after explicit rollback.
 Stale active/candidate revisions, existing backup, topology changes
 and incompatible imports are rejected without replacing the active lock.
+
+For an IDE checkout bound to a known lock revision, use
+`package-checkout-checked <cache> <lock> <owner-or-> <alias> <revision> <new.bnet>`.
+It resolves the exact checked lock snapshot and refuses stale revisions,
+compiled packages or an existing destination. The legacy checkout command
+is unchanged. The checked command prints the snapshot revision; it does
+not change the active lock or package cache.

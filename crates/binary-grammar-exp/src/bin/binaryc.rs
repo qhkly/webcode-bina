@@ -283,6 +283,14 @@ fn package_cli(a: &[String]) -> R<()> {
             })?;
             println!("{revision}");
         }
+        [command, cache, lock, owner, alias, revision, output] if command == "package-checkout-checked" => {
+            let base=packages::PackageLock::read(Path::new(lock))?;
+            if base.revision()? != *revision { return Err("package lock changed; refresh before checkout".into()); }
+            let mut store=packages::PackageStore::open_existing(Path::new(cache))?;
+            let package=store.load(&base,if owner=="-" {None}else{Some(owner.as_str())},alias)?;
+            package.checkout(Path::new(output))?;
+            println!("{revision}");
+        }
         [command, lock] if command == "package-revision" => {
             println!("{}", packages::PackageLock::read(Path::new(lock))?.revision()?);
         }

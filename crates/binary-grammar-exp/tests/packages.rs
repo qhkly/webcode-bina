@@ -969,11 +969,20 @@ fn stage_development_and_upgrade_keep_original_lock_and_other_instances() {
     let lock_before = fs::read(&original).unwrap();
     let cache_before = fs::read(cache.join(format!("{h}.bnet"))).unwrap();
     let copy = d.0.join("development.bnet");
-    store
-        .load(&base, Some("a"), "util")
-        .unwrap()
-        .checkout(&copy)
-        .unwrap();
+    let checkout = |revision: &str| {
+        Command::new(env!("CARGO_BIN_EXE_bina"))
+            .arg("package-checkout-checked")
+            .arg(&cache)
+            .arg(&original)
+            .args(["a", "util", revision])
+            .arg(&copy)
+            .output()
+            .unwrap()
+    };
+    assert!(!checkout("stale").status.success());
+    assert!(!copy.exists());
+    assert!(checkout(&rev).status.success());
+    assert!(!checkout(&rev).status.success());
     let updated = graph(
         "updated.bnet",
         "pub fn add(x: Int) -> Int { x + 9 } fn main() -> Int { 0 }",

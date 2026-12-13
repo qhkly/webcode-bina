@@ -87,7 +87,9 @@ impl<'a> Lower<'a> {
         if !self.active.insert(n) {
             return Err("cycle in expression".into());
         }
-        let result = self.inner(n, depth);
+        let result = self
+            .inner(n, depth)
+            .map(|expr| Expr::Located(n, Box::new(expr)));
         self.active.remove(&n);
         result
     }

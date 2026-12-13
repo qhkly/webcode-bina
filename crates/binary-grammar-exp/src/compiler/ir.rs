@@ -22,6 +22,7 @@ impl std::fmt::Display for Val {
 }
 #[derive(Clone, Debug)]
 pub(super) enum Expr {
+    Located(NodeId, Box<Expr>),
     Lit(Val),
     Ref(NodeId, Ty),
     Call(NodeId, Ty, Vec<Expr>),
@@ -54,8 +55,17 @@ pub struct DebugEvent<'a> {
     pub sequence: u64,
     pub entry: bool,
     pub expression: &'static str,
+    pub node: Option<NodeId>,
     pub frames: &'a [DebugFrame],
     pub calls_remaining: usize,
+}
+/// First failing expression, captured before call frames unwind.
+#[derive(Clone, Debug)]
+pub struct DebugFault {
+    pub node: NodeId,
+    pub function: Option<NodeId>,
+    pub depth: usize,
+    pub message: String,
 }
 pub type DebugHook<'a> = dyn for<'e> FnMut(DebugEvent<'e>) -> R<()> + 'a;
 struct DebugContext<'a> {
@@ -63,6 +73,8 @@ struct DebugContext<'a> {
     frames: Vec<DebugFrame>,
     sequence: u64,
     entry: bool,
+    fault: Option<DebugFault>,
+    hook_failed: bool,
 }
 impl DebugContext<'_> {
     fn enter(&mut self, function: NodeId) {
@@ -80,6 +92,7 @@ impl DebugContext<'_> {
         &mut self,
         env: &BTreeMap<NodeId, Val>,
         expression: &'static str,
+        node: Option<NodeId>,
         fuel: usize,
     ) -> R<()> {
         if self.sequence >= 100_000 {
@@ -92,18 +105,59 @@ impl DebugContext<'_> {
             .bindings
             .clone_from(env);
         let entry = std::mem::take(&mut self.entry);
-        (self.hook)(DebugEvent {
+        let result = (self.hook)(DebugEvent {
             sequence: self.sequence,
             entry,
             expression,
+            node,
             frames: &self.frames,
             calls_remaining: fuel,
-        })
+        });
+        if result.is_err() {
+            self.hook_failed = true;
+        }
+        result
     }
 }
 impl Expr {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Located(_, expr) => expr.kind(),
+            Self::Call(..) => "call",
+            Self::Ref(..) => "reference",
+            Self::Let(..) => "let",
+            Self::Lit(..) => "literal",
+            Self::If(..) => "if",
+            Self::Bin(..) => "binary",
+        }
+    }
+    fn collect_nodes(&self, nodes: &mut BTreeMap<NodeId, &'static str>) {
+        match self {
+            Self::Located(id, expr) => {
+                nodes.insert(*id, expr.kind());
+                expr.collect_nodes(nodes);
+            }
+            Self::Call(_, _, args) => {
+                for arg in args {
+                    arg.collect_nodes(nodes);
+                }
+            }
+            Self::Let(_, a, b) | Self::Bin(_, a, b) => {
+                a.collect_nodes(nodes);
+                b.collect_nodes(nodes);
+            }
+            Self::If(a, b, c) => {
+                a.collect_nodes(nodes);
+                b.collect_nodes(nodes);
+                c.collect_nodes(nodes);
+            }
+            Self::Lit(_) | Self::Ref(_, _) => {}
+        }
+    }
+
     pub(super) fn remap_calls(&mut self, ids: &BTreeMap<NodeId, NodeId>) -> R<()> {
         match self {
+            Self::Located(_, expr) => expr.remap_calls(ids)?,
             Self::Call(id, _, args) => {
                 *id = *ids.get(id).ok_or("unlinked call target")?;
                 for arg in args {
@@ -125,6 +179,7 @@ impl Expr {
     }
     pub(super) fn ty(&self) -> Ty {
         match self {
+            Self::Located(_, expr) => expr.ty(),
             Self::Ref(_, ty) => *ty,
             Self::Call(_, ty, _) => *ty,
             Self::Let(_, _, body) => body.ty(),
@@ -147,18 +202,38 @@ impl Expr {
         fuel: &mut usize,
         debug: &mut Option<DebugContext<'_>>,
     ) -> R<Val> {
-        if let Some(observer) = debug {
-            let kind = match self {
-                Self::Call(..) => "call",
-                Self::Ref(..) => "reference",
-                Self::Let(..) => "let",
-                Self::Lit(..) => "literal",
-                Self::If(..) => "if",
-                Self::Bin(..) => "binary",
-            };
-            observer.observe(env, kind, *fuel)?;
+        if let Self::Located(node, expr) = self {
+            if let Some(observer) = debug {
+                observer.observe(env, expr.kind(), Some(*node), *fuel)?;
+            }
+            let result = expr.eval_inner(env, functions, depth, fuel, debug);
+            if let (Err(message), Some(observer)) = (&result, debug) {
+                if observer.fault.is_none() && !observer.hook_failed {
+                    observer.fault = Some(DebugFault {
+                        node: *node,
+                        function: observer.frames.last().and_then(|f| f.function),
+                        depth: observer.frames.len(),
+                        message: message.clone(),
+                    });
+                }
+            }
+            return result;
         }
+        if let Some(observer) = debug {
+            observer.observe(env, self.kind(), None, *fuel)?;
+        }
+        self.eval_inner(env, functions, depth, fuel, debug)
+    }
+    fn eval_inner(
+        &self,
+        env: &mut BTreeMap<NodeId, Val>,
+        functions: &BTreeMap<NodeId, Function>,
+        depth: usize,
+        fuel: &mut usize,
+        debug: &mut Option<DebugContext<'_>>,
+    ) -> R<Val> {
         match self {
+            Self::Located(..) => unreachable!("locations handled by eval"),
             Self::Call(id, _, args) => {
                 let f = functions.get(id).ok_or("missing checked function")?;
                 let mut callee = BTreeMap::new();
@@ -248,6 +323,7 @@ impl Expr {
     }
     fn rust_for(&self, native: bool) -> String {
         match self {
+            Self::Located(_, expr) => expr.rust_for(native),
             Self::Call(id, _, args) => {
                 let name = format!("function_{}", id.0);
                 let context = if native { "context, " } else { "" };
@@ -362,8 +438,14 @@ impl Executable {
         )
     }
     pub fn debug_run<'a>(&self, hook: &'a mut DebugHook<'a>) -> R<Val> {
+        self.debug_run_with_fault(hook).0
+    }
+    pub fn debug_run_with_fault<'a>(
+        &self,
+        hook: &'a mut DebugHook<'a>,
+    ) -> (R<Val>, Option<DebugFault>) {
         if !self.imports.is_empty() {
-            return Err("program has unresolved package imports".into());
+            return (Err("program has unresolved package imports".into()), None);
         }
         let mut fuel = MAX_CALLS;
         let mut debug = Some(DebugContext {
@@ -374,14 +456,25 @@ impl Executable {
             }],
             sequence: 0,
             entry: true,
+            fault: None,
+            hook_failed: false,
         });
-        self.main.eval(
+        let result = self.main.eval(
             &mut BTreeMap::new(),
             &self.functions,
             0,
             &mut fuel,
             &mut debug,
-        )
+        );
+        (result, debug.and_then(|d| d.fault))
+    }
+    pub fn debug_nodes(&self) -> Vec<(NodeId, &'static str)> {
+        let mut nodes = BTreeMap::new();
+        self.main.collect_nodes(&mut nodes);
+        for f in self.functions.values() {
+            f.body.collect_nodes(&mut nodes);
+        }
+        nodes.into_iter().collect()
     }
     pub fn debug_functions(&self) -> Vec<NodeId> {
         self.functions.keys().copied().collect()

@@ -529,3 +529,95 @@ fn debugger_suspends_real_frames_and_resumes_without_replay() {
     assert_eq!(fs::read(&graph).unwrap(), before);
     fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn debugger_locates_exact_graph_node_and_innermost_runtime_fault() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    let d = dir();
+    let src = source(
+        &d,
+        "fn overflow(x: Int) -> Int { x + 1 } fn main() -> Int { overflow(9223372036854775807) }",
+    );
+    let graph = d.join("overflow.bnet");
+    ok(&["store-file", &src, graph.to_str().unwrap()]);
+    let before = fs::read(&graph).unwrap();
+    let spawn = || {
+        Command::new(env!("CARGO_BIN_EXE_bina"))
+            .arg("debug-session-v2")
+            .arg(&graph)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    fn line(out: &mut impl BufRead) -> String {
+        let mut line = String::new();
+        assert_ne!(out.read_line(&mut line).unwrap(), 0);
+        line.trim().to_owned()
+    }
+    fn ask(input: &mut impl Write, out: &mut impl BufRead, cmd: &str) -> String {
+        writeln!(input, "{cmd}").unwrap();
+        input.flush().unwrap();
+        line(out)
+    }
+    let mut child = spawn();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let start = line(&mut output);
+    let fields = start.split_whitespace().collect::<Vec<_>>();
+    assert_eq!(fields.len(), 8);
+    assert_eq!(fields[5], "call");
+    let root = fields[7];
+    assert_eq!(
+        ask(&mut input, &mut output, "location"),
+        format!("OK location {root}")
+    );
+    let nodes = ask(&mut input, &mut output, "nodes 0");
+    assert!(nodes.contains(&format!("{root}:call")));
+    let failing = nodes
+        .split_whitespace()
+        .skip(4)
+        .find_map(|item| item.strip_suffix(":binary"))
+        .unwrap()
+        .to_owned();
+    assert_ne!(failing, root);
+    assert_eq!(
+        ask(&mut input, &mut output, "break-node 0"),
+        "ERR unknown expression node ID"
+    );
+    assert_eq!(
+        ask(&mut input, &mut output, &format!("break-node {failing}")),
+        "OK breakpoint"
+    );
+    let stopped = ask(&mut input, &mut output, "continue");
+    let fields = stopped.split_whitespace().collect::<Vec<_>>();
+    assert_eq!(fields[2], "breakpoint");
+    assert_eq!(fields[3], "2");
+    assert_eq!(fields[5], "binary");
+    assert_eq!(fields[7], failing);
+    let function = fields[4];
+    assert!(ask(&mut input, &mut output, "vars 1 0").ends_with("=9223372036854775807"));
+    assert_eq!(
+        ask(&mut input, &mut output, "continue"),
+        format!("END error {failing} {function} 2 integer overflow")
+    );
+    assert!(!child.wait().unwrap().success());
+    let mut child = spawn();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    assert!(line(&mut output).starts_with("STOP 1 entry"));
+    assert_eq!(
+        ask(&mut input, &mut output, &format!("break-node {failing}")),
+        "OK breakpoint"
+    );
+    assert_eq!(
+        ask(&mut input, &mut output, &format!("clear-node {failing}")),
+        "OK breakpoint"
+    );
+    assert!(ask(&mut input, &mut output, "continue").starts_with(&format!("END error {failing} ")));
+    assert!(!child.wait().unwrap().success());
+    assert_eq!(fs::read(&graph).unwrap(), before);
+    fs::remove_dir_all(d).unwrap();
+}

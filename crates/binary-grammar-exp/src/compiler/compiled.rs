@@ -75,11 +75,15 @@ impl Writer {
         Ok(())
     }
     fn expr(&mut self, e: &Expr, depth: usize, budget: &mut usize) -> R<()> {
+        if let Expr::Located(_, expr) = e {
+            return self.expr(expr, depth, budget);
+        }
         if depth > 128 || *budget == 0 {
             return Err("IR expression budget".into());
         }
         *budget -= 1;
         match e {
+            Expr::Located(..) => unreachable!("locations stripped before encoding"),
             Expr::Lit(Val::Int(n)) => {
                 self.u8(0);
                 self.0.extend(n.to_le_bytes());
@@ -158,6 +162,7 @@ pub(super) fn encode(p: &Executable) -> R<Vec<u8>> {
     // Lexical identities are private to each function. Normalize them too.
     fn normalize(e: &mut Expr, env: &mut BTreeMap<NodeId, NodeId>, next: &mut u64) -> R<()> {
         match e {
+            Expr::Located(_, expr) => normalize(expr, env, next)?,
             Expr::Ref(id, _) => *id = *env.get(id).ok_or("missing lexical binding")?,
             Expr::Call(_, _, args) => {
                 for a in args {

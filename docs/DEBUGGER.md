@@ -62,3 +62,36 @@ Real CLI session on a persisted BNET: entry stop, function breakpoint,
 caller/callee variables, lexical initialization, step and step-out,
 step-over depth, final value equal to ordinary run, invalid commands,
 quit and EOF abort; original BNET bytes unchanged.
+
+## Graph locations and runtime diagnostics (v2)
+
+Use `bina debug-session-v2 program.bnet` for a versioned extended
+wire protocol. The old debug-session STOP/END format remains compatible.
+The v2 STOP appends an expression node ID (or "-" for unlocated IR):
+
+    STOP <sequence> <reason> <depth> <function|-> <kind> <calls-remaining> <node|->
+
+Both modes support nodes OFFSET (up to 32 node-id:kind entries),
+location, break-node ID and clear-node ID. Function and node breakpoints
+share the 128 breakpoint limit. IDs identify actual checked source
+expression nodes, not event positions. Source locations are carried
+through checked lowering but are excluded from legacy IR serialization
+and native emission. They do not introduce an extra interpreter step.
+They are scoped to the loaded snapshot, not globally stable across edits.
+
+When a located expression fails, v2 reports the innermost failure before
+unwinding its enclosing calls:
+
+    END error <node> <function|-> <depth> <message>
+
+The process exits nonzero. Unlocated errors retain END error.
+Debugger command/transport aborts are not reported as source faults.
+Runtime exceptions terminate the debug run; postmortem resume, full
+exception-frame snapshots, asynchronous interruption and native debug
+symbols remain future work.
+
+Acceptance: actual persisted BNET with nested integer overflow,
+node discovery, node breakpoint, correct function/depth/node, exact
+64-bit parameter value and same innermost error node, clear breakpoint,
+unchanged graph; v1 session regression and full workspace tests
+67/67 Rust plus 2/2 MCP passed on macOS.

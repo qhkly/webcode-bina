@@ -12,6 +12,7 @@
 pub mod changeset;
 pub mod codec;
 pub mod store;
+mod final_state;
 
 pub use changeset::{ChangeSet, ChangeSetBuilder, Op};
 pub use codec::crc32;

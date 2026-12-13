@@ -1029,3 +1029,125 @@ impl PackageStore {
         candidate.revision()
     }
 }
+
+/// A switch is a compare-and-swap of an active lock with a validated candidate.
+/// All cooperating writers take the same sidecar lock. The history file is
+/// published durably before changing the active lock.
+pub struct SwitchRequest<'a> {
+    pub active: &'a Path,
+    pub candidate: &'a Path,
+    pub expected_active: &'a str,
+    pub expected_candidate: &'a str,
+    pub backup: &'a Path,
+}
+
+impl PackageStore {
+    /// Switch or roll back to an exact, previously tested lock. This checks
+    /// dependency interfaces again, but does not execute arbitrary programs.
+    /// External writers that ignore the sidecar are outside the CAS contract.
+    pub fn switch_lock(&mut self, request: SwitchRequest<'_>) -> R<String> {
+        let active = request.active;
+        let name = active.file_name().ok_or("missing active lock filename")?;
+        let parent = active
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut guard_name = name.to_os_string();
+        guard_name.push(".writer.lock");
+        let guard_path = parent.join(guard_name);
+        if request.backup == active
+            || request.candidate == active
+            || request.backup == request.candidate
+        {
+            return Err("active, candidate and backup must be separate files".into());
+        }
+        if request.backup == guard_path || request.candidate == guard_path {
+            return Err("reserved writer lock path".into());
+        }
+        // Reject symlinked guard files; the project directory itself is trusted.
+        if let Ok(meta) = fs::symlink_metadata(&guard_path) {
+            if !meta.is_file() {
+                return Err("invalid writer lock file".into());
+            }
+        }
+        let guard = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&guard_path)
+            .map_err(|e| e.to_string())?;
+        guard
+            .try_lock()
+            .map_err(|_| "package lock writer busy".to_owned())?;
+        let old_bytes = read_bounded(active, MAX_LOCK)?;
+        let old = PackageLock::parse(std::str::from_utf8(&old_bytes).map_err(|e| e.to_string())?)?;
+        if old.revision()? != request.expected_active {
+            return Err("active lock revision conflict".into());
+        }
+        let next_bytes = read_bounded(request.candidate, MAX_LOCK)?;
+        let next =
+            PackageLock::parse(std::str::from_utf8(&next_bytes).map_err(|e| e.to_string())?)?;
+        let revision = next.revision()?;
+        if revision != request.expected_candidate {
+            return Err("candidate lock revision conflict".into());
+        }
+        if revision == request.expected_active {
+            return Err("candidate is already active".into());
+        }
+        // Do not silently change the project's roots or its dependency graph.
+        // This also permits rollback to a prior version of a staged instance.
+        if old.roots != next.roots
+            || old.packages.len() != next.packages.len()
+            || old.packages.iter().any(|(id, p)| {
+                next.packages
+                    .get(id)
+                    .is_none_or(|n| n.name != p.name || n.dependencies != p.dependencies)
+            })
+        {
+            return Err("candidate changes dependency topology".into());
+        }
+        // Check exact immutable artifacts again, not stale in-memory handles.
+        let mut fresh = PackageStore::open_existing(&self.root)?;
+        fresh.validate_replacement(&next, None)?;
+        if fs::symlink_metadata(request.backup).is_ok() {
+            return Err("backup lock already exists".into());
+        }
+        // Never overwrite an earlier backup. Existing locks remain recoverable
+        // even if a subsequent replace fails or the process is interrupted.
+        write_new(request.backup, &old_bytes).map_err(|e| e.to_string())?;
+        let encoded = next.encode()?;
+        let (temp, mut file) = loop {
+            let path = parent.join(format!(
+                ".lock-switch-{}-{}",
+                std::process::id(),
+                TEMP_ID.fetch_add(1, Ordering::Relaxed)
+            ));
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(f) => break (path, f),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.to_string()),
+            }
+        };
+        let result = (|| -> R<()> {
+            file.write_all(encoded.as_bytes())
+                .map_err(|e| e.to_string())?;
+            file.sync_all().map_err(|e| e.to_string())?;
+            drop(file);
+            if read_bounded(active, MAX_LOCK)? != old_bytes {
+                return Err("active lock changed during switch; backup preserved".into());
+            }
+            fs::rename(&temp, active).map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            File::open(parent).and_then(|f| f.sync_all()).map_err(|e| {
+                format!("lock replacement durability uncertain; reopen active lock: {e}")
+            })?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        result?;
+        Ok(revision)
+    }
+}

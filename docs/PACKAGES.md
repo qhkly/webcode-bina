@@ -290,3 +290,41 @@ separate work. Keeping the original lock permits immediate selection
 of the old dependencies, without modifying original package bytes.
 A failed output write after caching a valid development snapshot can
 leave unused immutable content; no active dependency is changed.
+
+## Explicit lock promotion and rollback
+
+After separately testing a candidate with the consumer, switch the
+active lock only with an explicit expected active revision, candidate
+revision and new backup destination:
+
+    bina package-switch .bina/packages bina.lock upgrade.lock ACTIVE_REV CANDIDATE_REV previous.lock
+
+The operation takes the active lock's persistent .writer.lock sidecar,
+checks both canonical revisions, preserves the package names, instance
+IDs, roots and dependency edges, and revalidates all selected artifacts
+and typed imports from disk. It publishes an exact backup of the old
+lock without overwriting an existing backup, then syncs a temporary
+file and atomically replaces the active lock. Concurrent cooperating
+writers cannot both switch from the same revision. It does not run
+consumer code or authenticate a claim that the candidate was tested.
+
+To roll back, explicitly switch to the backup with the revisions reversed:
+
+    bina package-switch .bina/packages bina.lock previous.lock CANDIDATE_REV ACTIVE_REV redo.lock
+
+The old dependency content must still be present and valid. The backup
+retains the original bytes, while active locks are written in canonical
+form. A failed operation before replacement leaves the active lock
+unchanged; a backup may remain. A directory-sync error after replacement
+is an uncertain durability outcome: reopen the active lock to reconcile.
+The lock protocol assumes cooperating writers and a trusted local
+filesystem; it does not protect against hostile external file changes.
+Windows/Linux and power-loss recovery have not been independently tested.
+No automated behavioral-test attestation, release registry, or UI
+activation is implied by this command.
+
+Acceptance: two concurrent CLI promotions from one revision result
+in exactly one success. Mixed BNET/BPK consumer output changes from
+1111 to 1911 on promotion and returns to 1111 after explicit rollback.
+Stale active/candidate revisions, existing backup, topology changes
+and incompatible imports are rejected without replacing the active lock.

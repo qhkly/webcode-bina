@@ -274,6 +274,15 @@ fn package_cli(a: &[String]) -> R<()> {
             let store = packages::PackageStore::open(Path::new(cache))?;
             println!("{}", store.publish(Path::new(source))?);
         }
+        [command, cache, active, candidate, expected_active, expected_candidate, backup]
+            if command == "package-switch" => {
+            let mut store=packages::PackageStore::open_existing(Path::new(cache))?;
+            let revision=store.switch_lock(packages::SwitchRequest {
+                active: Path::new(active), candidate: Path::new(candidate),
+                expected_active, expected_candidate, backup: Path::new(backup),
+            })?;
+            println!("{revision}");
+        }
         [command, lock] if command == "package-revision" => {
             println!("{}", packages::PackageLock::read(Path::new(lock))?.revision()?);
         }

@@ -1056,4 +1056,97 @@ fn stage_development_and_upgrade_keep_original_lock_and_other_instances() {
         .is_err());
     assert!(!invalid.exists());
     assert_eq!(fs::read(&original).unwrap(), lock_before);
+
+    // Competing processes may fail on either the writer lock or the stale
+    // active revision, but exactly one may promote this candidate.
+    let new_rev = next.revision().unwrap();
+    let backup_a = d.0.join("backup-a.lock");
+    let backup_b = d.0.join("backup-b.lock");
+    let switch = |from: &Path, old: &str, new: &str, backup: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_bina"))
+            .arg("package-switch")
+            .arg(&cache)
+            .arg(&original)
+            .arg(from)
+            .arg(old)
+            .arg(new)
+            .arg(backup)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let mut a = switch(&upgrade, &rev, &new_rev, &backup_a);
+    let mut b = switch(&upgrade, &rev, &new_rev, &backup_b);
+    let a_ok = a.wait().unwrap().success();
+    let b_ok = b.wait().unwrap().success();
+    assert_ne!(a_ok, b_ok);
+    let backup = if a_ok { &backup_a } else { &backup_b };
+    assert_eq!(fs::read(backup).unwrap(), lock_before);
+    let promoted = PackageLock::read(&original).unwrap();
+    assert_eq!(promoted.revision().unwrap(), new_rev);
+    assert_eq!(store.run(&promoted, None, "app").unwrap(), "1911");
+
+    let rejected = d.0.join("rejected.lock");
+    assert!(!switch(backup, &rev, &rev, &rejected)
+        .wait()
+        .unwrap()
+        .success());
+    assert!(!switch(backup, &new_rev, "stale", &rejected)
+        .wait()
+        .unwrap()
+        .success());
+    assert!(!switch(backup, &new_rev, &rev, backup)
+        .wait()
+        .unwrap()
+        .success());
+    assert!(!rejected.exists());
+    let mut bad_topology = promoted.clone();
+    bad_topology.roots.insert("extra".into(), "u2".into());
+    fs::write(&invalid, bad_topology.encode().unwrap()).unwrap();
+    assert!(!switch(
+        &invalid,
+        &new_rev,
+        &bad_topology.revision().unwrap(),
+        &rejected
+    )
+    .wait()
+    .unwrap()
+    .success());
+    let bad_digest = store.publish(&bad).unwrap();
+    let mut incompatible = promoted.clone();
+    incompatible.packages.get_mut("u1").unwrap().sha256 = bad_digest;
+    fs::write(&invalid, incompatible.encode().unwrap()).unwrap();
+    assert!(!switch(
+        &invalid,
+        &new_rev,
+        &incompatible.revision().unwrap(),
+        &rejected
+    )
+    .wait()
+    .unwrap()
+    .success());
+    assert_eq!(
+        PackageLock::read(&original).unwrap().revision().unwrap(),
+        new_rev
+    );
+    assert!(!rejected.exists());
+    // Roll back using the identical promotion mechanism and save the version
+    // being rolled back, so a later explicit redo remains possible.
+    let redo = d.0.join("redo.lock");
+    assert!(switch(backup, &new_rev, &rev, &redo)
+        .wait()
+        .unwrap()
+        .success());
+    assert_eq!(
+        PackageLock::read(&redo).unwrap().revision().unwrap(),
+        new_rev
+    );
+    let rolled_back = PackageLock::read(&original).unwrap();
+    assert_eq!(rolled_back.revision().unwrap(), rev);
+    assert_eq!(store.run(&rolled_back, None, "app").unwrap(), "1111");
+    assert_eq!(
+        fs::read(cache.join(format!("{h}.bnet"))).unwrap(),
+        cache_before
+    );
 }

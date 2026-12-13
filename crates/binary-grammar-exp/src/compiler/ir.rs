@@ -35,6 +35,13 @@ pub(super) enum Op {
     Sub,
     Mul,
     Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
 }
 impl Expr {
     pub(super) fn ty(&self) -> Ty {
@@ -44,7 +51,11 @@ impl Expr {
             Self::Let(_, _, body) => body.ty(),
             Self::Lit(Val::Int(_)) => Ty::Int,
             Self::Lit(Val::Bool(_)) => Ty::Bool,
-            Self::Bin(Op::Eq, _, _) => Ty::Bool,
+            Self::Bin(
+                Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::And | Op::Or,
+                _,
+                _,
+            ) => Ty::Bool,
             Self::Bin(_, _, _) => Ty::Int,
             Self::If(_, a, _) => a.ty(),
         }
@@ -92,9 +103,20 @@ impl Expr {
             },
             Self::Bin(op, a, b) => {
                 let a = a.eval(env, functions, depth, fuel)?;
+                // Boolean operators are short-circuiting in both backends.
+                match (op, a) {
+                    (Op::And, Val::Bool(false)) => return Ok(Val::Bool(false)),
+                    (Op::Or, Val::Bool(true)) => return Ok(Val::Bool(true)),
+                    (Op::And | Op::Or, Val::Bool(_)) => return b.eval(env, functions, depth, fuel),
+                    _ => {}
+                }
                 let b = b.eval(env, functions, depth, fuel)?;
-                if matches!(op, Op::Eq) {
-                    return Ok(Val::Bool(a == b));
+                if matches!(op, Op::Eq | Op::Ne) {
+                    return Ok(Val::Bool(if matches!(op, Op::Eq) {
+                        a == b
+                    } else {
+                        a != b
+                    }));
                 }
                 let (Val::Int(a), Val::Int(b)) = (a, b) else {
                     return Err("expected Int".into());
@@ -103,7 +125,11 @@ impl Expr {
                     Op::Add => a.checked_add(b),
                     Op::Sub => a.checked_sub(b),
                     Op::Mul => a.checked_mul(b),
-                    Op::Eq => None,
+                    Op::Lt => return Ok(Val::Bool(a < b)),
+                    Op::Le => return Ok(Val::Bool(a <= b)),
+                    Op::Gt => return Ok(Val::Bool(a > b)),
+                    Op::Ge => return Ok(Val::Bool(a >= b)),
+                    _ => return Err("invalid binary operation".into()),
                 };
                 n.map(Val::Int).ok_or("integer overflow".into())
             }
@@ -138,7 +164,24 @@ impl Expr {
                 a.rust(),
                 b.rust()
             ),
-            Self::Bin(Op::Eq, a, b) => format!("({} == {})", a.rust(), b.rust()),
+            Self::Bin(
+                op @ (Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::And | Op::Or),
+                a,
+                b,
+            ) => {
+                let symbol = match op {
+                    Op::Eq => "==",
+                    Op::Ne => "!=",
+                    Op::Lt => "<",
+                    Op::Le => "<=",
+                    Op::Gt => ">",
+                    Op::Ge => ">=",
+                    Op::And => "&&",
+                    Op::Or => "||",
+                    _ => unreachable!(),
+                };
+                format!("({} {symbol} {})", a.rust(), b.rust())
+            }
             Self::Bin(op, a, b) => format!(
                 "({}).{}({}).expect(\"integer overflow\")",
                 a.rust(),
@@ -146,7 +189,7 @@ impl Expr {
                     Op::Add => "checked_add",
                     Op::Sub => "checked_sub",
                     Op::Mul => "checked_mul",
-                    Op::Eq => unreachable!(),
+                    _ => unreachable!(),
                 },
                 b.rust()
             ),

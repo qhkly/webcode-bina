@@ -20,3 +20,7 @@ See [progressive self-hosting](docs/BOOTSTRAP.md). Rust hosts the first compiler
 ## Human and AI co-development
 
 See [product plan and acceptance gates](docs/PRODUCT-PLAN.md). Deliver an early read-only graph inspection and IDE/MCP vertical slice rather than postponing AI-facing capabilities until the full language is complete.
+
+## First usable release — mall acceptance
+
+[Order-to-mall acceptance](docs/MALL-ACCEPTANCE.md) is the primary application-driven development target. Full self-hosting follows the first usable release, not before.

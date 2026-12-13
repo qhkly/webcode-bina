@@ -248,10 +248,17 @@ impl Parser {
         };
         loop {
             let (prec, op) = match self.peek() {
-                "==" => (1, "eq"),
-                "+" => (2, "add"),
-                "-" => (2, "sub"),
-                "*" => (3, "mul"),
+                "||" => (1, "or"),
+                "&&" => (2, "and"),
+                "==" => (3, "eq"),
+                "!=" => (3, "ne"),
+                "<" => (4, "lt"),
+                "<=" => (4, "le"),
+                ">" => (4, "gt"),
+                ">=" => (4, "ge"),
+                "+" => (5, "add"),
+                "-" => (5, "sub"),
+                "*" => (6, "mul"),
                 _ => break,
             };
             if prec < min {
@@ -283,9 +290,12 @@ pub fn graph(source: &str) -> R<String> {
                 t.push(it.next().unwrap())
             }
             tokens.push(t);
-        } else if (c == '=' && it.peek() == Some(&'=')) || (c == '-' && it.peek() == Some(&'>')) {
+        } else if (matches!(c, '=' | '!' | '<' | '>') && it.peek() == Some(&'='))
+            || (c == '-' && it.peek() == Some(&'>'))
+            || (matches!(c, '&' | '|') && it.peek() == Some(&c))
+        {
             tokens.push(format!("{c}{}", it.next().unwrap()));
-        } else if "(){}+-*:=;,".contains(c) {
+        } else if "(){}+-*:=;,<>".contains(c) {
             tokens.push(c.to_string())
         } else {
             return Err(format!("invalid character {c}"));
@@ -345,6 +355,13 @@ pub fn graph(source: &str) -> R<String> {
         ("sub", "sub"),
         ("mul", "mul"),
         ("eq", "eq"),
+        ("ne", "ne"),
+        ("lt", "lt"),
+        ("le", "le"),
+        ("gt", "gt"),
+        ("ge", "ge"),
+        ("and", "and"),
+        ("or", "or"),
         ("returns", "returns"),
         ("type_int", "IntType"),
         ("type_bool", "BoolType"),

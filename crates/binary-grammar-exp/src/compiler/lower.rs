@@ -215,18 +215,29 @@ impl<'a> Lower<'a> {
                 }
                 Ok(Expr::If(Box::new(c), Box::new(a), Box::new(b)))
             }
-            "add" | "sub" | "mul" | "eq" => {
+            "add" | "sub" | "mul" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "and" | "or" => {
                 let a = self.sub(n, "left", depth)?;
                 let b = self.sub(n, "right", depth)?;
                 let k = match op.as_str() {
                     "add" => Op::Add,
                     "sub" => Op::Sub,
                     "mul" => Op::Mul,
-                    _ => Op::Eq,
+                    "eq" => Op::Eq,
+                    "ne" => Op::Ne,
+                    "lt" => Op::Lt,
+                    "le" => Op::Le,
+                    "gt" => Op::Gt,
+                    "ge" => Op::Ge,
+                    "and" => Op::And,
+                    "or" => Op::Or,
+                    _ => unreachable!(),
                 };
-                if (matches!(k, Op::Eq) && a.ty() != b.ty())
-                    || (!matches!(k, Op::Eq) && (a.ty() != Ty::Int || b.ty() != Ty::Int))
-                {
+                let valid = match k {
+                    Op::Eq | Op::Ne => a.ty() == b.ty(),
+                    Op::And | Op::Or => a.ty() == Ty::Bool && b.ty() == Ty::Bool,
+                    _ => a.ty() == Ty::Int && b.ty() == Ty::Int,
+                };
+                if !valid {
                     return Err(format!("type error: {op} at {n:?}"));
                 }
                 Ok(Expr::Bin(k, Box::new(a), Box::new(b)))

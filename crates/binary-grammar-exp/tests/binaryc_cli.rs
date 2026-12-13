@@ -332,3 +332,79 @@ fn last_permitted_recursive_frame_succeeds() {
     .unwrap();
     assert_eq!(p.run().unwrap(), Val::Int(42));
 }
+
+#[test]
+fn order_rules_are_bina_programs_and_graphs() {
+    use binary_grammar_exp::compiler::{check_source, Val};
+    let order_source = include_str!("../../../examples/order-system/order.bina");
+    let rules = order_source.split("fn main()").next().unwrap();
+    for (expr, want) in [
+        ("order_total(1999,3,10)", Val::Int(5997)),
+        ("order_total(1999,11,10)", Val::Int(-1)),
+        ("order_total(1999,0,10)", Val::Int(-1)),
+        ("order_total(-1,3,10)", Val::Int(-1)),
+        ("remaining_stock(3,10)", Val::Int(7)),
+        ("remaining_stock(11,10)", Val::Int(-1)),
+        ("can_pay(5997,5997,true)", Val::Bool(true)),
+        ("can_pay(5997,5996,true)", Val::Bool(false)),
+        ("can_pay(5997,5997,false)", Val::Bool(false)),
+        ("can_cancel(true,true)", Val::Bool(false)),
+        ("can_cancel(true,false)", Val::Bool(true)),
+    ] {
+        let ty = match want {
+            Val::Int(_) => "Int",
+            Val::Bool(_) => "Bool",
+        };
+        let program = check_source(&format!("{rules} fn main() -> {ty} {{ {expr} }}")).unwrap();
+        assert_eq!(program.run().unwrap(), want, "{expr}");
+    }
+    let d = dir();
+    let p = source(&d, order_source);
+    let store = d.join("order-graph");
+    let store = store.to_str().unwrap();
+    ok(&["store", &p, store]);
+    fs::remove_file(p).unwrap();
+    assert_eq!(out(&ok(&["run", store])), "5997");
+    let exe = d.join(if cfg!(windows) { "order.exe" } else { "order" });
+    ok(&["build", store, exe.to_str().unwrap()]);
+    let r = Command::new(&exe).output().unwrap();
+    assert!(r.status.success());
+    assert_eq!(out(&r), "5997");
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn comparison_types_and_short_circuit() {
+    use binary_grammar_exp::compiler::{check_source, Val};
+    for e in ["true < false", "1 && 2", "1 == true", "true >= 1"] {
+        assert!(check_source(&format!("fn main() -> Bool {{ {e} }}")).is_err());
+    }
+    let d = dir();
+    for (i, expr) in [
+        "false && boom()",
+        "true || boom()",
+        "1 + 2 * 3 == 7 && 4 >= 4 || false",
+        "4 <= 4 && 3 != 4 && 4 < 5 && 5 > 4",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let s = format!("fn main() -> Bool {{ {expr} }} fn boom() -> Bool {{ boom() }}");
+        let expected = if i == 0 {
+            Val::Bool(false)
+        } else {
+            Val::Bool(true)
+        };
+        assert_eq!(check_source(&s).unwrap().run().unwrap(), expected);
+        let p = source(&d, &s);
+        let exe = d.join(format!(
+            "boolean{i}{}",
+            if cfg!(windows) { ".exe" } else { "" }
+        ));
+        ok(&["build", &p, exe.to_str().unwrap()]);
+        let r = Command::new(exe).output().unwrap();
+        assert!(r.status.success());
+        assert_eq!(out(&r), if i == 0 { "false" } else { "true" });
+    }
+    fs::remove_dir_all(d).unwrap();
+}

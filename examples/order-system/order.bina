@@ -1,0 +1,28 @@
+fn can_order(unit_cents: Int, quantity: Int, stock: Int) -> Bool {
+    unit_cents >= 0 && quantity > 0 && stock >= quantity
+}
+
+fn order_total(unit_cents: Int, quantity: Int, stock: Int) -> Int {
+    if can_order(unit_cents, quantity, stock) {
+        unit_cents * quantity
+    } else { -1 }
+}
+
+fn remaining_stock(quantity: Int, stock: Int) -> Int {
+    if quantity > 0 && quantity <= stock { stock - quantity } else { -1 }
+}
+
+fn can_pay(total_cents: Int, paid_cents: Int, pending: Bool) -> Bool {
+    pending && total_cents >= 0 && total_cents == paid_cents
+}
+
+fn can_cancel(pending: Bool, shipped: Bool) -> Bool {
+    pending && shipped == false
+}
+
+fn main() -> Int {
+    let total: Int = order_total(1999, 3, 10);
+    if can_pay(total, 5997, true) && remaining_stock(3, 10) == 7 {
+        total
+    } else { -1 }
+}

@@ -21,6 +21,45 @@ impl Store {
         Self::from_checkpoint(&fs::read(path)?)
     }
 
+    /// Save only if the exact previously loaded checkpoint is still current.
+    /// None means create a new file, never overwrite an existing one.
+    /// All cooperating writers must use this API on the same trusted local
+    /// path; the persistent sidecar lock must not be removed. This is not
+    /// an authorization boundary and does not cover external file writers.
+    pub fn save_final_state_if_unchanged(
+        &self,
+        path: impl AsRef<Path>,
+        expected: Option<&[u8]>,
+    ) -> StoreResult<()> {
+        let path = path.as_ref();
+        let name = path
+            .file_name()
+            .ok_or_else(|| StoreError::Invalid("missing checkpoint filename".into()))?;
+        let mut lock_name = name.to_os_string();
+        lock_name.push(".writer.lock");
+        let lock_path = path.with_file_name(lock_name);
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(lock_path)?;
+        lock.try_lock()
+            .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "checkpoint writer busy"))?;
+        let current = match fs::read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        if current.as_deref() != expected {
+            return Err(StoreError::Invalid("checkpoint version conflict".into()));
+        }
+        if let Some(bytes) = &current {
+            Self::from_checkpoint(bytes)?;
+        }
+        self.save_final_state(path)
+    }
+
     /// Save only the current network. No intermediate operations are retained.
     /// Replace the file only after the complete new checkpoint is synced.
     /// A directory-sync failure after replacement is an uncertain durability

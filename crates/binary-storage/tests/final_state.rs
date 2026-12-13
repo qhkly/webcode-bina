@@ -112,3 +112,44 @@ fn unsaved_edits_and_failed_save_do_not_replace_previous_state() {
     assert_eq!(fs::read(&path).unwrap(), before);
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
 }
+
+#[test]
+fn guarded_save_rejects_stale_edits_and_duplicate_creation() {
+    let dir = Temp::new();
+    let path = dir.0.join("program.bina");
+    let mut initial = Store::in_memory();
+    change(&mut initial, vec![Op::CreateNode(NodeId(1))]);
+    initial.save_final_state_if_unchanged(&path, None).unwrap();
+    assert!(initial.save_final_state_if_unchanged(&path, None).is_err());
+    let token = fs::read(&path).unwrap();
+    let mut left = Store::from_checkpoint(&token).unwrap();
+    let mut right = Store::from_checkpoint(&token).unwrap();
+    change(&mut left, vec![Op::CreateNode(NodeId(2))]);
+    change(&mut right, vec![Op::CreateNode(NodeId(3))]);
+    left.save_final_state_if_unchanged(&path, Some(&token))
+        .unwrap();
+    assert!(right
+        .save_final_state_if_unchanged(&path, Some(&token))
+        .is_err());
+    let result = Store::open_final_state(&path).unwrap();
+    assert!(result.graph().node_exists(NodeId(2)));
+    assert!(!result.graph().node_exists(NodeId(3)));
+}
+
+#[test]
+fn guarded_save_respects_writer_lock() {
+    let dir = Temp::new();
+    let path = dir.0.join("program.bina");
+    let store = Store::in_memory();
+    let lock = fs::OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(dir.0.join("program.bina.writer.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    assert!(store.save_final_state_if_unchanged(&path, None).is_err());
+    assert!(!path.exists());
+    drop(lock);
+    store.save_final_state_if_unchanged(&path, None).unwrap();
+}

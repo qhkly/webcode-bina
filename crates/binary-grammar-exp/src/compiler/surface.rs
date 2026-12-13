@@ -422,6 +422,13 @@ pub(super) fn graph_with_predicates(
             return Err("token budget exceeded".into());
         }
     }
+    graph_from_tokens(tokens)
+}
+
+pub(super) fn graph_from_tokens(tokens: Vec<String>) -> R<String> {
+    if tokens.len() > 4096 {
+        return Err("token budget exceeded".into());
+    }
     let mut p = Parser {
         tokens,
         pos: 0,

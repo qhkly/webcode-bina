@@ -95,6 +95,18 @@ pub fn source_to_graph_with_bina_lexer(source: &str, lexer: &Program) -> R<Strin
         }
     })
 }
+/// Compile through the Bina-authored UTF-8 scanner. Token boundaries and
+/// lexical rules are computed by Bina; the host validates/slices spans and
+/// the shared stage-0 parser still constructs the graph.
+pub fn source_to_graph_with_bina_scanner(source: &str, scanner: &Program) -> R<String> {
+    surface::graph_from_tokens(source_tokens_with_bina_lexer(source, scanner)?)
+}
+/// The same graph validation and lowering used by the stage-0 compiler.
+pub fn check_source_with_bina_scanner(source: &str, scanner: &Program) -> R<Program> {
+    check_world(&parse_graph(&source_to_graph_with_bina_scanner(
+        source, scanner,
+    )?)?)
+}
 pub fn parse_graph(source: &str) -> R<World> {
     Ok(wml::compile(source).map_err(|e| format!("{e:?}"))?.world)
 }

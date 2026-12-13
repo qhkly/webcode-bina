@@ -50,3 +50,20 @@ Next gate: validated UTF-8 and sequence construction/concatenation with
 explicit bounds, then actual Bina token assembly, preserving deterministic
 stage-0 diagnostics. Connect typed host stream effects after the value
 and lifetime contracts are established.
+
+
+## Bina scanner integrated into the compiler
+
+The opt-in source_to_graph_with_bina_scanner and check_source_with_bina_scanner
+APIs use the Bina-authored UTF-8 and token-span scanner with the existing
+stage-0 parser and checker. The Rust host still drives iteration and validates
+and slices the returned spans. The default compiler path is unchanged.
+Three generations of the scanner's checked IR are byte-identical: stage 0
+builds it, the reloaded scanner participates in rebuilding itself, and the
+newly reloaded scanner repeats the rebuild. Tests compare full graphs, checked
+IR, actual execution results and lexical, syntax and type errors across
+both compiler paths, including the shipping example and byte literals.
+This is a reproducible partial bootstrap, not a self-hosted compiler.
+The scanner's bounded transitions are checked by the host; only trusted
+scanner programs should be used. Next: move a small parser production into
+Bina with a typed token interface, preserving diagnostic compatibility.

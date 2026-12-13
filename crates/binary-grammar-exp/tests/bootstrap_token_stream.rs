@@ -122,3 +122,65 @@ fn malformed_scanner_transitions_fail_closed() {
         assert!(source_tokens_with_bina_lexer("中", &p).is_err());
     }
 }
+
+#[test]
+fn bina_scanner_compiles_real_graphs_and_reproduces_its_own_artifact() {
+    use binary_grammar_exp::compiler::{
+        check_source_with_bina_scanner, source_to_graph, source_to_graph_with_bina_scanner,
+    };
+    let rules = include_str!("../../../examples/bootstrap/lexer_chars.bina")
+        .rsplit_once("\nfn main(")
+        .unwrap()
+        .0;
+    let utf8 = include_str!("../../../examples/bootstrap/utf8.bina")
+        .rsplit_once("\nfn main(")
+        .unwrap()
+        .0;
+    let tokens = include_str!("../../../examples/bootstrap/lexer_tokens.bina");
+    let combined = format!("{rules}\n{utf8}\n{tokens}");
+    let stage0 = scanner();
+    let a = compile_package(&stage0).unwrap();
+    let loaded = load_compiled_package(&a).unwrap();
+    let rebuilt = check_source_with_bina_scanner(&combined, &loaded).unwrap();
+    let b = compile_package(&rebuilt).unwrap();
+    assert_eq!(a, b);
+    let reloaded = load_compiled_package(&b).unwrap();
+    assert_eq!(
+        b,
+        compile_package(&check_source_with_bina_scanner(&combined, &reloaded).unwrap()).unwrap()
+    );
+    for source in [
+        combined.as_str(),
+        include_str!("../../../examples/binary-programming/hello.bina"),
+        include_str!("../../../examples/binary-programming/condition.bina"),
+        include_str!("../../../examples/binary-programming/functions.bina"),
+        include_str!("../../../examples/binary-programming/recursion.bina"),
+        include_str!("../../../examples/binary-programming/variables.bina"),
+        include_str!("../../../examples/tools/shipping-quote/seed.bina"),
+        "fn main() -> Int { byte_at(bytes(0x00ff), 1) }",
+        "fn main() -> Int { 42 } extra",
+        "fn main() -> Int { true }",
+        "fn main() -> Int { @ }",
+        "fn main() -> Int { 未 }",
+        "fn main() -> Int { 42",
+        "fn main() -> Int {\u{3000}42 }",
+        "",
+    ] {
+        assert_eq!(
+            source_to_graph(source),
+            source_to_graph_with_bina_scanner(source, &reloaded),
+            "{source}"
+        );
+        match (
+            check_source(source),
+            check_source_with_bina_scanner(source, &reloaded),
+        ) {
+            (Ok(a), Ok(b)) => {
+                assert_eq!(compile_package(&a).unwrap(), compile_package(&b).unwrap());
+                assert_eq!(a.run(), b.run());
+            }
+            (Err(a), Err(b)) => assert_eq!(a, b),
+            _ => panic!("compiler paths disagree: {source}"),
+        }
+    }
+}

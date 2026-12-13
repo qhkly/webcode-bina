@@ -292,7 +292,7 @@ impl Executable {
         let mut fuel = MAX_CALLS - 1;
         f.body.eval(&mut env, &self.functions, 1, &mut fuel)
     }
-    pub fn emit_rust(&self) -> String {
+    fn emit_rust_functions(&self) -> String {
         fn ty(t: Ty) -> &'static str {
             match t {
                 Ty::Int => "i64",
@@ -308,6 +308,47 @@ impl Executable {
                 .collect::<String>();
             out.push_str(&format!("fn function_{}(depth: usize, fuel: &mut usize{params}) -> {} {{ if depth > {MAX_DEPTH} || *fuel == 0 {{ panic!(\"call budget exceeded\"); }} *fuel -= 1; {} }}\n",id.0,ty(f.body.ty()),f.body.rust()));
         }
+        out
+    }
+    /// Emit a native library for a fully linked program. Export ordinals follow
+    /// the sorted public interface; namespace must be a canonical SHA-256 digest.
+    /// This is the native code generation primitive, not a BPK file format.
+    pub fn emit_native_library_rust(&self, namespace: &str) -> R<String> {
+        if namespace.len() != 64
+            || !namespace
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err("native symbol namespace must be a lowercase SHA-256 digest".into());
+        }
+        fn ty(t: Ty) -> &'static str {
+            match t {
+                Ty::Int => "i64",
+                Ty::Bool => "bool",
+            }
+        }
+        let mut out = self.emit_rust_functions();
+        for (index, (_, id)) in self.exports.iter().enumerate() {
+            let f = &self.functions[id];
+            let params = f
+                .params
+                .iter()
+                .enumerate()
+                .map(|(i, (_, t))| format!("arg_{i}: {}", ty(*t)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let args = f
+                .params
+                .iter()
+                .enumerate()
+                .map(|(i, _)| format!(", arg_{i}"))
+                .collect::<String>();
+            out.push_str(&format!("#[no_mangle] pub extern \"C\" fn bina_{namespace}_{index}({params}) -> {} {{ let mut fuel = {MAX_CALLS}usize; function_{}(1, &mut fuel{args}) }}\n", ty(f.body.ty()), id.0));
+        }
+        Ok(out)
+    }
+    pub fn emit_rust(&self) -> String {
+        let mut out = self.emit_rust_functions();
         out.push_str(&format!("fn main() {{ let depth = 0usize; let mut budget = {MAX_CALLS}usize; let fuel = &mut budget; let value = {}; println!(\"{{}}\", value); }}",self.main.rust()));
         out
     }

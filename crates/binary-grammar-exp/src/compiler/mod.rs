@@ -31,6 +31,10 @@ impl Program {
         }
         self.0.emit_rust()
     }
+    pub fn emit_native_library_rust(&self, namespace: &str) -> R<String> {
+        self.require_linked()?;
+        self.0.emit_native_library_rust(namespace)
+    }
     pub fn imports(&self) -> Vec<Import> {
         self.0.imports.values().cloned().collect()
     }

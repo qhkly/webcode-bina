@@ -171,3 +171,17 @@ arity to 32. The mixed linker has an aggregate 128 MiB payload budget
 (counted per instance), in addition to existing graph/function limits.
 These limits do not bound all host memory or constitute a sandbox.
 Cross-platform behavior and AS99 integration still require acceptance.
+
+### Native BPK migration checkpoint
+
+The intended release format is native machine code plus typed interface,
+locked dependencies, target and ABI metadata. Portable IR is transitional
+and is not the intended public distribution format. No VM or tracing GC
+is required by native output. Static linking is the default direction.
+The compiler now emits native-library export wrappers with digest-scoped
+symbols; an actual object-link test verifies two versions coexist and the
+result runs without source or object files. This is a backend primitive,
+not the final package format: the namespace must be derived from the locked
+instance by the eventual linker. Native imports, object validation, package
+encoding, dependency-boundary ABI/failure semantics and cross-platform
+acceptance remain open. Existing IR packages still behave as before.

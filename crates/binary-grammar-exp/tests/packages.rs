@@ -593,3 +593,74 @@ fn compiled_and_source_packages_mix_after_original_graphs_are_deleted() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1112");
 }
+
+#[test]
+fn native_exports_link_two_versions_without_source() {
+    use std::process::Command;
+    let d = Temp::new();
+    let mut objects = Vec::new();
+    let mut declarations = String::new();
+    let mut calls = Vec::new();
+    for (digit, value) in [('a', 1), ('b', 2)] {
+        let namespace = digit.to_string().repeat(64);
+        let program = compiler::check_source(&format!(
+            "pub fn add(x: Int) -> Int {{ x + {value} }} fn main() -> Int {{ 0 }}"
+        ))
+        .unwrap();
+        assert!(program.emit_native_library_rust("invalid").is_err());
+        let code = program.emit_native_library_rust(&namespace).unwrap();
+        let source = d.0.join(format!("{digit}.rs"));
+        let object = d.0.join(format!("{digit}.o"));
+        fs::write(&source, code).unwrap();
+        assert!(Command::new("rustc")
+            .args([
+                "--edition=2021",
+                "--crate-type=lib",
+                "--emit=obj",
+                "-O",
+                "-C",
+                "panic=abort",
+                "-C",
+                "overflow-checks=yes",
+                "--crate-name"
+            ])
+            .arg(format!("native_{digit}"))
+            .arg(&source)
+            .arg("-o")
+            .arg(&object)
+            .status()
+            .unwrap()
+            .success());
+        fs::remove_file(source).unwrap();
+        let symbol = format!("bina_{namespace}_0");
+        declarations.push_str(&format!("extern \"C\" {{ fn {symbol}(x: i64) -> i64; }}\n"));
+        calls.push(format!("assert_eq!({symbol}(40), {});", 40 + value));
+        objects.push(object);
+    }
+    let caller = d.0.join("caller.rs");
+    let exe = d.0.join(format!("caller{}", std::env::consts::EXE_SUFFIX));
+    fs::write(
+        &caller,
+        format!(
+            "{declarations} fn main() {{ unsafe {{ {} }} }}",
+            calls.join(" ")
+        ),
+    )
+    .unwrap();
+    let mut rustc = Command::new("rustc");
+    rustc
+        .args(["--edition=2021", "-C", "panic=abort"])
+        .arg(&caller)
+        .arg("-o")
+        .arg(&exe);
+    for object in &objects {
+        rustc
+            .arg("-C")
+            .arg(format!("link-arg={}", object.display()));
+    }
+    assert!(rustc.status().unwrap().success());
+    for object in objects {
+        fs::remove_file(object).unwrap();
+    }
+    assert!(Command::new(exe).status().unwrap().success());
+}

@@ -1,0 +1,26 @@
+pub fn precedence(token: Bytes) -> Int {
+    let n: Int = byte_len(token);
+    if n == 1 {
+        let a: Int = byte_at(token, 0);
+        if a == 42 { 6 } else {
+            if a == 43 || a == 45 { 5 } else {
+                if a == 60 || a == 62 { 4 } else { 0 }
+            }
+        }
+    } else {
+        if n == 2 {
+            let a: Int = byte_at(token, 0);
+            let b: Int = byte_at(token, 1);
+            if b == 61 {
+                if a == 60 || a == 62 { 4 } else {
+                    if a == 61 || a == 33 { 3 } else { 0 }
+                }
+            } else {
+                if a == 38 && b == 38 { 2 } else {
+                    if a == 124 && b == 124 { 1 } else { 0 }
+                }
+            }
+        } else { 0 }
+    }
+}
+fn main() -> Int { precedence(bytes(0x2a)) }

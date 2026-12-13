@@ -1,12 +1,7 @@
 //! Bina CLI: file I/O and native toolchain adapter.
 use binary_core::NodeId;
-use binary_grammar_exp::{
-    compiler,
-    grammar::{FactSpec, FactView, Resolution},
-    persist, semantics,
-};
-use binary_pattern::kernel::ROLE_OBJECT;
-use binary_storage::{ChangeSet, Op, Store};
+use binary_grammar_exp::{compiler, editor, grammar::FactSpec, persist, semantics};
+use binary_storage::Store;
 use std::io::Read;
 use std::{env, fs, path::Path, process::Command};
 type R<T> = Result<T, String>;
@@ -26,6 +21,9 @@ fn cli() -> R<()> {
     }
     let path = Path::new(&a[1]);
     let is_network_file = path.extension().and_then(|e| e.to_str()) == Some("bnet");
+    if a[0] == "edit-session" && a.len() == 2 {
+        return edit_session(path);
+    }
     let snapshot_mode = matches!(a[0].as_str(), "inspect-snapshot" | "commit-int");
     let snapshot = if snapshot_mode {
         if !is_network_file {
@@ -92,7 +90,7 @@ fn cli() -> R<()> {
                     continue;
                 }
                 let f = world.cached_fact(stmt).map_err(|e| format!("{e:?}"))?;
-                if !plain(&f) {
+                if !editor::plain(&f) {
                     continue;
                 }
                 let describe = |n: NodeId| {
@@ -119,79 +117,16 @@ fn cli() -> R<()> {
             let statement = NodeId(a[2].parse().map_err(|_| "invalid statement id")?);
             let expected = NodeId(a[3].parse().map_err(|_| "invalid expected object id")?);
             let value: i64 = a[4].parse().map_err(|_| "invalid i64 literal")?;
-            if !semantics::is_current(&world, statement) {
-                return Err("not a current fact".into());
-            }
-            let f = world.cached_fact(statement).map_err(|e| format!("{e:?}"))?;
-            let resolve = |label: &str| match world.resolve(label) {
-                Resolution::Unique(n) => Ok(n),
-                _ => Err(format!("unknown or ambiguous {label}")),
-            };
-            if !plain(&f) || f.object != expected || f.predicate != resolve("value")? {
-                return Err("stale or nonliteral fact".into());
-            }
-            let op = resolve("op")?;
-            let int = resolve("int")?;
-            let kinds: Vec<_> = world
-                .all_statements()
-                .into_iter()
-                .filter(|id| semantics::is_current(&world, *id))
-                .filter_map(|id| world.cached_fact(id).ok())
-                .filter(|x| x.subject == f.subject && x.base_predicate() == op)
-                .collect();
-            if kinds.len() != 1 || !plain(&kinds[0]) || kinds[0].object != int {
-                return Err("only integer literal values may be proposed".into());
-            }
-            if matches!(world.resolve(&value.to_string()), Resolution::Ambiguous(_)) {
-                return Err("ambiguous literal value".into());
-            }
-            let new = world.intern(&value.to_string());
-            if new == expected {
-                return Err("no change".into());
-            }
             if a[0] == "commit-int" {
                 let bytes = snapshot.as_ref().ok_or("missing base snapshot")?;
-                let mut store = Store::from_checkpoint(bytes).map_err(|e| e.to_string())?;
-                let bindings: Vec<_> = world
-                    .graph
-                    .outgoing(statement)
-                    .into_iter()
-                    .filter(|b| {
-                        world.graph.exists(*b, ROLE_OBJECT) && world.graph.exists(*b, expected)
-                    })
-                    .collect();
-                if bindings.len() != 1 {
-                    return Err("ambiguous object binding".into());
-                }
-                let binding = bindings[0];
-                if world.graph.incoming(binding) != vec![statement]
-                    || world.graph.outgoing(binding).len() != 2
-                {
-                    return Err("shared or malformed object binding".into());
-                }
-                // Import only the newly interned value; edit the existing link in memory.
-                persist::sync(&mut store, &world).map_err(|e| e.to_string())?;
-                let mut changes = ChangeSet::new();
-                changes.push(Op::Disconnect(binding, expected));
-                changes.push(Op::Connect(binding, new));
-                store.commit(&changes).map_err(|e| e.to_string())?;
-                let checked = persist::load(&store).map_err(|e| e.to_string())?;
-                compiler::check_world(&checked)?;
-                let actual = checked
-                    .cached_fact(statement)
-                    .map_err(|e| format!("{e:?}"))?;
-                if actual.object != new {
-                    return Err("replacement verification failed".into());
-                }
+                let store = editor::replace_integer(bytes, statement, expected, value)?;
                 store
                     .save_final_state_if_unchanged(path, Some(bytes))
                     .map_err(|e| e.to_string())?;
-                println!(
-                    "committed fact {}: {} -> {}",
-                    statement.0, expected.0, new.0
-                );
+                println!("committed fact {}", statement.0);
                 return Ok(());
             }
+            let (f, new) = editor::prepare_integer(&mut world, statement, expected, value)?;
             world.forget(statement);
             let added = world
                 .assert_fact_raw(FactSpec::new(f.subject, f.predicate, new).superseding(statement));
@@ -274,11 +209,65 @@ fn cli() -> R<()> {
     Ok(())
 }
 
-fn plain(f: &FactView) -> bool {
-    !f.forgotten
-        && !f.is_negated()
-        && f.scopes.is_empty()
-        && f.conditions.is_empty()
-        && f.time.is_none()
-        && f.place.is_none()
+/// Local resident editor protocol; one bounded command per line.
+fn edit_session(path: &Path) -> R<()> {
+    use std::io::{BufRead, Write};
+    let mut session = editor::EditSession::open(path)?;
+    let stdin = std::io::stdin();
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "OK opened").map_err(|e| e.to_string())?;
+    out.flush().map_err(|e| e.to_string())?;
+    for line in stdin.lock().lines() {
+        let line = line.map_err(|e| e.to_string())?;
+        let parts: Vec<_> = line.split_ascii_whitespace().collect();
+        let result = (|| -> R<String> {
+            match parts.as_slice() {
+                ["status"] => Ok(format!(
+                    "dirty={} undo={}",
+                    session.dirty()?,
+                    session.undo_depth()
+                )),
+                ["run"] => session.run(),
+                ["object", id] => Ok(session
+                    .object(NodeId(id.parse().map_err(|_| "invalid statement id")?))?
+                    .0
+                    .to_string()),
+                ["set", id, expected, value] => {
+                    session.replace(
+                        NodeId(id.parse().map_err(|_| "invalid statement id")?),
+                        NodeId(expected.parse().map_err(|_| "invalid object id")?),
+                        value.parse().map_err(|_| "invalid integer")?,
+                    )?;
+                    Ok("edited".into())
+                }
+                ["undo"] => {
+                    session.undo()?;
+                    Ok("undone".into())
+                }
+                ["save"] => {
+                    session.save()?;
+                    Ok("saved".into())
+                }
+                ["close"] if session.dirty()? => Err("unsaved edits: save or discard".into()),
+                ["close"] | ["discard"] => Ok("closed".into()),
+                _ => Err("invalid editor command".into()),
+            }
+        })();
+        let close = matches!(parts.as_slice(), ["close"] | ["discard"]) && result.is_ok();
+        match result {
+            Ok(v) => writeln!(out, "OK {}", v),
+            Err(e) => writeln!(out, "ERR {}", e.replace(['\n', '\r'], " ")),
+        }
+        .map_err(|e| e.to_string())?;
+        out.flush().map_err(|e| e.to_string())?;
+        if close {
+            return Ok(());
+        }
+    }
+    // EOF/disconnect cannot implicitly save.
+    if session.dirty()? {
+        Err("editor disconnected with unsaved edits".into())
+    } else {
+        Ok(())
+    }
 }

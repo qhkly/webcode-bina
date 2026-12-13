@@ -38,7 +38,7 @@ test('MCP edits persisted order graph, preserves original and isolates networks'
     const init=await send('initialize',{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'test',version:'1'}});
     assert.equal(init.protocolVersion,'2025-03-26');
     child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n');
-    assert.equal((await send('tools/list',{})).tools.length,6);
+    assert.equal((await send('tools/list',{})).tools.length,8);
     assert.deepEqual((await tool('network_list',{})).networks,['order','other']);
     const r=await tool('network_inspect',{network:'order',query:'["5997"]'});
     assert.equal(r.total,1);
@@ -102,8 +102,78 @@ test('MCP edits persisted order graph, preserves original and isolates networks'
     const result=await tool('network_run',{network:'order.bnet'});
     assert.ok(['5997','-1'].includes(result.result));
     assert.equal((await tool('network_run',{network:'other'})).result,'120');
+    const session=(await tool('network_edit_open',{network:'order.bnet'})).session;
+    const editSession=(action,extra={},err=false)=>tool('network_edit',{session,action,...extra},err);
+    assert.equal((await editSession('status')).result,'dirty=false undo=0');
+    const snapshot=await readFile(path);
+    const objectId=(await editSession('object',{statement:sid})).result;
+    await editSession('set',{statement:sid,expected_object:objectId,value:'5994'});
+    assert.deepEqual(await readFile(path),snapshot);
+    await editSession('close',{},true);
+    await editSession('undo');
+    assert.deepEqual(await readFile(path),snapshot);
+    await editSession('set',{statement:sid,expected_object:objectId,value:'5994'});
+    await editSession('save');
+    assert.notDeepEqual(await readFile(path),snapshot);
+    assert.equal((await editSession('close')).result,'closed');
+    await editSession('run',{},true);
     child.stdin.end();
     await new Promise((res,rej)=>{child.once('exit',c=>c===0?res():rej(new Error('MCP exit '+c)));});
     child=null;
   } finally {child?.kill();await rm(root,{recursive:true,force:true});}
+});
+
+test('resident editor isolates unsaved changes, supports undo and rejects stale saves',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'bina-editor-'));
+  const children=[];
+  try {
+    const path=join(root,'order.bnet');
+    await exec(bina,['store-file','examples/mall/program',path]);
+    const base=await readFile(path);
+    const inspected=(await exec(bina,['inspect',path])).stdout.split('\n').find(x=>x.endsWith(':["5997"]'));
+    const [,sid,object]=inspected.match(/^fact (\d+) .* (\d+):\["5997"\]$/);
+    const open=async()=>{
+      const child=spawn(bina,['edit-session',path],{stdio:['pipe','pipe','inherit']});
+      children.push(child);
+      const exit=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});
+      const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]();
+      const next=async()=>{const r=await lines.next();assert.equal(r.done,false);return r.value;};
+      assert.equal(await next(),'OK opened');
+      return {exit,send:async cmd=>{child.stdin.write(cmd+'\n');return next();}};
+    };
+    const a=await open(), b=await open();
+    assert.equal(await a.send('run'),'OK 5997');
+    assert.equal(await a.send('status'),'OK dirty=false undo=0');
+    assert.equal(await a.send('set '+sid+' '+object+' 5996'),'OK edited');
+    assert.equal(await a.send('run'),'OK -1');
+    assert.equal(await b.send('run'),'OK 5997');
+    assert.deepEqual(await readFile(path),base);
+    assert.match(await a.send('close'),/^ERR unsaved edits/);
+    assert.match(await a.send('set '+sid+' '+object+' 5995'),/^ERR stale/);
+    assert.equal(await a.send('status'),'OK dirty=true undo=1');
+    assert.equal(await a.send('undo'),'OK undone');
+    assert.equal(await a.send('run'),'OK 5997');
+    assert.equal(await a.send('status'),'OK dirty=false undo=0');
+    assert.equal(await a.send('set '+sid+' '+object+' 5996'),'OK edited');
+    assert.equal(await b.send('set '+sid+' '+object+' 5995'),'OK edited');
+    assert.equal(await a.send('save'),'OK saved');
+    assert.equal(await a.send('status'),'OK dirty=false undo=0');
+    assert.match(await a.send('undo'),/^ERR no unsaved/);
+    const saved=await readFile(path);
+    assert.notDeepEqual(saved,base);
+    assert.match(await b.send('save'),/^ERR .*version conflict/);
+    assert.deepEqual(await readFile(path),saved);
+    assert.equal(await b.send('status'),'OK dirty=true undo=1');
+    assert.equal(await b.send('discard'),'OK closed');
+    assert.equal(await b.exit,0);
+    assert.equal(await a.send('close'),'OK closed');
+    assert.equal(await a.exit,0);
+    const c=await open();
+    assert.equal(await c.send('run'),'OK -1');
+    const id=(await c.send('object '+sid)).slice(3);
+    assert.equal(await c.send('set '+sid+' '+id+' 5997'),'OK edited');
+    assert.equal(await c.send('discard'),'OK closed');
+    assert.equal(await c.exit,0);
+    assert.deepEqual(await readFile(path),saved);
+  } finally {for(const child of children) child.kill();await rm(root,{recursive:true,force:true});}
 });

@@ -5,12 +5,14 @@ import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
+import { createEditorSessions } from './editor-sessions.mjs';
 
 const exec = promisify(execFile);
 const [binaryArg, rootArg] = process.argv.slice(2);
 if (!binaryArg || !rootArg) throw new Error('usage: node bina-mcp.mjs <bina executable> <authorized network directory>');
 const binary = await realpath(binaryArg);
 const root = await realpath(rootArg);
+const editors = createEditorSessions(binary);
 const name = value => {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}(?:\.bnet)?$/.test(value)) throw new Error('invalid network name');
   return value;
@@ -58,6 +60,8 @@ const tools = [
   {name:'network_check',description:'Check a persisted Bina program without running it.',inputSchema:schema({network:text},['network'])},
   {name:'network_propose_integer',description:'Replace one integer literal fact by expected node ID in a NEW candidate network. The original graph is not overwritten.',inputSchema:schema({network:text,statement:text,expected_object:text,value:text,candidate:text},['network','statement','expected_object','value','candidate'])},
   {name:'network_commit_integer',description:'Commit an integer replacement in a .bnet file using the exact revision returned by inspect. Validated, atomic, rejects stale versions.',inputSchema:schema({network:text,revision:text,statement:text,expected_object:text,value:text},['network','revision','statement','expected_object','value'])},
+  {name:'network_edit_open',description:'Open a resident, isolated .bnet editing session; no disk writes until explicit save.',inputSchema:schema({network:text},['network'])},
+  {name:'network_edit',description:'Operate on a resident editor. set requires statement, expected_object and value; object requires statement. Undo covers unsaved edits; close refuses unsaved edits; discard closes without saving.',inputSchema:schema({session:text,action:{type:'string',enum:['status','run','object','set','undo','save','close','discard']},statement:text,expected_object:text,value:text},['session','action'])},
   {name:'network_run',description:'Interpret a checked graph using the current pure, bounded Bina runtime.',inputSchema:schema({network:text},['network'])}
 ];
 const handlers = {
@@ -81,6 +85,21 @@ const handlers = {
     const bytes=await snapshot(path);
     if(typeof a.revision!=='string'||a.revision!==digest(bytes)) throw new Error('checkpoint version conflict');
     return {result:await callSnapshot(['commit-int',path,id(a.statement),id(a.expected_object),integer(a.value)],bytes)};
+  },
+  network_edit_open: async a=>editors.open(await existing(a.network)),
+  network_edit: async a=>{
+    if(typeof a.session!=='string') throw new Error('invalid editor session');
+    let command;
+    if(a.action==='set'){
+      command=['set',id(a.statement),id(a.expected_object),integer(a.value)].join(' ');
+    } else if(a.action==='object'){
+      if(a.expected_object!==undefined||a.value!==undefined) throw new Error('unexpected editor arguments');
+      command='object '+id(a.statement);
+    } else if(['status','run','undo','save','close','discard'].includes(a.action)){
+      if(['statement','expected_object','value'].some(k=>a[k]!==undefined)) throw new Error('unexpected editor arguments');
+      command=a.action;
+    } else throw new Error('invalid editor action');
+    return editors.send(a.session,command);
   },
   network_run: async a=>({result:await call(['run',await existing(a.network)])})
 };
@@ -108,3 +127,4 @@ for await (const line of createInterface({input:process.stdin,crlfDelay:Infinity
     } else error(msg.id,-32601,'method not found');
   } catch {error(msg.id,-32603,'internal error');}
 }
+editors.closeAll();

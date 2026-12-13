@@ -36,10 +36,35 @@ overwriting the other edit. Reinspect after a successful commit.
 Formal integer edits replace the existing object link, keeping the statement
 identity and avoiding an appended supersession history. The existing proposal
 tool still writes a separate candidate and never overwrites the original.
-Unreferenced literal nodes are not yet garbage-collected. The transport
-currently reloads for each call; persistent editing sessions, general patch
-transactions, package management, and actual AS99 integration are not yet
-implemented. This is not a sandbox for untrusted filesystem writers. All
+Unreferenced literal nodes are not yet garbage-collected. One-shot tools reload for each call. The resident editor below retains a
+private in-memory store. General patch transactions, package management,
+and actual AS99 integration are not yet implemented. This is not a sandbox for untrusted filesystem writers. All
 writers must use the same canonical local path and guarded save API, leaving
 the sidecar lock in place. Crash/power-loss durability across platforms has
 not been established.
+
+### Resident editor preview
+
+Open a .bnet with `network_edit_open` and retain the returned session ID.
+Use `network_edit` with the session ID and one action: status, run, object
+(statement ID), set (statement ID, expected object ID, integer), undo, save,
+close, or discard. Each edit is checked before replacing the in-memory
+candidate. A run observes unsaved edits; other sessions and disk do not.
+Save compares against the exact on-disk base under the writer lock.
+A conflict preserves the unsaved candidate; discard or explicitly reopen
+to reconcile. Close refuses dirty sessions, while discard deliberately
+drops edits. Disconnect never auto-saves.
+
+The local Rust `EditSession` SDK is shared by the CLI and MCP transport.
+`bina edit-session <file.bnet>` exposes a local line-oriented protocol:
+`status`, `run`, `object <statement>`, `set <statement> <object> <integer>`,
+`undo`, `save`, `close`, `discard`. Replies begin with OK or ERR.
+This preview allows four sessions per MCP process, a 64 MiB checkpoint
+limit, and eight undo snapshots (64 MiB total undo bytes). Undo is limited
+to unsaved edits and cleared on save. The store remains resident between
+calls, but each edit reconstructs a checked candidate in memory; incremental
+validation and garbage collection are future optimizations. These limits
+are not bounds on total process memory. Unsaved work is volatile, with no
+crash-recovery journal. Timeouts during save require reopening to verify
+the result. AS99 integration, project authorization, and cross-platform
+durability still require separate acceptance tests.

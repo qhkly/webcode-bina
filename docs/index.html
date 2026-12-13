@@ -9,6 +9,10 @@
 <p class="eyebrow">研究预览 · v0.1.0-alpha.1 · 2026-12-13</p><h1>以二元网络为源头的编程。</h1>
 <p>代码是供人阅读的视图。程序、类型与关系可以保存为 Node + Directed Link，再经过确定性检查与编译。人与 AI 操作同一程序结构。</p>
 <p class="note">首次公开研究预览；当前实验仅支持无参数 main、Int / Bool、不可变局部变量、算术、比较和条件表达式。不是稳定版本，不提供尚未实现的下载、包或服务。</p>
+<h2 id="concept">一分钟理解 Bina</h2>
+<p>一门自带数据库、面向人类与 AI 的编程语言。</p>
+<div class="grid"><article><h3>像 Node.js：携带源网络运行</h3><p>二元网络就是源代码，由 Bina 运行时加载。获得授权的人或 AI 可以通过 MCP 修改、验证、保存并运行新的程序网络。</p></article><article><h3>像 Rust：编译成原生程序</h3><p>发布二进制而不必携带原始程序网络。不能直接编辑原源网络，但可发布新版二进制并进行兼容的数据迁移。</p></article><article><h3>编程语言与数据库二合一</h3><p>类、属性和关系只定义一次，不必分别维护 ORM 映射和 SQL 表。两种运行方式均以原生数据持久化为目标。</p></article><article><h3>AS99 就是 IDE，MCP 就是 AI 的编辑接口</h3><p>每个工程拥有独立的二元网络。以网页版商城 Demo 验证网络编辑、保存、运行、编译与业务数据恢复的完整闭环。</p></article></div>
+<p class="note">以上是目标架构的类比，不代表兼容 Node.js 或 Rust；当前研究预览仅实现部分能力。</p>
 <h2 id="start">真实可运行的快速开始</h2>
 <pre id="example"><code>fn main() -&gt; Int {
     if 2 * 3 == 6 { 42 } else { 0 }

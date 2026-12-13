@@ -1,6 +1,6 @@
 //! Bina CLI: file I/O and native toolchain adapter.
 use binary_core::NodeId;
-use binary_grammar_exp::{compiler, editor, grammar::FactSpec, persist, semantics};
+use binary_grammar_exp::{compiler, editor, grammar::FactSpec, packages, persist, semantics};
 use binary_storage::Store;
 use std::io::Read;
 use std::{env, fs, path::Path, process::Command};
@@ -18,6 +18,9 @@ fn cli() -> R<()> {
     let a: Vec<_> = env::args().skip(1).collect();
     if a.len() < 2 {
         return Err("usage: bina check|run|graph|build <file.bina|file.wml|file.bnet|store-dir> [output]; bina store <file.bina|file.wml> <new-dir>; bina store-file <program> <new.bnet>; bina inspect <store-dir|file.bnet>; bina propose-int <store-dir> <statement-id> <expected-object-id> <value> <new-dir>".into());
+    }
+    if a[0].starts_with("package-") {
+        return package_cli(&a);
     }
     let path = Path::new(&a[1]);
     let is_network_file = path.extension().and_then(|e| e.to_str()) == Some("bnet");
@@ -270,4 +273,38 @@ fn edit_session(path: &Path) -> R<()> {
     } else {
         Ok(())
     }
+}
+
+fn package_cli(a: &[String]) -> R<()> {
+    match a {
+        [command, cache, source] if command == "package-publish" => {
+            let store = packages::PackageStore::open(Path::new(cache))?;
+            println!("{}", store.publish(Path::new(source))?);
+        }
+        [command, lock] if command == "package-check" => {
+            let lock = packages::PackageLock::read(Path::new(lock))?;
+            print!("{}", lock.encode()?);
+        }
+        [command, cache, lock, alias, rest @ ..] if command == "package-run" || command == "package-checkout" => {
+            let lock = packages::PackageLock::read(Path::new(lock))?;
+            let mut store = packages::PackageStore::open(Path::new(cache))?;
+            let (owner, output) = match (command.as_str(), rest) {
+                ("package-run", []) => (None, None),
+                ("package-run", [owner]) => (Some(owner.as_str()), None),
+                ("package-checkout", [output]) => (None, Some(output)),
+                ("package-checkout", [output, owner]) => (Some(owner.as_str()), Some(output)),
+                _ => return Err("invalid package arguments".into()),
+            };
+            let package = store.load(&lock, owner, alias)?;
+            if let Some(output) = output {
+                package.checkout(Path::new(output))?;
+                println!("checked out {}", package.instance());
+            } else {
+                let world = persist::load(package.graph()).map_err(|e| e.to_string())?;
+                println!("{}", compiler::check_world(&world)?.run()?);
+            }
+        }
+        _ => return Err("usage: bina package-publish <cache> <source.bnet>; package-check <lock>; package-run <cache> <lock> <alias> [owner]; package-checkout <cache> <lock> <alias> <new.bnet> [owner]".into()),
+    }
+    Ok(())
 }

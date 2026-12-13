@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable
-      - run: cargo test --locked -p binary-grammar-exp --test binaryc_cli --test wml_bootstrap
+      - run: cargo test --locked --workspace
       - run: cargo run --locked -p binary-grammar-exp --bin bina -- run examples/binary-programming/variables.bina
 
       - uses: actions/setup-node@v4

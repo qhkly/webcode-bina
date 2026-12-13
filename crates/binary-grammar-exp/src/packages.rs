@@ -1,0 +1,402 @@
+//! Local Bina source package store and exact dependency lock graph.
+//! Content identity is distinct from logical dependency context. A package
+//! artifact is an immutable checked program, not a mutable project checkout.
+use crate::{compiler, persist};
+use binary_storage::Store;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    rc::{Rc, Weak},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+type R<T> = Result<T, String>;
+const MAX_BLOB: usize = 64 * 1024 * 1024;
+const MAX_LOCK: usize = 1024 * 1024;
+const MAX_PACKAGES: usize = 1024;
+const MAX_EDGES: usize = 8192;
+static TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
+fn sha(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+fn valid_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+fn valid_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value.as_bytes()[0].is_ascii_alphanumeric()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+fn read_bounded(path: &Path, max: usize) -> R<Vec<u8>> {
+    let metadata = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !metadata.is_file() || metadata.len() > max as u64 {
+        return Err("invalid or oversized package file".into());
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .map_err(|e| e.to_string())?
+        .take(max as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > max {
+        return Err("oversized package file".into());
+    }
+    Ok(bytes)
+}
+fn checked(bytes: &[u8]) -> R<Store> {
+    let store = Store::from_checkpoint(bytes).map_err(|e| e.to_string())?;
+    compiler::check_world(&persist::load(&store).map_err(|e| e.to_string())?)?;
+    Ok(store)
+}
+
+#[derive(Debug, Clone)]
+pub struct LockedPackage {
+    pub name: String,
+    pub version: String,
+    pub sha256: String,
+    pub dependencies: BTreeMap<String, String>,
+}
+#[derive(Debug, Clone)]
+pub struct PackageLock {
+    pub format: u32,
+    pub roots: BTreeMap<String, String>,
+    pub packages: BTreeMap<String, LockedPackage>,
+}
+impl PackageLock {
+    pub fn read(path: &Path) -> R<Self> {
+        let bytes = read_bounded(path, MAX_LOCK)?;
+        Self::parse(std::str::from_utf8(&bytes).map_err(|e| e.to_string())?)
+    }
+    /// Strict line format, all identifiers contain no whitespace.
+    pub fn parse(text: &str) -> R<Self> {
+        if text.len() > MAX_LOCK {
+            return Err("package lock too large".into());
+        }
+        let mut lines = text.lines();
+        if lines.next() != Some("BINA-LOCK 1") {
+            return Err("unsupported lock format".into());
+        }
+        let mut lock = Self {
+            format: 1,
+            roots: BTreeMap::new(),
+            packages: BTreeMap::new(),
+        };
+        let mut dependencies = Vec::new();
+        for line in lines {
+            let fields: Vec<_> = line.split_ascii_whitespace().collect();
+            match fields.as_slice() {
+                [] => {}
+                ["package", id, name, version, digest] => {
+                    let pkg = LockedPackage {
+                        name: name.to_string(),
+                        version: version.to_string(),
+                        sha256: digest.to_string(),
+                        dependencies: BTreeMap::new(),
+                    };
+                    if lock.packages.insert(id.to_string(), pkg).is_some() {
+                        return Err("duplicate package".into());
+                    }
+                }
+                ["root", alias, id] => {
+                    if lock
+                        .roots
+                        .insert(alias.to_string(), id.to_string())
+                        .is_some()
+                    {
+                        return Err("duplicate root".into());
+                    }
+                }
+                ["dep", owner, alias, id] => dependencies.push((*owner, *alias, *id)),
+                _ => return Err("invalid lock record".into()),
+            }
+            if lock.packages.len() > MAX_PACKAGES
+                || lock.roots.len() + dependencies.len() > MAX_EDGES
+            {
+                return Err("oversized lock graph".into());
+            }
+        }
+        for (owner, alias, id) in dependencies {
+            let pkg = lock
+                .packages
+                .get_mut(owner)
+                .ok_or("unknown dependency owner")?;
+            if pkg
+                .dependencies
+                .insert(alias.to_string(), id.to_string())
+                .is_some()
+            {
+                return Err("duplicate dependency alias".into());
+            }
+        }
+        lock.validate()?;
+        Ok(lock)
+    }
+    pub fn encode(&self) -> R<String> {
+        self.validate()?;
+        let mut out = String::from("BINA-LOCK 1\n");
+        for (id, p) in &self.packages {
+            out.push_str(&format!(
+                "package {id} {} {} {}\n",
+                p.name, p.version, p.sha256
+            ));
+        }
+        for (alias, id) in &self.roots {
+            out.push_str(&format!("root {alias} {id}\n"));
+        }
+        for (owner, p) in &self.packages {
+            for (alias, id) in &p.dependencies {
+                out.push_str(&format!("dep {owner} {alias} {id}\n"));
+            }
+        }
+        if out.len() > MAX_LOCK {
+            return Err("package lock too large".into());
+        }
+        Ok(out)
+    }
+    pub fn validate(&self) -> R<()> {
+        if self.format != 1 || self.packages.len() > MAX_PACKAGES || self.roots.len() > MAX_PACKAGES
+        {
+            return Err("unsupported or oversized package lock".into());
+        }
+        let mut edges = self.roots.len();
+        let mut releases = BTreeMap::new();
+        for (id, pkg) in &self.packages {
+            if !valid_name(id)
+                || !valid_name(&pkg.name)
+                || pkg.version.len() > 128
+                || semver::Version::parse(&pkg.version).is_err()
+                || !valid_digest(&pkg.sha256)
+            {
+                return Err(format!("invalid package identity: {id}"));
+            }
+            if let Some(previous) = releases.insert((&pkg.name, &pkg.version), &pkg.sha256) {
+                if previous != &pkg.sha256 {
+                    return Err(format!(
+                        "conflicting content for {} {}",
+                        pkg.name, pkg.version
+                    ));
+                }
+            }
+            edges += pkg.dependencies.len();
+            if edges > MAX_EDGES {
+                return Err("too many dependency edges".into());
+            }
+            self.validate_refs(&pkg.dependencies)?;
+        }
+        self.validate_refs(&self.roots)?;
+        // Iterative depth-first traversal; only reachable instances may be locked.
+        let mut done = BTreeSet::new();
+        let mut active = BTreeSet::new();
+        let mut stack: Vec<(&str, bool)> =
+            self.roots.values().map(|id| (id.as_str(), false)).collect();
+        while let Some((id, exit)) = stack.pop() {
+            if exit {
+                active.remove(id);
+                done.insert(id);
+                continue;
+            }
+            if done.contains(id) {
+                continue;
+            }
+            if !active.insert(id) {
+                return Err(format!("cyclic dependency: {id}"));
+            }
+            stack.push((id, true));
+            for dep in self.packages[id].dependencies.values() {
+                stack.push((dep, false));
+            }
+        }
+        if done.len() != self.packages.len() {
+            return Err("unreachable locked package".into());
+        }
+        Ok(())
+    }
+    fn validate_refs(&self, refs: &BTreeMap<String, String>) -> R<()> {
+        for (alias, id) in refs {
+            if !valid_name(alias) || !self.packages.contains_key(id) {
+                return Err(format!("invalid dependency {alias} -> {id}"));
+            }
+        }
+        Ok(())
+    }
+    pub fn resolve(&self, owner: Option<&str>, alias: &str) -> R<&str> {
+        let deps = match owner {
+            None => &self.roots,
+            Some(id) => {
+                &self
+                    .packages
+                    .get(id)
+                    .ok_or("unknown dependency context")?
+                    .dependencies
+            }
+        };
+        deps.get(alias)
+            .map(String::as_str)
+            .ok_or_else(|| format!("undeclared dependency: {alias}"))
+    }
+}
+
+/// Immutable graph payloads are shared by digest in one host process.
+/// Handles retain the logical context, not just the bytes.
+pub struct LoadedPackage {
+    instance: String,
+    metadata: LockedPackage,
+    lock_id: String,
+    graph: Rc<Store>,
+}
+impl LoadedPackage {
+    pub fn instance(&self) -> &str {
+        &self.instance
+    }
+    pub fn metadata(&self) -> &LockedPackage {
+        &self.metadata
+    }
+    /// Create a separate editable program; the shared payload remains immutable.
+    pub fn checkout(&self, destination: &Path) -> R<()> {
+        if destination.extension().and_then(|v| v.to_str()) != Some("bnet") {
+            return Err("checkout requires .bnet".into());
+        }
+        self.graph
+            .save_final_state_if_unchanged(destination, None)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn graph(&self) -> &Store {
+        &self.graph
+    }
+    pub fn shares_payload(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.graph, &other.graph)
+    }
+}
+pub struct PackageStore {
+    root: PathBuf,
+    loaded: HashMap<String, Weak<Store>>,
+}
+impl PackageStore {
+    pub fn open(root: &Path) -> R<Self> {
+        fs::create_dir_all(root).map_err(|e| e.to_string())?;
+        let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
+        Ok(Self {
+            root,
+            loaded: HashMap::new(),
+        })
+    }
+    fn path(&self, digest: &str) -> R<PathBuf> {
+        if !valid_digest(digest) {
+            return Err("invalid content hash".into());
+        }
+        Ok(self.root.join(format!("{digest}.bnet")))
+    }
+    /// Publish checked source bytes under their SHA-256, never overwrite.
+    pub fn publish(&self, source: &Path) -> R<String> {
+        let bytes = read_bounded(source, MAX_BLOB)?;
+        checked(&bytes)?;
+        let digest = sha(&bytes);
+        let dest = self.path(&digest)?;
+        match fs::symlink_metadata(&dest) {
+            Ok(_) => {
+                self.verify_existing(&dest, &digest)?;
+                return Ok(digest);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        let (temp, mut file) = loop {
+            let temp = self.root.join(format!(
+                ".publish-{}-{}",
+                std::process::id(),
+                TEMP_ID.fetch_add(1, Ordering::Relaxed)
+            ));
+            match OpenOptions::new().write(true).create_new(true).open(&temp) {
+                Ok(file) => break (temp, file),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.to_string()),
+            }
+        };
+        let result = (|| -> R<()> {
+            file.write_all(&bytes).map_err(|e| e.to_string())?;
+            file.sync_all().map_err(|e| e.to_string())?;
+            drop(file);
+            // Publish with no-clobber semantics on a local filesystem.
+            match fs::hard_link(&temp, &dest) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    self.verify_existing(&dest, &digest)?
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+            #[cfg(unix)]
+            File::open(&self.root)
+                .and_then(|f| f.sync_all())
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        let _ = fs::remove_file(&temp);
+        result?;
+        Ok(digest)
+    }
+    fn verify_existing(&self, path: &Path, digest: &str) -> R<()> {
+        if sha(&read_bounded(path, MAX_BLOB)?) != digest {
+            return Err("package content hash mismatch".into());
+        }
+        Ok(())
+    }
+    /// Resolve an alias in its exact importing context. Load only this
+    /// artifact, not its transitive dependencies. Callers retain handles.
+    pub fn load(
+        &mut self,
+        lock: &PackageLock,
+        owner: Option<&str>,
+        alias: &str,
+    ) -> R<LoadedPackage> {
+        lock.validate()?;
+        let instance = lock.resolve(owner, alias)?.to_owned();
+        let metadata = lock.packages[&instance].clone();
+        let digest = &metadata.sha256;
+        self.loaded.retain(|_, weak| weak.strong_count() > 0);
+        let graph = if let Some(graph) = self.loaded.get(digest).and_then(Weak::upgrade) {
+            graph
+        } else {
+            let bytes = read_bounded(&self.path(digest)?, MAX_BLOB)?;
+            if sha(&bytes) != *digest {
+                return Err("package content hash mismatch".into());
+            }
+            let graph = Rc::new(checked(&bytes)?);
+            self.loaded.insert(digest.clone(), Rc::downgrade(&graph));
+            graph
+        };
+        Ok(LoadedPackage {
+            instance,
+            metadata,
+            lock_id: sha(lock.encode()?.as_bytes()),
+            graph,
+        })
+    }
+    pub fn load_dependency(
+        &mut self,
+        lock: &PackageLock,
+        parent: &LoadedPackage,
+        alias: &str,
+    ) -> R<LoadedPackage> {
+        if parent.lock_id != sha(lock.encode()?.as_bytes()) {
+            return Err("dependency handle belongs to a different lock graph".into());
+        }
+        self.load(lock, Some(parent.instance()), alias)
+    }
+    pub fn resident_payloads(&self) -> usize {
+        self.loaded
+            .values()
+            .filter(|x| x.strong_count() > 0)
+            .count()
+    }
+}

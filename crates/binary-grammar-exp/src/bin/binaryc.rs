@@ -151,7 +151,17 @@ fn cli() -> R<()> {
                 statement.0, added.0, f.subject.0, expected.0, new.0
             );
         }
-        "check" if a.len() == 2 => println!("OK: {:?}", expr.ty()),
+        "check" if a.len() == 2 => {
+            if expr.imports().is_empty() {
+                println!("OK: {:?}", expr.ty());
+            } else {
+                println!(
+                    "OK local: {:?}; {} unresolved imports",
+                    expr.ty(),
+                    expr.imports().len()
+                );
+            }
+        }
         "run" if a.len() == 2 => println!("{}", expr.run()?),
         "store-file" if a.len() == 3 => {
             let dest = Path::new(&a[2]);
@@ -173,39 +183,7 @@ fn cli() -> R<()> {
             println!("stored checked graph");
         }
         "build" if a.len() == 3 => {
-            let out = Path::new(&a[2]);
-            if out.exists() {
-                return Err("output already exists".into());
-            }
-            // Generated solely from verified primitive operations and parsed numeric/boolean literals.
-            // Never interpolate graph labels as arbitrary Rust source.
-            let source = expr.emit_rust();
-            use std::io::Write;
-            let mut child = Command::new("rustc")
-                .args([
-                    "--crate-name",
-                    "binary_program",
-                    "--edition=2021",
-                    "-O",
-                    "-C",
-                    "overflow-checks=yes",
-                    "-",
-                    "-o",
-                ])
-                .arg(out)
-                .stdin(std::process::Stdio::piped())
-                .spawn()
-                .map_err(|e| e.to_string())?;
-            child
-                .stdin
-                .take()
-                .ok_or("missing compiler stdin")?
-                .write_all(source.as_bytes())
-                .map_err(|e| e.to_string())?;
-            if !child.wait().map_err(|e| e.to_string())?.success() {
-                return Err("native build failed".into());
-            }
-            println!("built {}", out.display());
+            build_native(&expr, Path::new(&a[2]))?;
         }
         _ => return Err("invalid command or arguments".into()),
     }
@@ -303,10 +281,16 @@ fn package_cli(a: &[String]) -> R<()> {
                         "false" => Ok(compiler::Val::Bool(false)),
                         _ => arg.parse::<i64>().map(compiler::Val::Int).map_err(|_| "expected Int or Bool argument"),
                     }).collect::<Result<Vec<_>,_>>()?;
-                    println!("{}",package.call(name,&values)?);
+                    println!("{}", store.link(&lock,owner,alias)?.call_export(name,&values)?);
                 }
                 _ => return Err("invalid package interface arguments".into()),
             }
+        }
+        [command, cache, lock, alias, output, rest @ ..] if command == "package-build" => {
+            let owner=match rest { []=>None, [owner]=>Some(owner.as_str()), _=>return Err("invalid package build arguments".into()) };
+            let lock=packages::PackageLock::read(Path::new(lock))?;
+            let mut store=packages::PackageStore::open(Path::new(cache))?;
+            build_native(&store.link(&lock,owner,alias)?,Path::new(output))?;
         }
         [command, cache, lock, alias, rest @ ..] if command == "package-run" || command == "package-checkout" => {
             let lock = packages::PackageLock::read(Path::new(lock))?;
@@ -323,11 +307,47 @@ fn package_cli(a: &[String]) -> R<()> {
                 package.checkout(Path::new(output))?;
                 println!("checked out {}", package.instance());
             } else {
-                let world = persist::load(package.graph()).map_err(|e| e.to_string())?;
-                println!("{}", compiler::check_world(&world)?.run()?);
+                println!("{}", store.link(&lock,owner,alias)?.run()?);
             }
         }
         _ => return Err("usage: bina package-publish <cache> <source.bnet>; package-check <lock>; package-run <cache> <lock> <alias> [owner]; package-checkout <cache> <lock> <alias> <new.bnet> [owner]".into()),
     }
+    Ok(())
+}
+
+fn build_native(expr: &compiler::Program, out: &Path) -> R<()> {
+    if out.exists() {
+        return Err("output already exists".into());
+    }
+    // Generated solely from verified primitive operations and parsed numeric/boolean literals.
+    // Never interpolate graph labels as arbitrary Rust source.
+    expr.require_linked()?;
+    let source = expr.emit_rust();
+    use std::io::Write;
+    let mut child = Command::new("rustc")
+        .args([
+            "--crate-name",
+            "binary_program",
+            "--edition=2021",
+            "-O",
+            "-C",
+            "overflow-checks=yes",
+            "-",
+            "-o",
+        ])
+        .arg(out)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    child
+        .stdin
+        .take()
+        .ok_or("missing compiler stdin")?
+        .write_all(source.as_bytes())
+        .map_err(|e| e.to_string())?;
+    if !child.wait().map_err(|e| e.to_string())?.success() {
+        return Err("native build failed".into());
+    }
+    println!("built {}", out.display());
     Ok(())
 }

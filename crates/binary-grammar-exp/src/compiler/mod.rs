@@ -4,7 +4,7 @@ mod ir;
 mod lower;
 mod surface;
 use crate::{grammar::World, wml};
-pub use ir::{FunctionSignature, Ty, Val};
+pub use ir::{FunctionSignature, Import, Ty, Val};
 type R<T> = Result<T, String>;
 
 /// Opaque checked program: only the validator can construct it.
@@ -24,7 +24,20 @@ impl Program {
     }
     /// Transitional AOT backend. No graph-provided text is interpolated as Rust code.
     pub fn emit_rust(&self) -> String {
+        if !self.0.imports.is_empty() {
+            return "compile_error!(\"unresolved package imports\");".into();
+        }
         self.0.emit_rust()
+    }
+    pub fn imports(&self) -> Vec<Import> {
+        self.0.imports.values().cloned().collect()
+    }
+    pub fn require_linked(&self) -> R<()> {
+        if self.0.imports.is_empty() {
+            Ok(())
+        } else {
+            Err("program has unresolved package imports".into())
+        }
     }
 }
 pub fn source_to_graph(source: &str) -> R<String> {
@@ -38,4 +51,86 @@ pub fn check_world(world: &World) -> R<Program> {
 }
 pub fn check_source(source: &str) -> R<Program> {
     check_world(&parse_graph(&source_to_graph(source)?)?)
+}
+
+/// Link checked instances without merging or mutating their source graphs.
+/// Function IDs are private to the resulting executable; lexical IDs remain
+/// local to each call frame. Every import must match a locked public signature.
+pub(crate) fn link(
+    root: &str,
+    programs: std::collections::BTreeMap<String, Program>,
+    edges: &std::collections::BTreeMap<(String, String), String>,
+) -> R<Program> {
+    use binary_core::NodeId;
+    use std::collections::BTreeMap;
+    if !programs.contains_key(root) {
+        return Err("missing link root".into());
+    }
+    let mut ids = BTreeMap::<String, BTreeMap<NodeId, NodeId>>::new();
+    let mut next = 1u64;
+    for (instance, p) in &programs {
+        let mut map = BTreeMap::new();
+        for id in p.0.functions.keys() {
+            if next > 65536 {
+                return Err("linked function budget exceeded".into());
+            }
+            map.insert(*id, NodeId(next));
+            next += 1;
+        }
+        ids.insert(instance.clone(), map);
+    }
+    // Resolve imports against the original local export tables.
+    let mut imports = BTreeMap::new();
+    for (instance, p) in &programs {
+        let mut map = BTreeMap::new();
+        for (id, import) in &p.0.imports {
+            let target = edges
+                .get(&(instance.clone(), import.alias.clone()))
+                .ok_or("undeclared package alias")?;
+            let dep = programs.get(target).ok_or("missing linked dependency")?;
+            let export = dep
+                .0
+                .exports
+                .get(&import.name)
+                .ok_or_else(|| format!("{} is not exported by {}", import.name, target))?;
+            let f = &dep.0.functions[export];
+            if f.params.iter().map(|(_, t)| *t).collect::<Vec<_>>() != import.parameters
+                || f.body.ty() != import.returns
+            {
+                return Err(format!(
+                    "signature mismatch: {}.{}",
+                    import.alias, import.name
+                ));
+            }
+            map.insert(*id, ids[target][export]);
+        }
+        imports.insert(instance.clone(), map);
+    }
+    let mut functions = BTreeMap::new();
+    let mut main = None;
+    let mut exports = BTreeMap::new();
+    for (instance, Program(mut p)) in programs {
+        let mut map = ids.remove(&instance).ok_or("missing instance mapping")?;
+        let local = map.clone();
+        map.extend(imports.remove(&instance).ok_or("missing imports mapping")?);
+        for (id, mut f) in p.functions {
+            f.body.remap_calls(&map)?;
+            functions.insert(local[&id], f);
+        }
+        if instance == root {
+            p.main.remap_calls(&map)?;
+            main = Some(p.main);
+            exports = p
+                .exports
+                .into_iter()
+                .map(|(name, id)| (name, local[&id]))
+                .collect();
+        }
+    }
+    Ok(Program(ir::Executable {
+        main: main.ok_or("missing linked main")?,
+        functions,
+        exports,
+        imports: BTreeMap::new(),
+    }))
 }

@@ -318,3 +318,139 @@ fn selected_dependency_context_calls_correct_export_version() {
     assert!(!invoke("app2", "add", "true").status.success());
     assert!(!invoke("-", "add", "40").status.success());
 }
+
+#[test]
+fn source_imports_link_transitive_versions_and_native_binary_without_source() {
+    use std::process::Command;
+    let d = Temp::new();
+    let cache = d.0.join("cache");
+    let mut packages = PackageStore::open(&cache).unwrap();
+    let publish = |name: &str, code: &str| {
+        let path = d.0.join(name);
+        let graph = compiler::source_to_graph(code).unwrap();
+        let world = compiler::parse_graph(&graph).unwrap();
+        let mut store = Store::in_memory();
+        persist::install(&mut store, &world).unwrap();
+        store.save_final_state(&path).unwrap();
+        let hash = packages.publish(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        hash
+    };
+    let one = publish("one.bnet", "fn hidden(x: Int) -> Int { x + 1 } pub fn add(x: Int) -> Int { hidden(x) } fn main() -> Int { 0 }");
+    let two = publish("two.bnet", "fn hidden(x: Int) -> Int { x + 2 } pub fn add(x: Int) -> Int { hidden(x) } fn main() -> Int { 0 }");
+    let wrap = publish("wrap.bnet", "import util.add(x: Int) -> Int; pub fn total(x: Int) -> Int { util.add(x) } fn main() -> Int { 0 }");
+    let app_code = "import order.total(x: Int) -> Int; import goods.total(x: Int) -> Int; fn main() -> Int { order.total(10) * 100 + goods.total(10) }";
+    let app = publish("app.bnet", app_code);
+    let lock = PackageLock::parse(&format!(
+        "BINA-LOCK 1\npackage app app 1.0.0 {app}\npackage order wrapper 1.0.0 {wrap}\npackage goods wrapper 1.0.0 {wrap}\npackage one util 1.0.0 {one}\npackage two util 2.0.0 {two}\nroot app app\ndep app order order\ndep app goods goods\ndep order util one\ndep goods util two\n"
+    )).unwrap();
+    let local = compiler::check_source(app_code).unwrap();
+    assert!(local.run().is_err());
+    assert!(local.require_linked().is_err());
+    assert!(local.emit_rust().contains("compile_error!"));
+    let linked = packages.link(&lock, None, "app").unwrap();
+    assert_eq!(linked.run().unwrap().to_string(), "1112");
+    assert!(linked.imports().is_empty());
+    assert!(linked.exports().is_empty());
+    assert_eq!(
+        linked.emit_rust(),
+        packages.link(&lock, None, "app").unwrap().emit_rust()
+    );
+    let lock_path = d.0.join("bina.lock");
+    fs::write(&lock_path, lock.encode().unwrap()).unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_bina"))
+        .args([
+            "package-run",
+            cache.to_str().unwrap(),
+            lock_path.to_str().unwrap(),
+            "app",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "1112");
+    let exe = d.0.join(if cfg!(windows) {
+        "linked.exe"
+    } else {
+        "linked"
+    });
+    let build = Command::new(env!("CARGO_BIN_EXE_bina"))
+        .args([
+            "package-build",
+            cache.to_str().unwrap(),
+            lock_path.to_str().unwrap(),
+            "app",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    drop(packages);
+    fs::remove_dir_all(cache).unwrap();
+    fs::remove_file(lock_path).unwrap();
+    let native = Command::new(exe).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), "1112");
+}
+
+#[test]
+fn linker_rejects_unlocked_private_or_incompatible_imports() {
+    let d = Temp::new();
+    let mut packages = PackageStore::open(&d.0.join("cache")).unwrap();
+    let publish = |name: &str, code: &str| {
+        let path = d.0.join(name);
+        let world = compiler::parse_graph(&compiler::source_to_graph(code).unwrap()).unwrap();
+        let mut store = Store::in_memory();
+        persist::install(&mut store, &world).unwrap();
+        store.save_final_state(&path).unwrap();
+        packages.publish(&path).unwrap()
+    };
+    let dep=publish("dep.bnet","fn hidden(x: Int) -> Int { x } pub fn add(x: Int) -> Int { hidden(x) } fn main() -> Int { 0 }");
+    let good = publish(
+        "good.bnet",
+        "import util.add(x: Int) -> Int; fn main() -> Int { util.add(1) }",
+    );
+    let bad = publish(
+        "bad.bnet",
+        "import util.add(x: Bool) -> Int; fn main() -> Int { util.add(true) }",
+    );
+    let private = publish(
+        "private.bnet",
+        "import util.hidden(x: Int) -> Int; fn main() -> Int { util.hidden(1) }",
+    );
+    let lock = |app: &str| {
+        PackageLock::parse(&format!("BINA-LOCK 1\npackage app app 1.0.0 {app}\npackage dep util 1.0.0 {dep}\nroot app app\ndep app util dep\n")).unwrap()
+    };
+    assert!(packages
+        .link(&lock(&bad), None, "app")
+        .err()
+        .unwrap()
+        .contains("signature mismatch"));
+    assert!(packages
+        .link(&lock(&private), None, "app")
+        .err()
+        .unwrap()
+        .contains("not exported"));
+    let missing = PackageLock::parse(&format!(
+        "BINA-LOCK 1\npackage app app 1.0.0 {good}\nroot app app\n"
+    ))
+    .unwrap();
+    assert!(packages
+        .link(&missing, None, "app")
+        .err()
+        .unwrap()
+        .contains("undeclared dependency"));
+    assert!(compiler::check_source(
+        "import util.add(x: Int) -> Int; fn main() -> Int { util.add(true) }"
+    )
+    .is_err());
+    assert!(compiler::check_source("fn main() -> Int { util.add(1) }").is_err());
+}

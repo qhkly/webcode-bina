@@ -52,7 +52,10 @@ impl Parser {
         let n = self.take()?;
         if !n.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
             || !n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            || ["let", "if", "else", "true", "false", "fn", "Int", "Bool"].contains(&n.as_str())
+            || [
+                "let", "if", "else", "true", "false", "fn", "pub", "import", "Int", "Bool",
+            ]
+            .contains(&n.as_str())
         {
             return Err("invalid identifier".into());
         }
@@ -76,22 +79,50 @@ impl Parser {
         }
         tail
     }
+    fn target(name: &str) -> String {
+        if let Some((alias, member)) = name.split_once('.') {
+            format!("imp_{}_{}_{}", alias.len(), alias, member)
+        } else {
+            format!("fn_{name}")
+        }
+    }
     fn function(&mut self) -> R<()> {
         let public = self.peek() == "pub";
         if public {
             self.take()?;
         }
-        self.expect("fn")?;
-        let name = self.name()?;
+        let imported = self.peek() == "import";
+        if imported {
+            if public {
+                return Err("import cannot be public".into());
+            }
+            self.take()?;
+        } else {
+            self.expect("fn")?;
+        }
+        let mut name = self.name()?;
+        if imported {
+            self.expect(".")?;
+            name.push('.');
+            name.push_str(&self.name()?);
+        }
+
         if !self.functions.insert(name.clone()) {
             return Err(format!("duplicate function {name}"));
         }
         let id = if name == "main" {
             "main".into()
         } else {
-            format!("fn_{name}")
+            Self::target(&name)
         };
-        if name != "main" {
+        if imported {
+            if !self.nodes.iter().any(|n| n.starts_with("node import_op ")) {
+                self.nodes
+                    .push("node import_op label \"package-import\"".into());
+            }
+            self.nodes
+                .push(format!("node {id} label \"import:{name}\""));
+        } else if name != "main" {
             self.nodes
                 .push(format!("node {id} label \"function:{name}\""));
         }
@@ -141,6 +172,16 @@ impl Parser {
         let list = self.list(params);
         self.expect("->")?;
         let ty = self.type_id()?;
+        if imported {
+            self.expect(";")?;
+            self.bindings.clear();
+            self.facts.extend([
+                format!("{id} op import_op"),
+                format!("{id} params_role {list}"),
+                format!("{id} returns {ty}"),
+            ]);
+            return Ok(());
+        }
         self.expect("{")?;
         let body = self.expr(0)?;
         self.expect("}")?;
@@ -227,7 +268,13 @@ impl Parser {
                 let parsed = v.parse::<i64>().map_err(|_| "expected signed i64")?;
                 self.literal(&parsed.to_string(), "int")
             }
-            _ if self.peek() == "(" => {
+            _ if matches!(self.peek(), "(" | ".") => {
+                let mut t = t;
+                if self.peek() == "." {
+                    self.take()?;
+                    t.push('.');
+                    t.push_str(&self.name()?);
+                }
                 if t == "main" {
                     return Err("main is not callable".into());
                 }
@@ -248,7 +295,7 @@ impl Parser {
                 let args = self.list(args);
                 self.node(
                     "call_op",
-                    &[("target_role", format!("fn_{t}")), ("args_role", args)],
+                    &[("target_role", Self::target(&t)), ("args_role", args)],
                 )
             }
             _ => {
@@ -315,7 +362,7 @@ pub fn graph(source: &str) -> R<String> {
             || (matches!(c, '&' | '|') && it.peek() == Some(&c))
         {
             tokens.push(format!("{c}{}", it.next().unwrap()));
-        } else if "(){}+-*:=;,<>".contains(c) {
+        } else if "(){}+-*:=;,<>.".contains(c) {
             tokens.push(c.to_string())
         } else {
             return Err(format!("invalid character {c}"));

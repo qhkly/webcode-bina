@@ -41,7 +41,7 @@ copying its payload.
 Publish returns the actual hash to put in the lock; it validates the
 program before installing a checksummed content-addressed file. Publishing
 the same bytes again does not create another blob. Run resolves the alias
-in the chosen context and executes the selected standalone program. Checkout
+in the chosen context, links its imports, and executes the selected program. Checkout
 creates a separate editable .bnet and refuses an existing destination.
 The shared package is not edited. Lock validation does not eagerly open
 every package; absent or corrupted content fails on first load.
@@ -68,9 +68,8 @@ proves byte identity, not publisher authenticity.
 
 The first implementation deliberately uses exact locks and local source
 program artifacts. It does not yet resolve version ranges, fetch registries,
-link Bina-language calls across package graphs, expose compiled-package ABI metadata, implement
-cache disk garbage collection or authenticate publishers. The CLI runs a
-single selected checked program, not a linked dependency graph. In-memory
+expose independently compiled-package ABI metadata, implement
+cache disk garbage collection or authenticate publishers. The CLI links the selected source program and its declared imports. In-memory
 sharing is within one PackageStore host, not across separate CLI processes.
 AS99 must supply project authorization, per-project handles, package views,
 lock updates and lifecycle management. The format is experimental.
@@ -102,6 +101,42 @@ in that instance's lock context. The Rust LoadedPackage interface/call methods
 expose the same capabilities to a host IDE. Private names, incorrect argument
 counts/types and invalid graph signatures are rejected. Two contexts can call
 different versions of the same named function with the same signature.
-These are host-mediated calls into independently checked source packages,
-not Bina source-level imports or linked native binaries yet. Class/property
+The host can also use the linked program API described below. Class/property
 interfaces require those language constructs to be implemented first.
+
+## Source imports and static linking
+
+A program declares the interface it expects from a locked dependency:
+
+    import util.add(x: Int) -> Int;
+    fn main() -> Int { util.add(40) }
+
+Import declarations and call targets are stored as ordinary graph facts.
+The local checker validates the declared parameter and return types.
+A local check is not a completed link; standalone execution and native
+build refuse unresolved imports, even when a declaration is unused.
+The package linker resolves each alias in the importing instance's lock,
+matches the declared signature against a verified public export, and
+rejects missing, private or incompatible functions. Source graphs remain
+independent; only the derived executable function IDs are remapped.
+Identical graph payloads in different dependency contexts are shared,
+but their derived functions are linked separately when needed.
+
+    bina package-run cache bina.lock app
+    bina package-build cache bina.lock app app-executable
+
+The interpreter and native backend share the linked function table and
+call budget. The executable does not need the original network or lock
+at runtime. The tests link two versions through the same wrapper graph
+and verify execution after the cache and lock have been removed.
+The linker follows declared imports rather than eagerly loading unrelated
+locked packages. Preview limits: 128 linked instances, one million nodes,
+two million links and 65,536 derived functions, with existing per-program
+compiler limits. These are not a full resource sandbox.
+
+This is source-package static linking into a native executable, not yet
+a separately distributable compiled library with an importable ABI. The
+language currently has only Int/Bool function signatures; class and
+property metadata, automatic version resolution and actual AS99 integration
+remain outstanding. Local editor checks may accept an unlinked declaration;
+the full package link is required to validate compatibility.

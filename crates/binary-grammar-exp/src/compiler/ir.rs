@@ -44,6 +44,27 @@ pub(super) enum Op {
     Or,
 }
 impl Expr {
+    pub(super) fn remap_calls(&mut self, ids: &BTreeMap<NodeId, NodeId>) -> R<()> {
+        match self {
+            Self::Call(id, _, args) => {
+                *id = *ids.get(id).ok_or("unlinked call target")?;
+                for arg in args {
+                    arg.remap_calls(ids)?;
+                }
+            }
+            Self::Let(_, a, b) | Self::Bin(_, a, b) => {
+                a.remap_calls(ids)?;
+                b.remap_calls(ids)?;
+            }
+            Self::If(a, b, c) => {
+                a.remap_calls(ids)?;
+                b.remap_calls(ids)?;
+                c.remap_calls(ids)?;
+            }
+            Self::Lit(_) | Self::Ref(_, _) => {}
+        }
+        Ok(())
+    }
     pub(super) fn ty(&self) -> Ty {
         match self {
             Self::Ref(_, ty) => *ty,
@@ -211,16 +232,28 @@ pub struct FunctionSignature {
     pub returns: Ty,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Import {
+    pub alias: String,
+    pub name: String,
+    pub parameters: Vec<Ty>,
+    pub returns: Ty,
+}
+
 pub(super) struct Executable {
     pub main: Expr,
     pub functions: BTreeMap<NodeId, Function>,
     pub exports: BTreeMap<String, NodeId>,
+    pub imports: BTreeMap<NodeId, Import>,
 }
 impl Executable {
     pub fn ty(&self) -> Ty {
         self.main.ty()
     }
     pub fn run(&self) -> R<Val> {
+        if !self.imports.is_empty() {
+            return Err("program has unresolved package imports".into());
+        }
         let mut fuel = MAX_CALLS;
         self.main
             .eval(&mut BTreeMap::new(), &self.functions, 0, &mut fuel)
@@ -239,6 +272,9 @@ impl Executable {
             .collect()
     }
     pub fn call_export(&self, name: &str, args: &[Val]) -> R<Val> {
+        if !self.imports.is_empty() {
+            return Err("program has unresolved package imports".into());
+        }
         let id = self.exports.get(name).ok_or("function is not exported")?;
         let f = &self.functions[id];
         if f.params.len() != args.len() {

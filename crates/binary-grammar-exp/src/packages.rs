@@ -403,6 +403,47 @@ impl PackageStore {
         }
         self.load(lock, Some(parent.instance()), alias)
     }
+    /// Link only the selected instance and the dependencies it actually imports.
+    /// The lock validates acyclicity; an instance is lowered once per link.
+    pub fn link(
+        &mut self,
+        lock: &PackageLock,
+        owner: Option<&str>,
+        alias: &str,
+    ) -> R<compiler::Program> {
+        lock.validate()?;
+        let root = self.load(lock, owner, alias)?;
+        let root_id = root.instance().to_owned();
+        let mut pending = vec![root];
+        let mut seen = BTreeSet::from([root_id.clone()]);
+        let mut programs = BTreeMap::new();
+        let mut edges = BTreeMap::new();
+        // Keep the graph handles alive to share identical payloads across contexts.
+        let mut handles = Vec::new();
+        let mut nodes = 0usize;
+        let mut links = 0u64;
+        while let Some(pkg) = pending.pop() {
+            nodes = nodes.saturating_add(pkg.graph().graph().node_count());
+            links = links.saturating_add(pkg.graph().graph().link_count());
+            if programs.len() >= 128 || nodes > 1_000_000 || links > 2_000_000 {
+                return Err("linked graph budget exceeded".into());
+            }
+
+            let instance = pkg.instance().to_owned();
+            let world = persist::load(pkg.graph()).map_err(|e| e.to_string())?;
+            let checked = compiler::check_world(&world)?;
+            for import in checked.imports() {
+                let target = lock.resolve(Some(&instance), &import.alias)?.to_owned();
+                edges.insert((instance.clone(), import.alias.clone()), target.clone());
+                if seen.insert(target) {
+                    pending.push(self.load_dependency(lock, &pkg, &import.alias)?);
+                }
+            }
+            programs.insert(instance, checked);
+            handles.push(pkg);
+        }
+        compiler::link(&root_id, programs, &edges)
+    }
     pub fn resident_payloads(&self) -> usize {
         self.loaded
             .values()

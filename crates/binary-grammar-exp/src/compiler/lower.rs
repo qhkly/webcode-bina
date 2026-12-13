@@ -1,6 +1,6 @@
 //! Deterministic graph validation and lowering.
 use super::{
-    ir::{Executable, Expr, Function, Op, Ty, Val},
+    ir::{Executable, Expr, Function, Import, Op, Ty, Val},
     R,
 };
 use crate::{
@@ -105,7 +105,10 @@ impl<'a> Lower<'a> {
         Ok(out)
     }
     fn signature(&self, id: NodeId) -> R<(Vec<(NodeId, Ty)>, Ty)> {
-        if self.label(self.get(id, "op")?)? != "function" {
+        if !matches!(
+            self.label(self.get(id, "op")?)?.as_str(),
+            "function" | "package-import"
+        ) {
             return Err("invalid function target".into());
         }
         let mut seen = BTreeSet::new();
@@ -262,6 +265,55 @@ impl<'a> Lower<'a> {
                     let sig = self.signature(id)?;
                     self.signatures.insert(id, sig);
                 }
+                let mut imports = BTreeMap::new();
+                match self.world.resolve("package-import") {
+                    Resolution::Unknown => {}
+                    Resolution::Ambiguous(_) => return Err("ambiguous import operation".into()),
+                    Resolution::Unique(import_op) => {
+                        let declarations: Vec<_> = self
+                            .fields
+                            .iter()
+                            .filter_map(|(&(id, p), v)| {
+                                (p == role && v.contains(&Some(import_op))).then_some(id)
+                            })
+                            .collect();
+                        for id in declarations {
+                            let sig = self.signature(id)?;
+                            if id == main || self.signatures.contains_key(&id) {
+                                return Err("invalid import identity".into());
+                            }
+                            if let Resolution::Unique(body_role) = self.world.resolve("body") {
+                                if self.fields.contains_key(&(id, body_role)) {
+                                    return Err("import must not have a body".into());
+                                }
+                            }
+                            let label = self.label(id)?;
+                            let (alias, name) = label
+                                .strip_prefix("import:")
+                                .and_then(|s| s.split_once('.'))
+                                .ok_or("invalid import label")?;
+                            let valid = |s: &str| {
+                                !s.is_empty()
+                                    && (s.as_bytes()[0].is_ascii_alphabetic()
+                                        || s.as_bytes()[0] == b'_')
+                                    && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                            };
+                            if !valid(alias) || !valid(name) || name == "main" {
+                                return Err("invalid import name".into());
+                            }
+                            imports.insert(
+                                id,
+                                Import {
+                                    alias: alias.into(),
+                                    name: name.into(),
+                                    parameters: sig.0.iter().map(|(_, t)| *t).collect(),
+                                    returns: sig.1,
+                                },
+                            );
+                            self.signatures.insert(id, sig);
+                        }
+                    }
+                }
                 let mut functions = BTreeMap::new();
                 for id in funcs {
                     if id != main {
@@ -309,8 +361,12 @@ impl<'a> Lower<'a> {
                     main: f.body,
                     functions,
                     exports,
+                    imports,
                 });
             }
+        }
+        if !matches!(self.world.resolve("package-import"), Resolution::Unknown) {
+            return Err("legacy graph cannot import functions".into());
         }
         if !matches!(self.world.resolve("package-export"), Resolution::Unknown) {
             return Err("legacy graph cannot export functions".into());
@@ -329,6 +385,7 @@ impl<'a> Lower<'a> {
             main: expr,
             functions: BTreeMap::new(),
             exports: BTreeMap::new(),
+            imports: BTreeMap::new(),
         })
     }
 }

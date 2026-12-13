@@ -10,6 +10,18 @@ A graph-native experimental programming language for humans and AI.
 
 Bina (suggested pronunciation: BEE-nuh) takes its name from binary relationships. The goal is to represent data, program logic, types, references and context in a common graph of nodes and unlabeled directed links, instead of treating textual source as the only source of truth.
 
+## Bina in familiar terms
+
+Think of Bina as a programming language with a built-in database, designed for both people and AI.
+
+- **Like source code:** a persisted binary-relation network is the program itself. Text is a human-friendly representation; AI Studio (AS99) is the IDE, and MCP lets AI inspect and edit each project's own network.
+- **Like Node.js:** distribute the program network with a compatible Bina runtime. Authorized developers or AI can modify the network, validate it, save it and run the next version.
+- **Like Rust:** compile the network into a native executable without distributing the original source network. Direct source-network editing is no longer available; upgrades use a new executable and compatible data migrations.
+- **Like a language and database in one:** instead of maintaining classes, ORM mappings and SQL tables separately, define types, properties and relationships once. The same engine is intended to persist application data, embedded or as a Docker service.
+- **Like a real development project:** the web mall demo is the first end-to-end acceptance target: edit the program through MCP, run or compile it, and preserve business data across restarts and compatible program changes.
+
+These analogies describe the intended architecture, not compatibility with Node.js or Rust. Both distribution modes aim to retain native data persistence, with program source and live application data managed separately. The current alpha demonstrates only a subset; see [the roadmap](ROADMAP.md).
+
 ## Why Bina?
 
 Software describes a world that keeps changing. Yet application logic, database schemas, ORM mappings, types and documentation often evolve independently. Changing one concept can require coordinated edits across many representations. AI agents must reconstruct those relationships from files and conventions each time they work.

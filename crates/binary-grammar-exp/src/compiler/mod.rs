@@ -5,7 +5,7 @@ mod ir;
 mod lower;
 mod surface;
 use crate::{grammar::World, wml};
-pub use ir::{FunctionSignature, Import, Ty, Val};
+pub use ir::{DebugEvent, DebugFrame, DebugHook, FunctionSignature, Import, Ty, Val};
 type R<T> = Result<T, String>;
 
 /// Opaque checked program: only the validator can construct it.
@@ -17,6 +17,14 @@ impl Program {
     }
     pub fn run(&self) -> R<Val> {
         self.0.run()
+    }
+    /// Invoke the same interpreter as run(), with a synchronous observation
+    /// hook. Returning Err from the hook aborts execution; no speculative replay.
+    pub fn debug_run<'a>(&self, hook: &'a mut DebugHook<'a>) -> R<Val> {
+        self.0.debug_run(hook)
+    }
+    pub fn debug_functions(&self) -> Vec<binary_core::NodeId> {
+        self.0.debug_functions()
     }
     pub fn exports(&self) -> Vec<FunctionSignature> {
         self.0.exports()

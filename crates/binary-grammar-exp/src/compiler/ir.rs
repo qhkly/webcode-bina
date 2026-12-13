@@ -43,6 +43,64 @@ pub(super) enum Op {
     And,
     Or,
 }
+/// A suspended interpreter frame. Function and binding IDs belong to the
+/// checked graph snapshot, not to memory addresses or machine instructions.
+#[derive(Clone, Debug)]
+pub struct DebugFrame {
+    pub function: Option<NodeId>,
+    pub bindings: BTreeMap<NodeId, Val>,
+}
+pub struct DebugEvent<'a> {
+    pub sequence: u64,
+    pub entry: bool,
+    pub expression: &'static str,
+    pub frames: &'a [DebugFrame],
+    pub calls_remaining: usize,
+}
+pub type DebugHook<'a> = dyn for<'e> FnMut(DebugEvent<'e>) -> R<()> + 'a;
+struct DebugContext<'a> {
+    hook: &'a mut DebugHook<'a>,
+    frames: Vec<DebugFrame>,
+    sequence: u64,
+    entry: bool,
+}
+impl DebugContext<'_> {
+    fn enter(&mut self, function: NodeId) {
+        self.frames.push(DebugFrame {
+            function: Some(function),
+            bindings: BTreeMap::new(),
+        });
+        self.entry = true;
+    }
+    fn leave(&mut self) {
+        self.frames.pop();
+        self.entry = false;
+    }
+    fn observe(
+        &mut self,
+        env: &BTreeMap<NodeId, Val>,
+        expression: &'static str,
+        fuel: usize,
+    ) -> R<()> {
+        if self.sequence >= 100_000 {
+            return Err("debug expression budget exceeded".into());
+        }
+        self.sequence += 1;
+        self.frames
+            .last_mut()
+            .ok_or("missing debug frame")?
+            .bindings
+            .clone_from(env);
+        let entry = std::mem::take(&mut self.entry);
+        (self.hook)(DebugEvent {
+            sequence: self.sequence,
+            entry,
+            expression,
+            frames: &self.frames,
+            calls_remaining: fuel,
+        })
+    }
+}
 impl Expr {
     pub(super) fn remap_calls(&mut self, ids: &BTreeMap<NodeId, NodeId>) -> R<()> {
         match self {
@@ -87,51 +145,80 @@ impl Expr {
         functions: &BTreeMap<NodeId, Function>,
         depth: usize,
         fuel: &mut usize,
+        debug: &mut Option<DebugContext<'_>>,
     ) -> R<Val> {
+        if let Some(observer) = debug {
+            let kind = match self {
+                Self::Call(..) => "call",
+                Self::Ref(..) => "reference",
+                Self::Let(..) => "let",
+                Self::Lit(..) => "literal",
+                Self::If(..) => "if",
+                Self::Bin(..) => "binary",
+            };
+            observer.observe(env, kind, *fuel)?;
+        }
         match self {
             Self::Call(id, _, args) => {
                 let f = functions.get(id).ok_or("missing checked function")?;
                 let mut callee = BTreeMap::new();
                 for ((param, _), arg) in f.params.iter().zip(args) {
-                    let val = arg.eval(env, functions, depth, fuel)?;
+                    let val = arg.eval(env, functions, depth, fuel, debug)?;
                     callee.insert(*param, val);
                 }
                 if depth >= MAX_DEPTH || *fuel == 0 {
                     return Err("call budget exceeded".into());
                 }
                 *fuel -= 1;
-                f.body.eval(&mut callee, functions, depth + 1, fuel)
+                if let Some(observer) = debug {
+                    // Capture the caller after argument evaluation (which may
+                    // have entered nested calls), before suspending it.
+                    observer
+                        .frames
+                        .last_mut()
+                        .ok_or("missing caller frame")?
+                        .bindings
+                        .clone_from(env);
+                    observer.enter(*id);
+                }
+                let result = f.body.eval(&mut callee, functions, depth + 1, fuel, debug);
+                if let Some(observer) = debug {
+                    observer.leave();
+                }
+                result
             }
             Self::Ref(id, _) => env
                 .get(id)
                 .copied()
                 .ok_or("unbound runtime variable".into()),
             Self::Let(id, init, body) => {
-                let value = init.eval(env, functions, depth, fuel)?;
+                let value = init.eval(env, functions, depth, fuel, debug)?;
                 if env.contains_key(id) {
                     return Err("duplicate active binding".into());
                 }
                 env.insert(*id, value);
-                let result = body.eval(env, functions, depth, fuel);
+                let result = body.eval(env, functions, depth, fuel, debug);
                 env.remove(id);
                 result
             }
             Self::Lit(v) => Ok(*v),
-            Self::If(c, a, b) => match c.eval(env, functions, depth, fuel)? {
-                Val::Bool(true) => a.eval(env, functions, depth, fuel),
-                Val::Bool(false) => b.eval(env, functions, depth, fuel),
+            Self::If(c, a, b) => match c.eval(env, functions, depth, fuel, debug)? {
+                Val::Bool(true) => a.eval(env, functions, depth, fuel, debug),
+                Val::Bool(false) => b.eval(env, functions, depth, fuel, debug),
                 _ => Err("invalid condition".into()),
             },
             Self::Bin(op, a, b) => {
-                let a = a.eval(env, functions, depth, fuel)?;
+                let a = a.eval(env, functions, depth, fuel, debug)?;
                 // Boolean operators are short-circuiting in both backends.
                 match (op, a) {
                     (Op::And, Val::Bool(false)) => return Ok(Val::Bool(false)),
                     (Op::Or, Val::Bool(true)) => return Ok(Val::Bool(true)),
-                    (Op::And | Op::Or, Val::Bool(_)) => return b.eval(env, functions, depth, fuel),
+                    (Op::And | Op::Or, Val::Bool(_)) => {
+                        return b.eval(env, functions, depth, fuel, debug)
+                    }
                     _ => {}
                 }
-                let b = b.eval(env, functions, depth, fuel)?;
+                let b = b.eval(env, functions, depth, fuel, debug)?;
                 if matches!(op, Op::Eq | Op::Ne) {
                     return Ok(Val::Bool(if matches!(op, Op::Eq) {
                         a == b
@@ -266,8 +353,38 @@ impl Executable {
             return Err("program has unresolved package imports".into());
         }
         let mut fuel = MAX_CALLS;
-        self.main
-            .eval(&mut BTreeMap::new(), &self.functions, 0, &mut fuel)
+        self.main.eval(
+            &mut BTreeMap::new(),
+            &self.functions,
+            0,
+            &mut fuel,
+            &mut None,
+        )
+    }
+    pub fn debug_run<'a>(&self, hook: &'a mut DebugHook<'a>) -> R<Val> {
+        if !self.imports.is_empty() {
+            return Err("program has unresolved package imports".into());
+        }
+        let mut fuel = MAX_CALLS;
+        let mut debug = Some(DebugContext {
+            hook,
+            frames: vec![DebugFrame {
+                function: None,
+                bindings: BTreeMap::new(),
+            }],
+            sequence: 0,
+            entry: true,
+        });
+        self.main.eval(
+            &mut BTreeMap::new(),
+            &self.functions,
+            0,
+            &mut fuel,
+            &mut debug,
+        )
+    }
+    pub fn debug_functions(&self) -> Vec<NodeId> {
+        self.functions.keys().copied().collect()
     }
     pub fn exports(&self) -> Vec<FunctionSignature> {
         self.exports
@@ -299,7 +416,8 @@ impl Executable {
             env.insert(*param, *arg);
         }
         let mut fuel = MAX_CALLS - 1;
-        f.body.eval(&mut env, &self.functions, 1, &mut fuel)
+        f.body
+            .eval(&mut env, &self.functions, 1, &mut fuel, &mut None)
     }
     fn emit_rust_functions(&self) -> String {
         fn ty(t: Ty) -> &'static str {

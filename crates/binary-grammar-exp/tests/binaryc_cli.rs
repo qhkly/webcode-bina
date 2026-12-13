@@ -408,3 +408,124 @@ fn comparison_types_and_short_circuit() {
     }
     fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn debugger_suspends_real_frames_and_resumes_without_replay() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    let d = dir();
+    let source = source(&d, "fn helper(x: Int) -> Int { let y: Int = x + 2; y * 3 } fn main() -> Int { let base: Int = 5; helper(base) + 1 }");
+    let graph = d.join("debug.bnet");
+    ok(&["store-file", &source, graph.to_str().unwrap()]);
+    let before = fs::read(&graph).unwrap();
+    assert_eq!(out(&ok(&["run", graph.to_str().unwrap()])), "22");
+    let spawn = || {
+        Command::new(env!("CARGO_BIN_EXE_bina"))
+            .arg("debug-session")
+            .arg(&graph)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut child = spawn();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    fn line(output: &mut impl BufRead) -> String {
+        let mut line = String::new();
+        assert_ne!(output.read_line(&mut line).unwrap(), 0, "debugger closed");
+        line.trim().to_owned()
+    }
+    fn ask(input: &mut impl Write, output: &mut impl BufRead, cmd: &str) -> String {
+        writeln!(input, "{cmd}").unwrap();
+        input.flush().unwrap();
+        line(output)
+    }
+    assert!(line(&mut output).starts_with("STOP 1 entry 1 - let "));
+    let list = ask(&mut input, &mut output, "functions 0");
+    assert!(list.starts_with("OK functions "));
+    let ids: Vec<_> = list.split_whitespace().skip(4).map(str::to_owned).collect();
+    assert!(!ids.is_empty());
+    for id in &ids {
+        assert_eq!(
+            ask(&mut input, &mut output, &format!("break {id}")),
+            "OK breakpoint"
+        );
+    }
+    assert_eq!(
+        ask(&mut input, &mut output, "break 0"),
+        "ERR unknown function ID"
+    );
+    let stop = ask(&mut input, &mut output, "continue");
+    let parts: Vec<_> = stop.split_whitespace().collect();
+    assert_eq!(parts[2], "breakpoint");
+    assert_eq!(parts[3], "2");
+    let helper = parts[4].to_owned();
+    let stack = ask(&mut input, &mut output, "stack");
+    assert!(stack.contains("0:-:1"));
+    assert!(stack.contains(&format!("1:{helper}:1")));
+    let caller = ask(&mut input, &mut output, "vars 0 0");
+    let callee = ask(&mut input, &mut output, "vars 1 0");
+    assert!(caller.ends_with("=5"));
+    assert!(callee.ends_with("=5"));
+    assert_eq!(
+        ask(&mut input, &mut output, "vars 99 0"),
+        "ERR invalid frame or offset"
+    );
+    let step = ask(&mut input, &mut output, "step");
+    assert!(step.starts_with("STOP "));
+    assert!(step.contains(" step 2 "));
+    // Real lexical binding becomes visible only after its initializer.
+    let mut saw_local = false;
+    for _ in 0..12 {
+        let vars = ask(&mut input, &mut output, "vars 1 0");
+        if vars.contains("=7") {
+            saw_local = true;
+            break;
+        }
+        let stop = ask(&mut input, &mut output, "step");
+        assert!(stop.contains(" step 2 "), "{stop}");
+    }
+    assert!(saw_local);
+    let returned = ask(&mut input, &mut output, "out");
+    assert!(returned.contains(" step 1 "), "{returned}");
+    assert_eq!(ask(&mut input, &mut output, "continue"), "END value 22");
+    assert!(child.wait().unwrap().success());
+
+    let mut child = spawn();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    assert!(line(&mut output).starts_with("STOP 1 "));
+    for _ in 0..4 {
+        let stop = ask(&mut input, &mut output, "step");
+        if stop.contains(" 1 - call ") {
+            break;
+        }
+    }
+    // Keep stepping over from the caller through the complete callee.
+    let mut finished = false;
+    for _ in 0..12 {
+        let stop = ask(&mut input, &mut output, "next");
+        if stop == "END value 22" {
+            finished = true;
+            break;
+        }
+        assert!(stop.contains(" step 1 "), "{stop}");
+    }
+    assert!(finished);
+    assert!(child.wait().unwrap().success());
+    let mut child = spawn();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    assert!(line(&mut output).starts_with("STOP 1 "));
+    assert_eq!(ask(&mut input, &mut output, "quit"), "END aborted");
+    assert!(child.wait().unwrap().success());
+    let mut child = spawn();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    assert!(line(&mut output).starts_with("STOP 1 "));
+    drop(child.stdin.take());
+    assert_eq!(line(&mut output), "END aborted");
+    assert!(child.wait().unwrap().success());
+    assert_eq!(fs::read(&graph).unwrap(), before);
+    fs::remove_dir_all(d).unwrap();
+}

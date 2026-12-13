@@ -67,6 +67,10 @@ fn cli() -> R<()> {
     };
     let expr = compiler::check_world(&world)?;
     match a[0].as_str() {
+        "debug-session" if a.len() == 2 => {
+            debug_session(&expr)?;
+        }
+
         "graph"
             if a.len() == 2
                 && matches!(
@@ -191,6 +195,198 @@ fn cli() -> R<()> {
 }
 
 /// Local resident editor protocol; one bounded command per line.
+/// Synchronous debugger: the interpreter remains suspended inside the
+/// observer while commands inspect its actual call frames.
+fn debug_session(program: &compiler::Program) -> R<()> {
+    use std::collections::BTreeSet;
+    use std::io::{BufRead, Write};
+    enum Mode {
+        Step,
+        Continue,
+        Next(usize),
+        Out(usize),
+    }
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    let mut out = std::io::stdout().lock();
+    let functions = program.debug_functions();
+    let mut breaks = BTreeSet::new();
+    let mut mode = Mode::Step;
+    let mut aborted = false;
+    fn reply(out: &mut impl Write, message: &str) -> R<()> {
+        writeln!(out, "{message}")
+            .and_then(|_| out.flush())
+            .map_err(|e| e.to_string())
+    }
+    let result = {
+        let mut hook = |event: compiler::DebugEvent<'_>| -> R<()> {
+            let depth = event.frames.len();
+            let current = event.frames.last().ok_or("missing debug frame")?;
+            let breakpoint = event.entry && current.function.is_some_and(|id| breaks.contains(&id));
+            let stop = breakpoint
+                || match mode {
+                    Mode::Step => true,
+                    Mode::Continue => false,
+                    Mode::Next(n) => depth <= n,
+                    Mode::Out(n) => depth < n,
+                };
+            if !stop {
+                return Ok(());
+            }
+            reply(
+                &mut out,
+                &format!(
+                    "STOP {} {} {} {} {} {}",
+                    event.sequence,
+                    if breakpoint {
+                        "breakpoint"
+                    } else if event.sequence == 1 {
+                        "entry"
+                    } else {
+                        "step"
+                    },
+                    depth,
+                    current
+                        .function
+                        .map(|id| id.0.to_string())
+                        .unwrap_or("-".into()),
+                    event.expression,
+                    event.calls_remaining
+                ),
+            )?;
+            loop {
+                let mut line = Vec::new();
+                let count = (&mut input)
+                    .take(257)
+                    .read_until(b'\n', &mut line)
+                    .map_err(|e| e.to_string())?;
+                if count == 0 {
+                    aborted = true;
+                    return Err("debugger disconnected".into());
+                }
+                if count > 256 || line.last() != Some(&b'\n') {
+                    return Err("debug command exceeds limit or missing newline".into());
+                }
+                let line =
+                    std::str::from_utf8(&line).map_err(|_| "invalid debug command encoding")?;
+                let fields = line.split_ascii_whitespace().collect::<Vec<_>>();
+                match fields.as_slice() {
+                    ["step"] => {
+                        mode = Mode::Step;
+                        return Ok(());
+                    }
+                    ["next"] => {
+                        mode = Mode::Next(depth);
+                        return Ok(());
+                    }
+                    ["out"] => {
+                        mode = Mode::Out(depth);
+                        return Ok(());
+                    }
+                    ["continue"] => {
+                        mode = Mode::Continue;
+                        return Ok(());
+                    }
+                    ["quit"] => {
+                        aborted = true;
+                        return Err("debugger stopped".into());
+                    }
+                    ["break", id] | ["clear", id] => {
+                        let id = id.parse::<u64>().ok().map(NodeId);
+                        if let Some(id) = id.filter(|id| functions.binary_search(id).is_ok()) {
+                            if fields[0] == "break" {
+                                if breaks.len() >= 128 && !breaks.contains(&id) {
+                                    reply(&mut out, "ERR breakpoint limit")?;
+                                    continue;
+                                }
+                                breaks.insert(id);
+                            } else {
+                                breaks.remove(&id);
+                            }
+                            reply(&mut out, "OK breakpoint")?;
+                        } else {
+                            reply(&mut out, "ERR unknown function ID")?;
+                        }
+                    }
+                    ["functions", offset] => {
+                        if let Ok(offset) = offset.parse::<usize>() {
+                            let ids = functions
+                                .iter()
+                                .skip(offset)
+                                .take(32)
+                                .map(|id| id.0.to_string())
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            reply(
+                                &mut out,
+                                &format!("OK functions {} {} {}", functions.len(), offset, ids),
+                            )?;
+                        } else {
+                            reply(&mut out, "ERR invalid offset")?;
+                        }
+                    }
+                    ["stack"] => {
+                        let frames = event
+                            .frames
+                            .iter()
+                            .enumerate()
+                            .map(|(i, f)| {
+                                format!(
+                                    "{}:{}:{}",
+                                    i,
+                                    f.function.map(|id| id.0.to_string()).unwrap_or("-".into()),
+                                    f.bindings.len()
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        reply(&mut out, &format!("OK stack {frames}"))?;
+                    }
+                    ["vars", frame, offset] => {
+                        let frame = frame
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|i| event.frames.get(i));
+                        if let (Some(frame), Ok(offset)) = (frame, offset.parse::<usize>()) {
+                            let bindings = frame
+                                .bindings
+                                .iter()
+                                .skip(offset)
+                                .take(32)
+                                .map(|(id, value)| format!("{}={value}", id.0))
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            reply(
+                                &mut out,
+                                &format!(
+                                    "OK vars {} {} {}",
+                                    frame.bindings.len(),
+                                    offset,
+                                    bindings
+                                ),
+                            )?;
+                        } else {
+                            reply(&mut out, "ERR invalid frame or offset")?;
+                        }
+                    }
+                    _ => reply(&mut out, "ERR unknown debug command")?,
+                }
+            }
+        };
+        program.debug_run(&mut hook)
+    };
+    if aborted {
+        return reply(&mut out, "END aborted");
+    }
+    match result {
+        Ok(value) => reply(&mut out, &format!("END value {value}")),
+        Err(error) => {
+            reply(&mut out, "END error")?;
+            Err(error)
+        }
+    }
+}
+
 fn edit_session(path: &Path) -> R<()> {
     use std::io::{BufRead, Write};
     let mut session = editor::EditSession::open(path)?;

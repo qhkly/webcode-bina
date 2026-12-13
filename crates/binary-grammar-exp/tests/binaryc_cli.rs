@@ -184,3 +184,92 @@ fn lexical_and_type_errors_fail_closed() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("outside lexical scope"));
     fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn functions_and_ordered_arguments_survive_persistence() {
+    let d = dir();
+    let p = source(&d, "fn main() -> Int { let a: Int = 50; difference(a, 8) + difference(4, 4) } fn difference(a: Int, b: Int) -> Int { a - b }");
+    assert_eq!(out(&ok(&["check", &p])), "OK: Int");
+    assert_eq!(out(&ok(&["run", &p])), "42");
+    let store = d.join("store");
+    let store = store.to_str().unwrap();
+    ok(&["store", &p, store]);
+    fs::remove_file(p).unwrap();
+    assert_eq!(out(&ok(&["run", store])), "42");
+    let exe = d.join(if cfg!(windows) {
+        "functions.exe"
+    } else {
+        "functions"
+    });
+    ok(&["build", store, exe.to_str().unwrap()]);
+    let result = Command::new(&exe).output().unwrap();
+    assert!(result.status.success());
+    assert_eq!(out(&result), "42");
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn shared_compiler_api_checks_independent_call_frames() {
+    use binary_grammar_exp::compiler::{
+        check_source, check_world, parse_graph, source_to_graph, Ty, Val,
+    };
+    let s = "fn twice(x: Int) -> Int { x + x } fn inc(x: Int) -> Int { x + 1 } fn main() -> Int { let x: Int = 20; twice(inc(x)) }";
+    let a = check_source(s).unwrap();
+    let graph = source_to_graph(s).unwrap();
+    let b = check_world(&parse_graph(&graph).unwrap()).unwrap();
+    assert_eq!(a.ty(), Ty::Int);
+    assert_eq!(a.run().unwrap(), Val::Int(42));
+    assert_eq!(b.run().unwrap(), Val::Int(42));
+    assert_eq!(a.emit_rust(), b.emit_rust());
+    assert_eq!(
+        check_source("fn yes() -> Bool { true } fn main() -> Bool { yes() }")
+            .unwrap()
+            .run()
+            .unwrap(),
+        Val::Bool(true)
+    );
+    assert_eq!(
+        check_source("fn main() -> Int { f(10, f(12, 20)) } fn f(a: Int, b: Int) -> Int { a + b }")
+            .unwrap()
+            .run()
+            .unwrap(),
+        Val::Int(42)
+    );
+}
+
+#[test]
+fn function_type_arity_scope_and_recursion_errors_are_rejected() {
+    use binary_grammar_exp::compiler::check_source;
+    for s in [
+        "fn main() -> Int { f(true) } fn f(a: Int) -> Int { a }",
+        "fn main() -> Int { f() } fn f(a: Int) -> Int { a }",
+        "fn main() -> Int { f(1,2) } fn f(a: Int) -> Int { a }",
+        "fn main() -> Int { 0 } fn f(a: Int) -> Bool { a }",
+        "fn main() -> Int { let x: Int = 1; f() } fn f() -> Int { x }",
+        "fn main() -> Int { missing() }",
+        "fn main() -> Int { f(1) } fn f(x: Int) -> Int { f(x) }",
+        "fn main() -> Int { a() } fn a() -> Int { b() } fn b() -> Int { a() }",
+        "fn main() -> Int { 0 } fn f(x: Int,x: Int) -> Int { x }",
+    ] {
+        assert!(check_source(s).is_err(), "accepted: {s}");
+    }
+}
+
+#[test]
+fn malformed_function_graph_does_not_bypass_scope_or_order() {
+    use binary_grammar_exp::compiler::{check_world, parse_graph, source_to_graph};
+    let g = source_to_graph("fn main() -> Int { f(42) } fn f(x: Int) -> Int { x }").unwrap();
+    // Replace a list's next link with a self-loop, without relying on textual source checks.
+    let line = g
+        .lines()
+        .find(|s| s.contains(" next_role nil_list"))
+        .unwrap();
+    let id = line.split_whitespace().nth(2).unwrap();
+    let bad = g.replace(line, &format!("fact forged: {id} next_role {id}"));
+    assert!(check_world(&parse_graph(&bad).unwrap()).is_err());
+    // Conflicting target facts cannot silently select a callee.
+    let line = g.lines().find(|s| s.contains(" target_role fn_f")).unwrap();
+    let id = line.split_whitespace().nth(2).unwrap();
+    let bad = format!("{g}\nfact forged: {id} target_role main\n");
+    assert!(check_world(&parse_graph(&bad).unwrap()).is_err());
+}

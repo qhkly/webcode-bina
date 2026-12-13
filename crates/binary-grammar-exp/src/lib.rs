@@ -26,3 +26,5 @@ pub mod persist;
 pub mod semantics;
 pub mod verify;
 pub mod wml;
+
+pub mod compiler;

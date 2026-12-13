@@ -12,3 +12,7 @@ Milestones are goals, not delivery dates. Features become supported only after r
 | 1.0 | Stable specification, complete language and self-hosted compiler | Independent bootstrap stage comparison, security and compatibility gates, published specification, documentation, release artifacts. |
 
 Open language and tooling; separate closed-source AI Studio. No proprietary account required for the open CLI. Roadmap is open to discussion. The current alpha is not a complete general-purpose language.
+
+## Bootstrap implementation strategy
+
+See [progressive self-hosting](docs/BOOTSTRAP.md). Rust hosts the first compiler; replace independently testable components with Bina gradually, rather than requiring self-hosting from day one.

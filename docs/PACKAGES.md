@@ -66,9 +66,8 @@ proves byte identity, not publisher authenticity.
 
 ## Scope of this preview
 
-The first implementation deliberately uses exact locks and local source
-program artifacts. It does not yet resolve version ranges, fetch registries,
-expose independently compiled-package ABI metadata, implement
+The implementation deliberately uses exact locks and local source or compiled IR program artifacts. It does not yet resolve version ranges, fetch registries,
+implement
 cache disk garbage collection or authenticate publishers. The CLI links the selected source program and its declared imports. In-memory
 sharing is within one PackageStore host, not across separate CLI processes.
 AS99 must supply project authorization, per-project handles, package views,
@@ -134,9 +133,41 @@ locked packages. Preview limits: 128 linked instances, one million nodes,
 two million links and 65,536 derived functions, with existing per-program
 compiler limits. These are not a full resource sandbox.
 
-This is source-package static linking into a native executable, not yet
-a separately distributable compiled library with an importable ABI. The
+The same linker now supports independently distributed compiled IR packages as described below. The
 language currently has only Int/Bool function signatures; class and
 property metadata, automatic version resolution and actual AS99 integration
 remain outstanding. Local editor checks may accept an unlinked declaration;
 the full package link is required to validate compatibility.
+
+## Compiled packages (portable IR v1)
+
+    bina package-compile util.bnet util.bpk
+    bina package-publish cache util.bpk
+    bina package-interface cache bina.lock - util
+    bina package-call cache bina.lock - util add 40
+
+A .bpk starts with BINAIR01 and contains bounded, typed binary executable
+IR, public function signatures and declared imports. It does not contain
+the original graph, source text, private function names or original
+lexical/function node identities. The compiler normalizes executable
+identities and validates the generated artifact again before publishing.
+The loader independently checks expression types, call signatures,
+lexical references, table bounds and return values/types before execution.
+The cache uses the same SHA-256 addressing and lock syntax as source
+packages; source blobs use .bnet and compiled blobs use .bpk. Source
+and compiled packages share the same interpreter and native linker.
+The SDK exposes is_compiled() and graph() (None for compiled artifacts).
+A compiled package cannot be checked out as an editable source network.
+The original source is not required for distribution or linking.
+
+The compiled representation is portable IR, not a platform-specific
+machine-code dynamic library or stable native ABI. It is not encryption
+or protection against reverse engineering. An updated implementation
+requires publishing a new artifact and updating the lock. The format
+is experimental; it is versioned, not yet promised stable across releases.
+Individual files are limited to 64 MiB; compiled IR additionally limits
+functions/imports to 65,536, expressions to 100,000, nesting to 128 and
+arity to 32. The mixed linker has an aggregate 128 MiB payload budget
+(counted per instance), in addition to existing graph/function limits.
+These limits do not bound all host memory or constitute a sandbox.
+Cross-platform behavior and AS99 integration still require acceptance.

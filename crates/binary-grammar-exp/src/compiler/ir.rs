@@ -20,7 +20,7 @@ impl std::fmt::Display for Val {
         }
     }
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum Expr {
     Lit(Val),
     Ref(NodeId, Ty),
@@ -221,6 +221,7 @@ impl Expr {
 const MAX_DEPTH: usize = 32;
 const MAX_CALLS: usize = 4096;
 
+#[derive(Clone)]
 pub(super) struct Function {
     pub params: Vec<(NodeId, Ty)>,
     pub body: Expr,
@@ -240,6 +241,7 @@ pub struct Import {
     pub returns: Ty,
 }
 
+#[derive(Clone)]
 pub(super) struct Executable {
     pub main: Expr,
     pub functions: BTreeMap<NodeId, Function>,

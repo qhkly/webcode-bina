@@ -37,7 +37,7 @@ fn source(path: &Path, value: i64) {
     store.save_final_state(path).unwrap();
 }
 fn result(p: &LoadedPackage) -> String {
-    compiler::check_world(&persist::load(p.graph()).unwrap())
+    compiler::check_world(&persist::load(p.graph().unwrap()).unwrap())
         .unwrap()
         .run()
         .unwrap()
@@ -453,4 +453,143 @@ fn linker_rejects_unlocked_private_or_incompatible_imports() {
     )
     .is_err());
     assert!(compiler::check_source("fn main() -> Int { util.add(1) }").is_err());
+}
+
+#[test]
+fn compiled_ir_revalidates_types_and_does_not_retain_source_graph() {
+    use compiler::Val;
+    let p=compiler::check_source("fn hidden(x: Int) -> Int { x + 1 } pub fn inc(x: Int) -> Int { hidden(x) } pub fn flag(x: Bool) -> Bool { if x { false } else { true } } fn main() -> Int { 0 }").unwrap();
+    let bytes = compiler::compile_package(&p).unwrap();
+    assert!(bytes.starts_with(compiler::COMPILED_MAGIC));
+    assert!(!bytes.windows(6).any(|w| w == b"hidden"));
+    let decoded = compiler::load_compiled_package(&bytes).unwrap();
+    assert_eq!(decoded.exports(), p.exports());
+    assert_eq!(
+        decoded.call_export("inc", &[Val::Int(41)]).unwrap(),
+        Val::Int(42)
+    );
+    assert_eq!(
+        decoded.call_export("flag", &[Val::Bool(true)]).unwrap(),
+        Val::Bool(false)
+    );
+    assert!(decoded.call_export("hidden", &[Val::Int(41)]).is_err());
+    assert_eq!(compiler::compile_package(&decoded).unwrap(), bytes);
+    for n in 0..bytes.len() {
+        assert!(
+            compiler::load_compiled_package(&bytes[..n]).is_err(),
+            "accepted truncated IR at {n}"
+        );
+    }
+    let mut extra = bytes.clone();
+    extra.push(0);
+    assert!(compiler::load_compiled_package(&extra).is_err());
+    let mut bad = bytes.clone();
+    bad[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(compiler::load_compiled_package(&bad).is_err());
+    // A well-formed opcode sequence with the wrong operand type must fail.
+    let mut bad =
+        compiler::compile_package(&compiler::check_source("fn main() -> Int { 1 + 2 }").unwrap())
+            .unwrap();
+    assert_eq!(bad[20], 5);
+    assert_eq!(bad[21], 0);
+    bad[21] = 9; // Int + Int becomes Int && Int
+    assert!(compiler::load_compiled_package(&bad).is_err());
+}
+
+#[test]
+fn compiled_and_source_packages_mix_after_original_graphs_are_deleted() {
+    use std::process::Command;
+    let d = Temp::new();
+    let cache = d.0.join("cache");
+    let mut store = PackageStore::open(&cache).unwrap();
+    let publish = |name: &str, code: &str, compiled: bool| {
+        let path = d.0.join(format!("{name}.bnet"));
+        let world = compiler::parse_graph(&compiler::source_to_graph(code).unwrap()).unwrap();
+        let mut graph = Store::in_memory();
+        persist::install(&mut graph, &world).unwrap();
+        graph.save_final_state(&path).unwrap();
+        let hash = if compiled {
+            let out = d.0.join(format!("{name}.bpk"));
+            let result = Command::new(env!("CARGO_BIN_EXE_bina"))
+                .args([
+                    "package-compile",
+                    path.to_str().unwrap(),
+                    out.to_str().unwrap(),
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert!(binary_grammar_exp::packages::compile_source_file(&path, &out).is_err());
+            let hash = store.publish(&out).unwrap();
+            assert_eq!(store.publish(&out).unwrap(), hash);
+            fs::remove_file(out).unwrap();
+            hash
+        } else {
+            store.publish(&path).unwrap()
+        };
+        fs::remove_file(path).unwrap();
+        hash
+    };
+    let one = publish(
+        "one",
+        "pub fn add(x: Int) -> Int { x + 1 } fn main() -> Int { 0 }",
+        true,
+    );
+    let two = publish(
+        "two",
+        "pub fn add(x: Int) -> Int { x + 2 } fn main() -> Int { 0 }",
+        false,
+    );
+    let wrap=publish("wrap","import util.add(x: Int) -> Int; pub fn total(x: Int) -> Int { util.add(x) } fn main() -> Int { 0 }",true);
+    let app=publish("app","import order.total(x: Int) -> Int; import goods.total(x: Int) -> Int; fn main() -> Int { order.total(10) * 100 + goods.total(10) }",false);
+    let lock=PackageLock::parse(&format!("BINA-LOCK 1\npackage app app 1.0.0 {app}\npackage order wrapper 1.0.0 {wrap}\npackage goods wrapper 1.0.0 {wrap}\npackage one util 1.0.0 {one}\npackage two util 2.0.0 {two}\nroot app app\ndep app order order\ndep app goods goods\ndep order util one\ndep goods util two\n")).unwrap();
+    assert!(!cache.join(format!("{one}.bnet")).exists());
+    assert!(cache.join(format!("{one}.bpk")).exists());
+    let a = store.load(&lock, Some("app"), "order").unwrap();
+    let b = store.load(&lock, Some("app"), "goods").unwrap();
+    assert!(a.is_compiled() && a.graph().is_none());
+    assert!(a.shares_payload(&b));
+    assert_eq!(a.interface().unwrap()[0].name, "total");
+    let checkout = d.0.join("forbidden.bnet");
+    assert!(a.checkout(&checkout).is_err());
+    assert!(!checkout.exists());
+    assert_eq!(
+        store
+            .link(&lock, None, "app")
+            .unwrap()
+            .run()
+            .unwrap()
+            .to_string(),
+        "1112"
+    );
+    let lock_path = d.0.join("bina.lock");
+    fs::write(&lock_path, lock.encode().unwrap()).unwrap();
+    let exe = d.0.join(if cfg!(windows) { "mixed.exe" } else { "mixed" });
+    let result = Command::new(env!("CARGO_BIN_EXE_bina"))
+        .args([
+            "package-build",
+            cache.to_str().unwrap(),
+            lock_path.to_str().unwrap(),
+            "app",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    drop(a);
+    drop(b);
+    drop(store);
+    fs::remove_dir_all(cache).unwrap();
+    fs::remove_file(lock_path).unwrap();
+    let out = Command::new(exe).output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1112");
 }

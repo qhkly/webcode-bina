@@ -255,6 +255,10 @@ fn edit_session(path: &Path) -> R<()> {
 
 fn package_cli(a: &[String]) -> R<()> {
     match a {
+        [command, source, output] if command=="package-compile"=>{
+            packages::compile_source_file(Path::new(source),Path::new(output))?;
+            println!("compiled package {}",output);
+        }
         [command, cache, source] if command == "package-publish" => {
             let store = packages::PackageStore::open(Path::new(cache))?;
             println!("{}", store.publish(Path::new(source))?);

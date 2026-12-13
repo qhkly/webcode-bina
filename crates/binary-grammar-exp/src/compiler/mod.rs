@@ -1,5 +1,6 @@
 //! Compiler API shared by the CLI and future IDE/MCP integrations.
 //! All functions are pure with respect to files, subprocesses and network.
+mod compiled;
 mod ir;
 mod lower;
 mod surface;
@@ -8,6 +9,7 @@ pub use ir::{FunctionSignature, Import, Ty, Val};
 type R<T> = Result<T, String>;
 
 /// Opaque checked program: only the validator can construct it.
+#[derive(Clone)]
 pub struct Program(ir::Executable);
 impl Program {
     pub fn ty(&self) -> Ty {
@@ -133,4 +135,13 @@ pub(crate) fn link(
         exports,
         imports: BTreeMap::new(),
     }))
+}
+
+pub const COMPILED_MAGIC: &[u8; 8] = b"BINAIR01";
+/// Versioned binary checked IR, not a source graph or a native Rust ABI.
+pub fn compile_package(program: &Program) -> R<Vec<u8>> {
+    compiled::encode(&program.0)
+}
+pub fn load_compiled_package(bytes: &[u8]) -> R<Program> {
+    Ok(Program(compiled::decode(bytes)?))
 }

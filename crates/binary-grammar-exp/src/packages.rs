@@ -248,49 +248,79 @@ impl PackageLock {
 
 /// Immutable graph payloads are shared by digest in one host process.
 /// Handles retain the logical context, not just the bytes.
+enum Artifact {
+    Source(Store),
+    Compiled(compiler::Program),
+}
+struct Payload {
+    artifact: Artifact,
+    bytes: usize,
+}
+impl Payload {
+    fn decode(bytes: &[u8]) -> R<Self> {
+        let artifact = if bytes.starts_with(compiler::COMPILED_MAGIC) {
+            Artifact::Compiled(compiler::load_compiled_package(bytes)?)
+        } else {
+            Artifact::Source(checked(bytes)?)
+        };
+        Ok(Self {
+            artifact,
+            bytes: bytes.len(),
+        })
+    }
+    fn program(&self) -> R<compiler::Program> {
+        match &self.artifact {
+            Artifact::Source(graph) => {
+                compiler::check_world(&persist::load(graph).map_err(|e| e.to_string())?)
+            }
+            Artifact::Compiled(program) => Ok(program.clone()),
+        }
+    }
+}
 pub struct LoadedPackage {
     instance: String,
     metadata: LockedPackage,
     lock_id: String,
-    graph: Rc<Store>,
+    payload: Rc<Payload>,
 }
 impl LoadedPackage {
-    /// Interface metadata is derived from the verified source graph.
     pub fn interface(&self) -> R<Vec<compiler::FunctionSignature>> {
-        let world = persist::load(&self.graph).map_err(|e| e.to_string())?;
-        Ok(compiler::check_world(&world)?.exports())
+        Ok(self.payload.program()?.exports())
     }
     pub fn call(&self, name: &str, args: &[compiler::Val]) -> R<compiler::Val> {
-        let world = persist::load(&self.graph).map_err(|e| e.to_string())?;
-        compiler::check_world(&world)?.call_export(name, args)
+        self.payload.program()?.call_export(name, args)
     }
-
     pub fn instance(&self) -> &str {
         &self.instance
     }
     pub fn metadata(&self) -> &LockedPackage {
         &self.metadata
     }
-    /// Create a separate editable program; the shared payload remains immutable.
+    pub fn is_compiled(&self) -> bool {
+        matches!(&self.payload.artifact, Artifact::Compiled(_))
+    }
     pub fn checkout(&self, destination: &Path) -> R<()> {
         if destination.extension().and_then(|v| v.to_str()) != Some("bnet") {
             return Err("checkout requires .bnet".into());
         }
-        self.graph
+        self.graph()
+            .ok_or("compiled package has no editable source network")?
             .save_final_state_if_unchanged(destination, None)
             .map_err(|e| e.to_string())
     }
-
-    pub fn graph(&self) -> &Store {
-        &self.graph
+    pub fn graph(&self) -> Option<&Store> {
+        match &self.payload.artifact {
+            Artifact::Source(graph) => Some(graph),
+            Artifact::Compiled(_) => None,
+        }
     }
     pub fn shares_payload(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.graph, &other.graph)
+        Rc::ptr_eq(&self.payload, &other.payload)
     }
 }
 pub struct PackageStore {
     root: PathBuf,
-    loaded: HashMap<String, Weak<Store>>,
+    loaded: HashMap<String, Weak<Payload>>,
 }
 impl PackageStore {
     pub fn open(root: &Path) -> R<Self> {
@@ -301,18 +331,21 @@ impl PackageStore {
             loaded: HashMap::new(),
         })
     }
-    fn path(&self, digest: &str) -> R<PathBuf> {
+    fn path(&self, digest: &str, compiled: bool) -> R<PathBuf> {
         if !valid_digest(digest) {
             return Err("invalid content hash".into());
         }
-        Ok(self.root.join(format!("{digest}.bnet")))
+        Ok(self.root.join(format!(
+            "{digest}.{}",
+            if compiled { "bpk" } else { "bnet" }
+        )))
     }
-    /// Publish checked source bytes under their SHA-256, never overwrite.
+    /// Publish checked source or compiled bytes under their SHA-256, never overwrite.
     pub fn publish(&self, source: &Path) -> R<String> {
         let bytes = read_bounded(source, MAX_BLOB)?;
-        checked(&bytes)?;
+        Payload::decode(&bytes)?;
         let digest = sha(&bytes);
-        let dest = self.path(&digest)?;
+        let dest = self.path(&digest, bytes.starts_with(compiler::COMPILED_MAGIC))?;
         match fs::symlink_metadata(&dest) {
             Ok(_) => {
                 self.verify_existing(&dest, &digest)?;
@@ -321,38 +354,13 @@ impl PackageStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.to_string()),
         }
-        let (temp, mut file) = loop {
-            let temp = self.root.join(format!(
-                ".publish-{}-{}",
-                std::process::id(),
-                TEMP_ID.fetch_add(1, Ordering::Relaxed)
-            ));
-            match OpenOptions::new().write(true).create_new(true).open(&temp) {
-                Ok(file) => break (temp, file),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e.to_string()),
+        match write_new(&dest, &bytes) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                self.verify_existing(&dest, &digest)?
             }
-        };
-        let result = (|| -> R<()> {
-            file.write_all(&bytes).map_err(|e| e.to_string())?;
-            file.sync_all().map_err(|e| e.to_string())?;
-            drop(file);
-            // Publish with no-clobber semantics on a local filesystem.
-            match fs::hard_link(&temp, &dest) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    self.verify_existing(&dest, &digest)?
-                }
-                Err(e) => return Err(e.to_string()),
-            }
-            #[cfg(unix)]
-            File::open(&self.root)
-                .and_then(|f| f.sync_all())
-                .map_err(|e| e.to_string())?;
-            Ok(())
-        })();
-        let _ = fs::remove_file(&temp);
-        result?;
+            Err(e) => return Err(e.to_string()),
+        }
         Ok(digest)
     }
     fn verify_existing(&self, path: &Path, digest: &str) -> R<()> {
@@ -374,22 +382,48 @@ impl PackageStore {
         let metadata = lock.packages[&instance].clone();
         let digest = &metadata.sha256;
         self.loaded.retain(|_, weak| weak.strong_count() > 0);
-        let graph = if let Some(graph) = self.loaded.get(digest).and_then(Weak::upgrade) {
-            graph
+        let payload = if let Some(payload) = self.loaded.get(digest).and_then(Weak::upgrade) {
+            payload
         } else {
-            let bytes = read_bounded(&self.path(digest)?, MAX_BLOB)?;
+            let source_path = self.path(digest, false)?;
+            let compiled_path = self.path(digest, true)?;
+            let source_exists = match fs::symlink_metadata(&source_path) {
+                Ok(_) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(e) => return Err(e.to_string()),
+            };
+            let compiled_exists = match fs::symlink_metadata(&compiled_path) {
+                Ok(_) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(e) => return Err(e.to_string()),
+            };
+            if source_exists == compiled_exists {
+                return Err("missing or ambiguous package content".into());
+            }
+            let bytes = read_bounded(
+                if source_exists {
+                    &source_path
+                } else {
+                    &compiled_path
+                },
+                MAX_BLOB,
+            )?;
+            if bytes.starts_with(compiler::COMPILED_MAGIC) != compiled_exists {
+                return Err("package format mismatch".into());
+            }
+
             if sha(&bytes) != *digest {
                 return Err("package content hash mismatch".into());
             }
-            let graph = Rc::new(checked(&bytes)?);
-            self.loaded.insert(digest.clone(), Rc::downgrade(&graph));
-            graph
+            let payload = Rc::new(Payload::decode(&bytes)?);
+            self.loaded.insert(digest.clone(), Rc::downgrade(&payload));
+            payload
         };
         Ok(LoadedPackage {
             instance,
             metadata,
             lock_id: sha(lock.encode()?.as_bytes()),
-            graph,
+            payload,
         })
     }
     pub fn load_dependency(
@@ -422,16 +456,24 @@ impl PackageStore {
         let mut handles = Vec::new();
         let mut nodes = 0usize;
         let mut links = 0u64;
+        let mut bytes = 0usize;
         while let Some(pkg) = pending.pop() {
-            nodes = nodes.saturating_add(pkg.graph().graph().node_count());
-            links = links.saturating_add(pkg.graph().graph().link_count());
-            if programs.len() >= 128 || nodes > 1_000_000 || links > 2_000_000 {
+            if let Some(graph) = pkg.graph() {
+                nodes = nodes.saturating_add(graph.graph().node_count());
+                links = links.saturating_add(graph.graph().link_count());
+            }
+            bytes = bytes.saturating_add(pkg.payload.bytes);
+
+            if programs.len() >= 128
+                || nodes > 1_000_000
+                || links > 2_000_000
+                || bytes > 128 * 1024 * 1024
+            {
                 return Err("linked graph budget exceeded".into());
             }
 
             let instance = pkg.instance().to_owned();
-            let world = persist::load(pkg.graph()).map_err(|e| e.to_string())?;
-            let checked = compiler::check_world(&world)?;
+            let checked = pkg.payload.program()?;
             for import in checked.imports() {
                 let target = lock.resolve(Some(&instance), &import.alias)?.to_owned();
                 edges.insert((instance.clone(), import.alias.clone()), target.clone());
@@ -450,4 +492,45 @@ impl PackageStore {
             .filter(|x| x.strong_count() > 0)
             .count()
     }
+}
+
+/// Compile a source checkpoint into a separate immutable binary IR artifact.
+pub fn compile_source_file(source: &Path, dest: &Path) -> R<()> {
+    if dest.extension().and_then(|s| s.to_str()) != Some("bpk") {
+        return Err("compiled output requires .bpk".into());
+    }
+    let graph = checked(&read_bounded(source, MAX_BLOB)?)?;
+    let program = compiler::check_world(&persist::load(&graph).map_err(|e| e.to_string())?)?;
+    let bytes = compiler::compile_package(&program)?;
+    compiler::load_compiled_package(&bytes)?;
+    write_new(dest, &bytes).map_err(|e| e.to_string())
+}
+fn write_new(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let (temp, mut file) = loop {
+        let temp = parent.join(format!(
+            ".publish-{}-{}",
+            std::process::id(),
+            TEMP_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        match OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(file) => break (temp, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let result = (|| -> std::io::Result<()> {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::hard_link(&temp, dest)?;
+        #[cfg(unix)]
+        File::open(parent).and_then(|f| f.sync_all())?;
+        Ok(())
+    })();
+    let _ = fs::remove_file(&temp);
+    result
 }

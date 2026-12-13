@@ -760,3 +760,64 @@ fn network_diff_pages_are_pinned_to_exact_physical_snapshots() {
     assert_eq!(fs::read(b).unwrap(), after);
     fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn system_profile_reports_os_counters_and_preserves_legacy_protocol() {
+    let d = dir();
+    let src = source(
+        &d,
+        "fn f(n: Int) -> Int { if n == 0 { 0 } else { f(n - 1) + 1 } } fn main() -> Int { f(20) }",
+    );
+    let graph = d.join("system.bnet");
+    ok(&["store-file", &src, graph.to_str().unwrap()]);
+    let path = graph.to_str().unwrap();
+    let before = fs::read(&graph).unwrap();
+    let legacy = out(&ok(&["profile-run", path]));
+    assert!(!legacy.contains("BINA-PROCESS-USAGE"));
+    assert!(legacy.ends_with("result 20\nstatus passed"));
+    let measured = invoke(&["profile-system", path]);
+    if cfg!(any(target_os = "macos", target_os = "linux")) {
+        assert!(
+            measured.status.success(),
+            "{}",
+            String::from_utf8_lossy(&measured.stderr)
+        );
+        let report = out(&measured);
+        let (prefix, os) = report.split_once("BINA-PROCESS-USAGE 1\n").unwrap();
+        assert!(prefix.contains("\ncalls 21\nmax_call_depth 21\npeak_live_bindings 21\n"));
+        let number = |key: &str| {
+            os.lines()
+                .find_map(|l| l.strip_prefix(key))
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+        };
+        assert!(os.starts_with(&format!("platform {}\n", std::env::consts::OS)));
+        let user = number("cpu_user_us ");
+        let system = number("cpu_system_us ");
+        assert!(user.checked_add(system).is_some());
+        let base = number("peak_rss_before_bytes ");
+        let peak = number("peak_rss_after_bytes ");
+        assert!(base > 0 && peak >= base);
+        assert!(os.ends_with("result 20\nstatus passed"));
+        assert_eq!(
+            legacy.lines().take(5).collect::<Vec<_>>(),
+            report.lines().take(5).collect::<Vec<_>>()
+        );
+        let src = source(&d, "fn main() -> Int { 9223372036854775807 + 1 }");
+        let failed = d.join("failed.bnet");
+        ok(&["store-file", &src, failed.to_str().unwrap()]);
+        let measured = invoke(&["profile-system", failed.to_str().unwrap()]);
+        assert!(!measured.status.success());
+        let report = out(&measured);
+        assert!(report.contains("BINA-PROCESS-USAGE 1\n"));
+        assert!(report.ends_with("error integer overflow\nstatus failed"));
+    } else {
+        assert!(!measured.status.success());
+        assert!(measured.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&measured.stderr)
+            .contains("currently supports macOS and Linux only"));
+    }
+    assert_eq!(fs::read(&graph).unwrap(), before);
+    fs::remove_dir_all(d).unwrap();
+}

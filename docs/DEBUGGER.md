@@ -172,3 +172,41 @@ Acceptance: actual storage snapshots with one node, edge, and label
 removed and added, equal counts but changed identities; 3 exact pages,
 same-file zero diff, end page, stale digest and invalid pagination
 rejection; both files remain byte-identical.
+
+## Operating-system process resource profile
+
+    bina profile-system program.bnet
+
+An opt-in extension of profile-run, preserving the original profile-run
+wire format. On macOS and Linux this command samples getrusage(RUSAGE_SELF)
+immediately before and after the instrumented interpreter evaluation.
+The CPU counters are deltas in microseconds, excluding snapshot loading
+and compilation, but including instrumentation and sampling overhead.
+The peak resident memory counters are process-wide lifetime high-water
+marks in bytes (macOS bytes, Linux KiB converted to bytes). They include
+the process runtime, snapshot loading and compilation; they are neither
+current RSS nor a separate interval peak or heap allocation count.
+A zero CPU delta can be legitimate for short evaluations.
+
+After the hot_node records and before the result/error and status lines,
+the extended report adds:
+
+    BINA-PROCESS-USAGE 1
+    platform macos|linux
+    cpu_user_us N
+    cpu_system_us N
+    peak_rss_before_bytes N
+    peak_rss_after_bytes N
+
+The checked interpreter result and failure semantics remain the same.
+Unsupported operating systems fail before running the program; no
+estimated or synthetic counters are substituted. No shell commands,
+sampling subprocesses, native package execution or program edits occur.
+This does not measure child processes, allocator-level attribution,
+memory leaks, exact instantaneous CPU percentage or uninstrumented
+benchmark performance. Linux implementation is present but has not
+yet been executed on Linux; Windows system profiling is not implemented.
+The legacy logical profile remains available on other platforms.
+Acceptance on macOS arm64: actual OS counters, monotonically increasing
+RSS high-water marks, normal/overflow reports, exact snapshot identity,
+unchanged source bytes, and preserved legacy wire format.

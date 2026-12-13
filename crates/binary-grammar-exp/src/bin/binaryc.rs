@@ -25,8 +25,8 @@ fn cli() -> R<()> {
         let limit=a[6].parse::<usize>().map_err(|_|"invalid diff limit")?;
         return network_diff(Path::new(&a[1]),Path::new(&a[2]),&a[3],&a[4],offset,limit);
     }
-    if matches!(a[0].as_str(), "network-stats" | "profile-run") && a.len() == 2 {
-        return observe_network(Path::new(&a[1]), a[0] == "profile-run");
+    if matches!(a[0].as_str(), "network-stats" | "profile-run" | "profile-system") && a.len() == 2 {
+        return observe_network(Path::new(&a[1]), a[0] != "network-stats", a[0] == "profile-system");
     }
     if a[0].starts_with("package-") {
         return package_cli(&a);
@@ -229,7 +229,55 @@ fn read_network_snapshot(path: &Path) -> R<(Store, String, usize)> {
     Ok((store, digest, bytes.len()))
 }
 
-fn observe_network(path: &Path, run: bool) -> R<()> {
+/// Process-wide OS counters, sampled around interpreter evaluation.
+/// Peak RSS is a process lifetime high-water mark, not an interval maximum.
+#[derive(Clone, Copy)]
+struct ProcessUsage {
+    user_us: u64,
+    system_us: u64,
+    peak_rss_bytes: u64,
+}
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn process_usage() -> R<ProcessUsage> {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: getrusage writes a platform-defined rusage into valid,
+    // aligned storage. Only read the initialized fields after success.
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
+        return Err(format!(
+            "getrusage failed: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let usage = unsafe { usage.assume_init() };
+    fn micros(value: libc::timeval) -> R<u64> {
+        let seconds = u64::try_from(value.tv_sec).map_err(|_| "negative CPU seconds")?;
+        let fraction = u64::try_from(value.tv_usec).map_err(|_| "negative CPU microseconds")?;
+        if fraction >= 1_000_000 {
+            return Err("invalid CPU microseconds".into());
+        }
+        seconds
+            .checked_mul(1_000_000)
+            .and_then(|n| n.checked_add(fraction))
+            .ok_or_else(|| "CPU time overflow".into())
+    }
+    let rss = u64::try_from(usage.ru_maxrss).map_err(|_| "negative peak RSS")?;
+    #[cfg(target_os = "linux")]
+    let rss = rss.checked_mul(1024).ok_or("peak RSS overflow")?;
+    Ok(ProcessUsage {
+        user_us: micros(usage.ru_utime)?,
+        system_us: micros(usage.ru_stime)?,
+        peak_rss_bytes: rss,
+    })
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn process_usage() -> R<ProcessUsage> {
+    Err("system profiling currently supports macOS and Linux only".into())
+}
+fn observe_network(path: &Path, run: bool, system: bool) -> R<()> {
+    // Fail closed before loading or executing on unsupported platforms.
+    if system {
+        process_usage()?;
+    }
     let (store, digest, size) = read_network_snapshot(path)?;
     let world = persist::load(&store).map_err(|e| e.to_string())?;
     let nodes = world.graph.node_count();
@@ -244,9 +292,27 @@ fn observe_network(path: &Path, run: bool) -> R<()> {
     }
     // Compile separately: profile timing covers interpreter evaluation only.
     let program = compiler::check_world(&world)?;
+    let usage_before = if system { Some(process_usage()?) } else { None };
     let start = std::time::Instant::now();
     let (result, stats) = program.profile_run();
     let elapsed = start.elapsed().as_nanos();
+    let system_usage = if let Some(before) = usage_before {
+        let after = process_usage()?;
+        let user = after
+            .user_us
+            .checked_sub(before.user_us)
+            .ok_or("CPU counter regressed")?;
+        let kernel = after
+            .system_us
+            .checked_sub(before.system_us)
+            .ok_or("CPU counter regressed")?;
+        if after.peak_rss_bytes < before.peak_rss_bytes {
+            return Err("RSS high-water mark regressed".into());
+        }
+        Some((user, kernel, before.peak_rss_bytes, after.peak_rss_bytes))
+    } else {
+        None
+    };
     println!("BINA-EXECUTION-STATS 1");
     println!("expressions {}", stats.expressions);
     println!("calls {}", stats.calls);
@@ -258,6 +324,14 @@ fn observe_network(path: &Path, run: bool) -> R<()> {
     println!("visited_nodes {}", visits.len());
     for (node, count) in visits.into_iter().take(32) {
         println!("hot_node {} {count}", node.0);
+    }
+    if let Some((user, kernel, before, after)) = system_usage {
+        println!("BINA-PROCESS-USAGE 1");
+        println!("platform {}", std::env::consts::OS);
+        println!("cpu_user_us {user}");
+        println!("cpu_system_us {kernel}");
+        println!("peak_rss_before_bytes {before}");
+        println!("peak_rss_after_bytes {after}");
     }
     match result {
         Ok(value) => {

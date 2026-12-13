@@ -228,3 +228,16 @@ standard-library symbols, and aborts on native execution failures.
 Linux/Windows, asynchronous context lifetimes, larger types/ownership,
 direct native host calls, registry, source override/PR workflow and
 actual AS99 integration remain separate acceptance milestones.
+
+## IDE read-only inspection
+
+`package-check <lock>` emits the validated canonical lock. An IDE can
+page its package instances and edges without loading any payload.
+`package-info <cache> <lock> <owner-or-> <alias> <offset> <limit>`
+opens an existing cache only, validates the selected artifact, and emits
+BINA-PACKAGE-INFO 1 with the canonical lock SHA-256 revision, resolved
+instance, kind (bnet / bpk-native / legacy-ir), native target or "-",
+total public exports, and up to 32 typed function signatures.
+No program runs, cache directory is created, or private functions are
+listed. The lock revision lets a caller detect changes between pages.
+Package-info is an inspection protocol, not an editable cache handle.

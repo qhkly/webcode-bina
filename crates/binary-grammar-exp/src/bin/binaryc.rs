@@ -278,6 +278,27 @@ fn package_cli(a: &[String]) -> R<()> {
             let lock = packages::PackageLock::read(Path::new(lock))?;
             print!("{}", lock.encode()?);
         }
+        [command, cache, lock, owner, alias, offset, limit] if command == "package-info" => {
+            let offset=offset.parse::<usize>().map_err(|_|"invalid offset")?;
+            let limit=limit.parse::<usize>().map_err(|_|"invalid limit")?;
+            if !(1..=32).contains(&limit) { return Err("package info limit must be 1..32".into()); }
+            let lock=packages::PackageLock::read(Path::new(lock))?;
+            let mut store=packages::PackageStore::open_existing(Path::new(cache))?;
+            let owner=if owner=="-" {None}else{Some(owner.as_str())};
+            let p=store.load(&lock,owner,alias)?;
+            let exports=p.interface()?;
+            println!("BINA-PACKAGE-INFO 1");
+            println!("revision {}",p.lock_revision());
+            println!("instance {}",p.instance());
+            println!("kind {}",p.format_name());
+            println!("target {}",p.native_target().unwrap_or("-"));
+            println!("exports {}",exports.len());
+            for f in exports.iter().skip(offset).take(limit) {
+                print!("fn {} {:?}",f.name,f.returns);
+                for t in &f.parameters { print!(" {t:?}"); }
+                println!();
+            }
+        }
         [command, cache, lock, owner, alias, rest @ ..] if command == "package-interface" || command == "package-call" => {
             let lock = packages::PackageLock::read(Path::new(lock))?;
             let mut store = packages::PackageStore::open(Path::new(cache))?;

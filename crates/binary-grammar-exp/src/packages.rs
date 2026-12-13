@@ -306,6 +306,23 @@ impl LoadedPackage {
     pub fn call(&self, name: &str, args: &[compiler::Val]) -> R<compiler::Val> {
         self.payload.program()?.call_export(name, args)
     }
+    /// Read-only IDE metadata; never exposes native object bytes or private functions.
+    pub fn format_name(&self) -> &'static str {
+        match &self.payload.artifact {
+            Artifact::Source(_) => "bnet",
+            Artifact::Compiled(_) => "legacy-ir",
+            Artifact::Native(_) => "bpk-native",
+        }
+    }
+    pub fn native_target(&self) -> Option<&str> {
+        match &self.payload.artifact {
+            Artifact::Native(p) => Some(p.target()),
+            _ => None,
+        }
+    }
+    pub fn lock_revision(&self) -> &str {
+        &self.lock_id
+    }
     pub fn instance(&self) -> &str {
         &self.instance
     }
@@ -344,6 +361,18 @@ pub struct PackageStore {
 impl PackageStore {
     pub fn open(root: &Path) -> R<Self> {
         fs::create_dir_all(root).map_err(|e| e.to_string())?;
+        let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
+        Ok(Self {
+            root,
+            loaded: HashMap::new(),
+        })
+    }
+    /// Open an existing cache for inspection without creating directories.
+    pub fn open_existing(root: &Path) -> R<Self> {
+        let meta = fs::symlink_metadata(root).map_err(|e| e.to_string())?;
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            return Err("expected existing package directory".into());
+        }
         let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
         Ok(Self {
             root,

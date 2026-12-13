@@ -873,3 +873,65 @@ fn native_bpk_external_imports_share_code_but_keep_distinct_contexts() {
     assert!(output.status.success());
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "11012");
 }
+
+#[test]
+fn package_info_is_read_only_paged_and_distinguishes_native() {
+    let d = Temp::new();
+    let src = d.0.join("util.bnet");
+    let world=compiler::parse_graph(&compiler::source_to_graph("fn private(x: Int) -> Int { x } pub fn add(x: Int) -> Int { private(x) + 1 } pub fn ready() -> Bool { true } fn main() -> Int { 0 }").unwrap()).unwrap();
+    let mut graph = Store::in_memory();
+    persist::install(&mut graph, &world).unwrap();
+    graph.save_final_state(&src).unwrap();
+    let cache = d.0.join("cache");
+    let store = PackageStore::open(&cache).unwrap();
+    let bpk = d.0.join("util.bpk");
+    binary_grammar_exp::packages::compile_source_file(&src, &bpk).unwrap();
+    let a = store.publish(&src).unwrap();
+    let b = store.publish(&bpk).unwrap();
+    let lock = d.0.join("bina.lock");
+    fs::write(
+        &lock,
+        format!(
+            "BINA-LOCK 1\npackage a util 1.0.0 {a}\npackage b util 2.0.0 {b}\nroot a a\nroot b b\n"
+        ),
+    )
+    .unwrap();
+    let info = |cache: &std::path::Path, alias: &str, offset: &str, limit: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_bina"))
+            .arg("package-info")
+            .arg(cache)
+            .arg(&lock)
+            .args(["-", alias, offset, limit])
+            .output()
+            .unwrap()
+    };
+    let source = info(&cache, "a", "0", "1");
+    assert!(
+        source.status.success(),
+        "{}",
+        String::from_utf8_lossy(&source.stderr)
+    );
+    let text = String::from_utf8(source.stdout).unwrap();
+    assert!(
+        text.contains("kind bnet\n")
+            && text.contains("exports 2\n")
+            && text.contains("fn add Int Int\n")
+    );
+    assert!(!text.contains("private") && !text.contains("fn ready"));
+    let native = info(&cache, "b", "1", "1");
+    assert!(
+        native.status.success(),
+        "{}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    let text = String::from_utf8(native.stdout).unwrap();
+    assert!(
+        text.contains("kind bpk-native\n")
+            && text.contains("fn ready Bool\n")
+            && !text.contains("fn add")
+    );
+    assert!(!info(&cache, "a", "0", "33").status.success());
+    let missing = d.0.join("missing");
+    assert!(!info(&missing, "a", "0", "1").status.success());
+    assert!(!missing.exists());
+}

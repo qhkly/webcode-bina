@@ -201,3 +201,120 @@ fn package_cli_publishes_checks_out_and_runs_selected_graph() {
     ]);
     assert_eq!(call(&["run", dev.to_str().unwrap()]), "42");
 }
+
+#[test]
+fn exported_interface_is_graph_authoritative_and_type_checked() {
+    use compiler::{FunctionSignature, Ty, Val};
+    let text = "fn hidden(a: Int) -> Int { a + 1 } pub fn inc(a: Int) -> Int { hidden(a) } pub fn ready(a: Int, b: Bool) -> Bool { a > 0 && b } fn main() -> Int { 0 }";
+    let graph = compiler::source_to_graph(text).unwrap();
+    assert!(graph.contains("export_role export_yes"));
+    let world = compiler::parse_graph(&graph).unwrap();
+    let mut store = Store::in_memory();
+    persist::install(&mut store, &world).unwrap();
+    let restored = Store::from_checkpoint(&store.export_checkpoint().unwrap()).unwrap();
+    let checked = compiler::check_world(&persist::load(&restored).unwrap()).unwrap();
+    assert_eq!(
+        checked.exports(),
+        vec![
+            FunctionSignature {
+                name: "inc".into(),
+                parameters: vec![Ty::Int],
+                returns: Ty::Int
+            },
+            FunctionSignature {
+                name: "ready".into(),
+                parameters: vec![Ty::Int, Ty::Bool],
+                returns: Ty::Bool
+            },
+        ]
+    );
+    assert_eq!(
+        checked.call_export("inc", &[Val::Int(41)]).unwrap(),
+        Val::Int(42)
+    );
+    assert_eq!(
+        checked
+            .call_export("ready", &[Val::Int(1), Val::Bool(true)])
+            .unwrap(),
+        Val::Bool(true)
+    );
+    assert!(checked.call_export("inc", &[Val::Bool(true)]).is_err());
+    assert!(checked.call_export("inc", &[]).is_err());
+    assert!(checked.call_export("hidden", &[Val::Int(41)]).is_err());
+    assert!(checked.call_export("main", &[]).is_err());
+    assert!(checked.call_export("inc", &[Val::Int(i64::MAX)]).is_err());
+    assert!(compiler::check_source("pub fn main() -> Int { 0 }").is_err());
+    assert!(
+        compiler::check_source("pub fn invalid(a: Int) -> Bool { a } fn main() -> Int { 0 }")
+            .is_err()
+    );
+    assert!(compiler::check_source("fn main() -> Int { 0 }")
+        .unwrap()
+        .exports()
+        .is_empty());
+    let rec = compiler::check_source(
+        "pub fn loopforever(a: Int) -> Int { loopforever(a) } fn main() -> Int { 0 }",
+    )
+    .unwrap();
+    assert!(rec
+        .call_export("loopforever", &[Val::Int(1)])
+        .unwrap_err()
+        .contains("budget"));
+}
+
+#[test]
+fn selected_dependency_context_calls_correct_export_version() {
+    use compiler::Val;
+    let d = Temp::new();
+    let cache = d.0.join("cache");
+    let mut packages = PackageStore::open(&cache).unwrap();
+    let publish = |name: &str, offset: i64| {
+        let path = d.0.join(name);
+        let world = compiler::parse_graph(
+            &compiler::source_to_graph(&format!(
+                "pub fn add(a: Int) -> Int {{ a + {offset} }} fn main() -> Int {{ 0 }}"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut store = Store::in_memory();
+        persist::install(&mut store, &world).unwrap();
+        store.save_final_state(&path).unwrap();
+        path
+    };
+    let a = packages.publish(&publish("v1.bnet", 1)).unwrap();
+    let b = packages.publish(&publish("v2.bnet", 2)).unwrap();
+    let lock=PackageLock::parse(&format!("BINA-LOCK 1\npackage app1 app 1.0.0 {a}\npackage app2 app 1.0.0 {a}\npackage util1 util 1.0.0 {a}\npackage util2 util 2.0.0 {b}\nroot order app1\nroot goods app2\ndep app1 util util1\ndep app2 util util2\n")).unwrap();
+    let order = packages.load(&lock, None, "order").unwrap();
+    let goods = packages.load(&lock, None, "goods").unwrap();
+    let u1 = packages.load_dependency(&lock, &order, "util").unwrap();
+    let u2 = packages.load_dependency(&lock, &goods, "util").unwrap();
+    assert_eq!(u1.interface().unwrap(), u2.interface().unwrap());
+    assert_eq!(u1.call("add", &[Val::Int(40)]).unwrap(), Val::Int(41));
+    assert_eq!(u2.call("add", &[Val::Int(40)]).unwrap(), Val::Int(42));
+    assert!(packages.load(&lock, None, "util").is_err());
+    let lock_path = d.0.join("bina.lock");
+    fs::write(&lock_path, lock.encode().unwrap()).unwrap();
+    let invoke = |owner: &str, name: &str, arg: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_bina"))
+            .args([
+                "package-call",
+                cache.to_str().unwrap(),
+                lock_path.to_str().unwrap(),
+                owner,
+                "util",
+                name,
+                arg,
+            ])
+            .output()
+            .unwrap()
+    };
+    let first = invoke("app1", "add", "40");
+    let second = invoke("app2", "add", "40");
+    assert!(first.status.success());
+    assert!(second.status.success());
+    assert_eq!(String::from_utf8(first.stdout).unwrap().trim(), "41");
+    assert_eq!(String::from_utf8(second.stdout).unwrap().trim(), "42");
+    assert!(!invoke("app2", "add", "true").status.success());
+    assert!(!invoke("-", "add", "40").status.success());
+}

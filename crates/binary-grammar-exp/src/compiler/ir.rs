@@ -204,9 +204,17 @@ pub(super) struct Function {
     pub params: Vec<(NodeId, Ty)>,
     pub body: Expr,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionSignature {
+    pub name: String,
+    pub parameters: Vec<Ty>,
+    pub returns: Ty,
+}
+
 pub(super) struct Executable {
     pub main: Expr,
     pub functions: BTreeMap<NodeId, Function>,
+    pub exports: BTreeMap<String, NodeId>,
 }
 impl Executable {
     pub fn ty(&self) -> Ty {
@@ -216,6 +224,35 @@ impl Executable {
         let mut fuel = MAX_CALLS;
         self.main
             .eval(&mut BTreeMap::new(), &self.functions, 0, &mut fuel)
+    }
+    pub fn exports(&self) -> Vec<FunctionSignature> {
+        self.exports
+            .iter()
+            .map(|(name, id)| {
+                let f = &self.functions[id];
+                FunctionSignature {
+                    name: name.clone(),
+                    parameters: f.params.iter().map(|(_, t)| *t).collect(),
+                    returns: f.body.ty(),
+                }
+            })
+            .collect()
+    }
+    pub fn call_export(&self, name: &str, args: &[Val]) -> R<Val> {
+        let id = self.exports.get(name).ok_or("function is not exported")?;
+        let f = &self.functions[id];
+        if f.params.len() != args.len() {
+            return Err("argument count mismatch".into());
+        }
+        let mut env = BTreeMap::new();
+        for ((param, ty), arg) in f.params.iter().zip(args) {
+            if !matches!((ty, arg), (Ty::Int, Val::Int(_)) | (Ty::Bool, Val::Bool(_))) {
+                return Err("argument type mismatch".into());
+            }
+            env.insert(*param, *arg);
+        }
+        let mut fuel = MAX_CALLS - 1;
+        f.body.eval(&mut env, &self.functions, 1, &mut fuel)
     }
     pub fn emit_rust(&self) -> String {
         fn ty(t: Ty) -> &'static str {

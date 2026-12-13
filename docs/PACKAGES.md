@@ -68,7 +68,7 @@ proves byte identity, not publisher authenticity.
 
 The first implementation deliberately uses exact locks and local source
 program artifacts. It does not yet resolve version ranges, fetch registries,
-link calls across packages, expose compiled-package ABI metadata, implement
+link Bina-language calls across package graphs, expose compiled-package ABI metadata, implement
 cache disk garbage collection or authenticate publishers. The CLI runs a
 single selected checked program, not a linked dependency graph. In-memory
 sharing is within one PackageStore host, not across separate CLI processes.
@@ -77,3 +77,31 @@ lock updates and lifecycle management. The format is experimental.
 Uses sha2 and semver instead of implementing cryptography or version
 parsing from scratch. Cross-platform durability and CI must be verified
 before release.
+
+
+## Public function interfaces
+
+A source package declares public functions with `pub fn`. Ordinary functions
+remain private to the package's external interface. For example:
+
+    fn hidden(x: Int) -> Int { x + 1 }
+    pub fn increment(x: Int) -> Int { hidden(x) }
+    fn main() -> Int { 0 }
+
+The public marker and signature are encoded as graph facts; the interface is
+derived by the checked compiler, not an independent hand-maintained declaration.
+The current language requires a main entry point, which cannot be exported.
+The initial public API supports Int and Bool, typed arguments and return values,
+and the existing bounded interpreter.
+
+    bina package-interface cache bina.lock - util
+    bina package-call cache bina.lock - util increment 41
+
+Use an importing instance ID instead of `-` to resolve a transitive dependency
+in that instance's lock context. The Rust LoadedPackage interface/call methods
+expose the same capabilities to a host IDE. Private names, incorrect argument
+counts/types and invalid graph signatures are rejected. Two contexts can call
+different versions of the same named function with the same signature.
+These are host-mediated calls into independently checked source packages,
+not Bina source-level imports or linked native binaries yet. Class/property
+interfaces require those language constructs to be implemented first.

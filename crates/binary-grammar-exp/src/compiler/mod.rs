@@ -4,7 +4,7 @@ mod ir;
 mod lower;
 mod surface;
 use crate::{grammar::World, wml};
-pub use ir::{Ty, Val};
+pub use ir::{FunctionSignature, Ty, Val};
 type R<T> = Result<T, String>;
 
 /// Opaque checked program: only the validator can construct it.
@@ -15,6 +15,12 @@ impl Program {
     }
     pub fn run(&self) -> R<Val> {
         self.0.run()
+    }
+    pub fn exports(&self) -> Vec<FunctionSignature> {
+        self.0.exports()
+    }
+    pub fn call_export(&self, name: &str, args: &[Val]) -> R<Val> {
+        self.0.call_export(name, args)
     }
     /// Transitional AOT backend. No graph-provided text is interpolated as Rust code.
     pub fn emit_rust(&self) -> String {

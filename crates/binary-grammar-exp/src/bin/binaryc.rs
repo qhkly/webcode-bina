@@ -285,6 +285,29 @@ fn package_cli(a: &[String]) -> R<()> {
             let lock = packages::PackageLock::read(Path::new(lock))?;
             print!("{}", lock.encode()?);
         }
+        [command, cache, lock, owner, alias, rest @ ..] if command == "package-interface" || command == "package-call" => {
+            let lock = packages::PackageLock::read(Path::new(lock))?;
+            let mut store = packages::PackageStore::open(Path::new(cache))?;
+            let owner = if owner == "-" { None } else { Some(owner.as_str()) };
+            let package = store.load(&lock, owner, alias)?;
+            match (command.as_str(),rest) {
+                ("package-interface",[]) => {
+                    for f in package.interface()? {
+                        let args=f.parameters.iter().map(|t|format!("{t:?}")).collect::<Vec<_>>().join(", ");
+                        println!("{}({}) -> {:?}",f.name,args,f.returns);
+                    }
+                }
+                ("package-call",[name,args @ ..]) => {
+                    let values=args.iter().map(|arg| match arg.as_str() {
+                        "true" => Ok(compiler::Val::Bool(true)),
+                        "false" => Ok(compiler::Val::Bool(false)),
+                        _ => arg.parse::<i64>().map(compiler::Val::Int).map_err(|_| "expected Int or Bool argument"),
+                    }).collect::<Result<Vec<_>,_>>()?;
+                    println!("{}",package.call(name,&values)?);
+                }
+                _ => return Err("invalid package interface arguments".into()),
+            }
+        }
         [command, cache, lock, alias, rest @ ..] if command == "package-run" || command == "package-checkout" => {
             let lock = packages::PackageLock::read(Path::new(lock))?;
             let mut store = packages::PackageStore::open(Path::new(cache))?;

@@ -77,6 +77,10 @@ impl Parser {
         tail
     }
     fn function(&mut self) -> R<()> {
+        let public = self.peek() == "pub";
+        if public {
+            self.take()?;
+        }
         self.expect("fn")?;
         let name = self.name()?;
         if !self.functions.insert(name.clone()) {
@@ -90,6 +94,22 @@ impl Parser {
         if name != "main" {
             self.nodes
                 .push(format!("node {id} label \"function:{name}\""));
+        }
+        if public {
+            if name == "main" {
+                return Err("main is not exportable".into());
+            }
+            if !self
+                .nodes
+                .iter()
+                .any(|n| n.starts_with("node export_role "))
+            {
+                self.nodes
+                    .push("node export_role label \"package-export\"".into());
+                self.nodes
+                    .push("node export_yes label \"package-public\"".into());
+            }
+            self.facts.push(format!("{id} export_role export_yes"));
         }
         self.expect("(")?;
         let mut params = vec![];

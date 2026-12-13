@@ -268,6 +268,39 @@ impl<'a> Lower<'a> {
                         functions.insert(id, self.function(id)?);
                     }
                 }
+                let mut exports = BTreeMap::new();
+                match self.world.resolve("package-export") {
+                    Resolution::Unknown => {}
+                    Resolution::Ambiguous(_) => return Err("ambiguous export role".into()),
+                    Resolution::Unique(export_role) => {
+                        let public = self.resolve("package-public")?;
+                        for (&(id, role), values) in &self.fields {
+                            if role != export_role {
+                                continue;
+                            }
+                            if id == main
+                                || !functions.contains_key(&id)
+                                || values.as_slice() != [Some(public)]
+                            {
+                                return Err("invalid export declaration".into());
+                            }
+                            let label = self.label(id)?;
+                            let name = label
+                                .strip_prefix("function:")
+                                .ok_or("invalid exported function label")?;
+                            if name.is_empty()
+                                || !name.as_bytes()[0].is_ascii_alphabetic()
+                                    && name.as_bytes()[0] != b'_'
+                                || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                            {
+                                return Err("invalid exported name".into());
+                            }
+                            if exports.insert(name.to_owned(), id).is_some() {
+                                return Err("duplicate export".into());
+                            }
+                        }
+                    }
+                }
                 let f = self.function(main)?;
                 if !f.params.is_empty() {
                     return Err("main must have no parameters".into());
@@ -275,8 +308,12 @@ impl<'a> Lower<'a> {
                 return Ok(Executable {
                     main: f.body,
                     functions,
+                    exports,
                 });
             }
+        }
+        if !matches!(self.world.resolve("package-export"), Resolution::Unknown) {
+            return Err("legacy graph cannot export functions".into());
         }
         let root = self.get(main, "body")?;
         let expr = self.lower(root, 0)?;
@@ -291,6 +328,7 @@ impl<'a> Lower<'a> {
         Ok(Executable {
             main: expr,
             functions: BTreeMap::new(),
+            exports: BTreeMap::new(),
         })
     }
 }

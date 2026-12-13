@@ -255,6 +255,16 @@ pub struct LoadedPackage {
     graph: Rc<Store>,
 }
 impl LoadedPackage {
+    /// Interface metadata is derived from the verified source graph.
+    pub fn interface(&self) -> R<Vec<compiler::FunctionSignature>> {
+        let world = persist::load(&self.graph).map_err(|e| e.to_string())?;
+        Ok(compiler::check_world(&world)?.exports())
+    }
+    pub fn call(&self, name: &str, args: &[compiler::Val]) -> R<compiler::Val> {
+        let world = persist::load(&self.graph).map_err(|e| e.to_string())?;
+        compiler::check_world(&world)?.call_export(name, args)
+    }
+
     pub fn instance(&self) -> &str {
         &self.instance
     }

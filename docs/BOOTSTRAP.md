@@ -16,3 +16,12 @@ A trusted previous compiler (stage 0) builds the Bina compiler (stage 1); that c
 
 ## Trust boundary
 Retain a small audited host for storage, memory management, OS, FFI, resource budgets and backend interfaces as needed. Self-hosting need not eliminate Rust. Never equate language type checking with capability authorization or sandbox security. No automatic execution of untrusted graphs.
+
+
+## First Bina-hosted compiler component
+
+The four character predicates in examples/bootstrap/lexer_chars.bina are implemented in Bina and tested against the stage-0 Rust lexer, both directly and after compilation and package reload. This is a tested component, not a replacement for the complete tokenizer yet.
+
+The stage-0 host also provides bounded byte transfers on explicitly supplied, already-opened streams. Tests cover real files and loopback TCP. The host module is not a language intrinsic, permission grant, or time limit.
+
+Next gate: graph-backed byte arrays and UTF-8 strings; then token assembly, typed and bounded host effects, parser and checker. Compare complete results and errors with stage 0. Finally verify successive compiler generations and canonical outputs. HTTP and database libraries are not prerequisites.

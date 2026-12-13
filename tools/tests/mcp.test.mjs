@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, symlink, mkdir, copyFile } from 'node:fs/promises';
+import { mkdtemp, rm, symlink, mkdir, copyFile, stat, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn, execFile } from 'node:child_process';
@@ -38,7 +38,7 @@ test('MCP edits persisted order graph, preserves original and isolates networks'
     const init=await send('initialize',{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'test',version:'1'}});
     assert.equal(init.protocolVersion,'2025-03-26');
     child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n');
-    assert.equal((await send('tools/list',{})).tools.length,5);
+    assert.equal((await send('tools/list',{})).tools.length,6);
     assert.deepEqual((await tool('network_list',{})).networks,['order','other']);
     const r=await tool('network_inspect',{network:'order',query:'["5997"]'});
     assert.equal(r.total,1);
@@ -67,7 +67,41 @@ test('MCP edits persisted order graph, preserves original and isolates networks'
     assert.equal((await tool('network_run',{network:'order.bnet'})).result,'5997');
     await tool('network_propose_integer',{network:'order.bnet',statement,expected_object:expected,value:'5996',candidate:'candidate.bnet'},true);
     assert.deepEqual((await tool('network_list',{})).networks,['candidate.bnet','order','order-v2','order.bnet','other']);
+    const originalRevision=fileFacts.revision;
+    assert.match(originalRevision,/^[0-9a-f]{64}$/);
+    const edit={network:'order.bnet',revision:originalRevision,statement,expected_object:expected,value:'5996'};
+    await tool('network_commit_integer',edit);
+    assert.equal((await tool('network_run',{network:'order.bnet'})).result,'-1');
+    await tool('network_commit_integer',edit,true);
+    const size=(await stat(join(root,'order.bnet'))).size;
+    for(let i=0;i<6;i++){
+      const from=i%2===0?'5996':'5997';
+      const to=i%2===0?'5997':'5996';
+      const current=await tool('network_inspect',{network:'order.bnet',query:'["'+from+'"]'});
+      const [,sid,object]=current.facts[0].match(/^fact (\d+) .* (\d+):\["\d+"\]$/);
+      assert.equal(sid,statement);
+      await tool('network_commit_integer',{network:'order.bnet',revision:current.revision,statement:sid,expected_object:object,value:to});
+      assert.equal((await stat(join(root,'order.bnet'))).size,size);
+    }
+    assert.equal((await tool('network_run',{network:'order.bnet'})).result,'-1');
+    assert.equal((await tool('network_run',{network:'order'})).result,'5997');
+    await tool('network_commit_integer',edit,true);
 
+
+    const current=await tool('network_inspect',{network:'order.bnet',query:'["5996"]'});
+    const [,sid,object]=current.facts[0].match(/^fact (\d+) .* (\d+):\["5996"\]$/);
+    const path=join(root,'order.bnet');
+    const base=await readFile(path);
+    const write=value=>new Promise((resolve,reject)=>{
+      const c=spawn(bina,['commit-int',path,sid,object,value],{stdio:['pipe','ignore','ignore']});
+      c.on('error',reject); c.stdin.on('error',()=>{});
+      c.on('close',resolve); c.stdin.end(base);
+    });
+    const codes=await Promise.all([write('5997'),write('5995')]);
+    assert.deepEqual(codes.sort(),[0,1]);
+    const result=await tool('network_run',{network:'order.bnet'});
+    assert.ok(['5997','-1'].includes(result.result));
+    assert.equal((await tool('network_run',{network:'other'})).result,'120');
     child.stdin.end();
     await new Promise((res,rej)=>{child.once('exit',c=>c===0?res():rej(new Error('MCP exit '+c)));});
     child=null;

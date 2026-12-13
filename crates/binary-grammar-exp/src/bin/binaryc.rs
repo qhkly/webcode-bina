@@ -5,7 +5,9 @@ use binary_grammar_exp::{
     grammar::{FactSpec, FactView, Resolution},
     persist, semantics,
 };
-use binary_storage::Store;
+use binary_pattern::kernel::ROLE_OBJECT;
+use binary_storage::{ChangeSet, Op, Store};
+use std::io::Read;
 use std::{env, fs, path::Path, process::Command};
 type R<T> = Result<T, String>;
 fn main() -> std::process::ExitCode {
@@ -24,7 +26,27 @@ fn cli() -> R<()> {
     }
     let path = Path::new(&a[1]);
     let is_network_file = path.extension().and_then(|e| e.to_str()) == Some("bnet");
-    let mut world = if is_network_file {
+    let snapshot_mode = matches!(a[0].as_str(), "inspect-snapshot" | "commit-int");
+    let snapshot = if snapshot_mode {
+        if !is_network_file {
+            return Err("snapshot commands require .bnet".into());
+        }
+        let mut bytes = Vec::new();
+        std::io::stdin()
+            .take(64 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() > 64 * 1024 * 1024 {
+            return Err("snapshot too large".into());
+        }
+        Some(bytes)
+    } else {
+        None
+    };
+    let mut world = if let Some(bytes) = &snapshot {
+        let store = Store::from_checkpoint(bytes).map_err(|e| e.to_string())?;
+        persist::load(&store).map_err(|e| e.to_string())?
+    } else if is_network_file {
         let store = Store::open_final_state(path).map_err(|e| e.to_string())?;
         persist::load(&store).map_err(|e| e.to_string())?
     } else if path.is_dir() {
@@ -56,7 +78,7 @@ fn cli() -> R<()> {
                 compiler::source_to_graph(&fs::read_to_string(path).map_err(|e| e.to_string())?)?
             );
         }
-        "inspect" if a.len() == 2 && (path.is_dir() || is_network_file) => {
+        "inspect" | "inspect-snapshot" if a.len() == 2 && (path.is_dir() || is_network_file) => {
             let labels = world.label_bindings();
             let mut statements = world.all_statements();
             statements.sort();
@@ -90,7 +112,10 @@ fn cli() -> R<()> {
                 );
             }
         }
-        "propose-int" if a.len() == 6 && (path.is_dir() || is_network_file) => {
+        "propose-int" | "commit-int"
+            if (a[0] == "propose-int" && a.len() == 6 && (path.is_dir() || is_network_file))
+                || (a[0] == "commit-int" && a.len() == 5 && is_network_file) =>
+        {
             let statement = NodeId(a[2].parse().map_err(|_| "invalid statement id")?);
             let expected = NodeId(a[3].parse().map_err(|_| "invalid expected object id")?);
             let value: i64 = a[4].parse().map_err(|_| "invalid i64 literal")?;
@@ -117,9 +142,55 @@ fn cli() -> R<()> {
             if kinds.len() != 1 || !plain(&kinds[0]) || kinds[0].object != int {
                 return Err("only integer literal values may be proposed".into());
             }
+            if matches!(world.resolve(&value.to_string()), Resolution::Ambiguous(_)) {
+                return Err("ambiguous literal value".into());
+            }
             let new = world.intern(&value.to_string());
             if new == expected {
                 return Err("no change".into());
+            }
+            if a[0] == "commit-int" {
+                let bytes = snapshot.as_ref().ok_or("missing base snapshot")?;
+                let mut store = Store::from_checkpoint(bytes).map_err(|e| e.to_string())?;
+                let bindings: Vec<_> = world
+                    .graph
+                    .outgoing(statement)
+                    .into_iter()
+                    .filter(|b| {
+                        world.graph.exists(*b, ROLE_OBJECT) && world.graph.exists(*b, expected)
+                    })
+                    .collect();
+                if bindings.len() != 1 {
+                    return Err("ambiguous object binding".into());
+                }
+                let binding = bindings[0];
+                if world.graph.incoming(binding) != vec![statement]
+                    || world.graph.outgoing(binding).len() != 2
+                {
+                    return Err("shared or malformed object binding".into());
+                }
+                // Import only the newly interned value; edit the existing link in memory.
+                persist::sync(&mut store, &world).map_err(|e| e.to_string())?;
+                let mut changes = ChangeSet::new();
+                changes.push(Op::Disconnect(binding, expected));
+                changes.push(Op::Connect(binding, new));
+                store.commit(&changes).map_err(|e| e.to_string())?;
+                let checked = persist::load(&store).map_err(|e| e.to_string())?;
+                compiler::check_world(&checked)?;
+                let actual = checked
+                    .cached_fact(statement)
+                    .map_err(|e| format!("{e:?}"))?;
+                if actual.object != new {
+                    return Err("replacement verification failed".into());
+                }
+                store
+                    .save_final_state_if_unchanged(path, Some(bytes))
+                    .map_err(|e| e.to_string())?;
+                println!(
+                    "committed fact {}: {} -> {}",
+                    statement.0, expected.0, new.0
+                );
+                return Ok(());
             }
             world.forget(statement);
             let added = world

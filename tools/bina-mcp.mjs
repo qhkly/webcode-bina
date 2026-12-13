@@ -1,9 +1,10 @@
 // Open, project-scoped MCP stdio preview. Node is a transport adapter, not a graph runtime.
 import { createInterface } from 'node:readline';
-import { realpath, lstat, readdir } from 'node:fs/promises';
+import { realpath, lstat, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { createHash } from 'node:crypto';
 
 const exec = promisify(execFile);
 const [binaryArg, rootArg] = process.argv.slice(2);
@@ -26,6 +27,21 @@ const fresh = async value => {
   throw new Error('destination already exists');
 };
 const call = async args => (await exec(binary, args, {timeout: 10000, maxBuffer: 2*1024*1024, windowsHide: true})).stdout.trim();
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const snapshot = async path => {
+  if (!path.endsWith('.bnet')) throw new Error('formal commit requires .bnet');
+  if ((await lstat(path)).size > 64*1024*1024) throw new Error('snapshot too large');
+  const bytes=await readFile(path);
+  if(bytes.length>64*1024*1024) throw new Error('snapshot too large');
+  return bytes;
+};
+const callSnapshot = (args, bytes) => new Promise((resolve,reject) => {
+  const child=execFile(binary,args,{timeout:10000,maxBuffer:2*1024*1024,windowsHide:true},(error,stdout,stderr)=>{
+    if(error){error.stderr=stderr;reject(error);} else resolve(stdout.trim());
+  });
+  child.stdin.on('error',()=>{});
+  child.stdin.end(bytes);
+});
 const id = value => {
   if (typeof value !== 'string' || !/^[0-9]{1,20}$/.test(value)) throw new Error('node IDs must be decimal strings');
   return value;
@@ -41,22 +57,31 @@ const tools = [
   {name:'network_inspect',description:'Read checked graph facts with stable statement and node IDs. Filter by text and page results.',inputSchema:schema({network:text,query:text,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100}},['network'])},
   {name:'network_check',description:'Check a persisted Bina program without running it.',inputSchema:schema({network:text},['network'])},
   {name:'network_propose_integer',description:'Replace one integer literal fact by expected node ID in a NEW candidate network. The original graph is not overwritten.',inputSchema:schema({network:text,statement:text,expected_object:text,value:text,candidate:text},['network','statement','expected_object','value','candidate'])},
+  {name:'network_commit_integer',description:'Commit an integer replacement in a .bnet file using the exact revision returned by inspect. Validated, atomic, rejects stale versions.',inputSchema:schema({network:text,revision:text,statement:text,expected_object:text,value:text},['network','revision','statement','expected_object','value'])},
   {name:'network_run',description:'Interpret a checked graph using the current pure, bounded Bina runtime.',inputSchema:schema({network:text},['network'])}
 ];
 const handlers = {
   network_list: async () => ({networks:(await readdir(root,{withFileTypes:true})).filter(x=>(x.name.endsWith('.bnet') ? x.isFile() : x.isDirectory()) && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}(?:\.bnet)?$/.test(x.name)).map(x=>x.name).sort()}),
   network_inspect: async a => {
-    const lines=(await call(['inspect',await existing(a.network)])).split('\n');
+    const path=await existing(a.network);
+    const bytes=path.endsWith('.bnet')?await snapshot(path):null;
+    const lines=(bytes?await callSnapshot(['inspect-snapshot',path],bytes):await call(['inspect',path])).split('\n');
     const stats=lines.shift();
     const q=a.query??'';
     if(typeof q!=='string'||q.length>200) throw new Error('invalid query');
     const offset=a.offset??0, limit=a.limit??30;
     if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>100) throw new Error('invalid page');
     const rows=lines.filter(line=>line.includes(q));
-    return {network:a.network,stats,total:rows.length,offset,facts:rows.slice(offset,offset+limit)};
+    return {network:a.network,...(bytes?{revision:digest(bytes)}:{}),stats,total:rows.length,offset,facts:rows.slice(offset,offset+limit)};
   },
   network_check: async a=>({result:await call(['check',await existing(a.network)])}),
   network_propose_integer: async a=>({candidate:a.candidate,result:await call(['propose-int',await existing(a.network),id(a.statement),id(a.expected_object),integer(a.value),await fresh(a.candidate)])}),
+  network_commit_integer: async a=>{
+    const path=await existing(a.network);
+    const bytes=await snapshot(path);
+    if(typeof a.revision!=='string'||a.revision!==digest(bytes)) throw new Error('checkpoint version conflict');
+    return {result:await callSnapshot(['commit-int',path,id(a.statement),id(a.expected_object),integer(a.value)],bytes)};
+  },
   network_run: async a=>({result:await call(['run',await existing(a.network)])})
 };
 let initialized=false;

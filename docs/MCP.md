@@ -20,3 +20,26 @@ node --test tools/tests/mcp.test.mjs
 ```
 
 Future: SDK structured fact types, persistent revision identifiers, arbitrary typed graph patches with transaction review, program and state isolation, managed lazy loading, scoped grants and AS99 integration. Do not expose this preview to remote or untrusted actors.
+
+### Checked edits to a single-file network
+
+For local trusted projects, `bina store-file <program> <new.bnet>` creates a
+checksummed final-state file. The existing directory format remains supported.
+MCP `network_inspect` returns a SHA-256 revision for a .bnet file, derived
+from the exact bytes inspected. `network_commit_integer` accepts the network
+name, revision, statement ID, expected object ID, and new integer as decimal
+strings. The compiler checks the edited graph before it replaces the file.
+The storage layer compares the full original bytes while holding its
+cooperating-writer lock; a stale revision or busy writer fails without
+overwriting the other edit. Reinspect after a successful commit.
+
+Formal integer edits replace the existing object link, keeping the statement
+identity and avoiding an appended supersession history. The existing proposal
+tool still writes a separate candidate and never overwrites the original.
+Unreferenced literal nodes are not yet garbage-collected. The transport
+currently reloads for each call; persistent editing sessions, general patch
+transactions, package management, and actual AS99 integration are not yet
+implemented. This is not a sandbox for untrusted filesystem writers. All
+writers must use the same canonical local path and guarded save API, leaving
+the sidecar lock in place. Crash/power-loss durability across platforms has
+not been established.

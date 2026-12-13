@@ -24,3 +24,7 @@ See [product plan and acceptance gates](docs/PRODUCT-PLAN.md). Deliver an early 
 ## First usable release — mall acceptance
 
 [Order-to-mall acceptance](docs/MALL-ACCEPTANCE.md) is the primary application-driven development target. Full self-hosting follows the first usable release, not before.
+
+## Open architecture and MCP
+
+See [architecture and release boundaries](docs/ARCHITECTURE.md) and [local MCP preview](docs/MCP.md). The graph is authoritative; runtime and compiler are independent consumers.

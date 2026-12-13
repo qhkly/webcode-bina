@@ -1,5 +1,10 @@
 //! Bina CLI: file I/O and native toolchain adapter.
-use binary_grammar_exp::{compiler, persist};
+use binary_core::NodeId;
+use binary_grammar_exp::{
+    compiler,
+    grammar::{FactSpec, FactView, Resolution},
+    persist, semantics,
+};
 use binary_storage::Store;
 use std::{env, fs, path::Path, process::Command};
 type R<T> = Result<T, String>;
@@ -15,10 +20,10 @@ fn main() -> std::process::ExitCode {
 fn cli() -> R<()> {
     let a: Vec<_> = env::args().skip(1).collect();
     if a.len() < 2 {
-        return Err("usage: bina check|run|graph|build <file.bina|file.wml|store-dir> [output]; bina store <file.bina|file.wml> <new-dir>".into());
+        return Err("usage: bina check|run|graph|build <file.bina|file.wml|store-dir> [output]; bina store <file.bina|file.wml> <new-dir>; bina inspect <store-dir>; bina propose-int <store-dir> <statement-id> <expected-object-id> <value> <new-dir>".into());
     }
     let path = Path::new(&a[1]);
-    let world = if path.is_dir() {
+    let mut world = if path.is_dir() {
         let s = Store::open(path).map_err(|e| format!("{e:?}"))?;
         persist::load(&s).map_err(|e| format!("{e:?}"))?
     } else {
@@ -45,6 +50,84 @@ fn cli() -> R<()> {
             print!(
                 "{}",
                 compiler::source_to_graph(&fs::read_to_string(path).map_err(|e| e.to_string())?)?
+            );
+        }
+        "inspect" if a.len() == 2 && path.is_dir() => {
+            let labels = world.label_bindings();
+            let mut statements = world.all_statements();
+            statements.sort();
+            println!(
+                "nodes={} links={}",
+                world.graph.node_count(),
+                world.graph.links().count()
+            );
+            for stmt in statements {
+                if !semantics::is_current(&world, stmt) {
+                    continue;
+                }
+                let f = world.cached_fact(stmt).map_err(|e| format!("{e:?}"))?;
+                if !plain(&f) {
+                    continue;
+                }
+                let describe = |n: NodeId| {
+                    let names = labels
+                        .iter()
+                        .filter(|(_, id)| *id == n)
+                        .map(|(k, _)| k.as_str())
+                        .collect::<Vec<_>>();
+                    format!("{}:{:?}", n.0, names)
+                };
+                println!(
+                    "fact {} {} {} {}",
+                    stmt.0,
+                    describe(f.subject),
+                    describe(f.predicate),
+                    describe(f.object)
+                );
+            }
+        }
+        "propose-int" if a.len() == 6 && path.is_dir() => {
+            let statement = NodeId(a[2].parse().map_err(|_| "invalid statement id")?);
+            let expected = NodeId(a[3].parse().map_err(|_| "invalid expected object id")?);
+            let value: i64 = a[4].parse().map_err(|_| "invalid i64 literal")?;
+            if !semantics::is_current(&world, statement) {
+                return Err("not a current fact".into());
+            }
+            let f = world.cached_fact(statement).map_err(|e| format!("{e:?}"))?;
+            let resolve = |label: &str| match world.resolve(label) {
+                Resolution::Unique(n) => Ok(n),
+                _ => Err(format!("unknown or ambiguous {label}")),
+            };
+            if !plain(&f) || f.object != expected || f.predicate != resolve("value")? {
+                return Err("stale or nonliteral fact".into());
+            }
+            let op = resolve("op")?;
+            let int = resolve("int")?;
+            let kinds: Vec<_> = world
+                .all_statements()
+                .into_iter()
+                .filter(|id| semantics::is_current(&world, *id))
+                .filter_map(|id| world.cached_fact(id).ok())
+                .filter(|x| x.subject == f.subject && x.base_predicate() == op)
+                .collect();
+            if kinds.len() != 1 || !plain(&kinds[0]) || kinds[0].object != int {
+                return Err("only integer literal values may be proposed".into());
+            }
+            let new = world.intern(&value.to_string());
+            if new == expected {
+                return Err("no change".into());
+            }
+            world.forget(statement);
+            let added = world
+                .assert_fact_raw(FactSpec::new(f.subject, f.predicate, new).superseding(statement));
+            compiler::check_world(&world)?;
+            let dest = Path::new(&a[5]);
+            fs::create_dir(dest).map_err(|e| e.to_string())?;
+            let mut store = Store::open(dest).map_err(|e| format!("{e:?}"))?;
+            persist::install(&mut store, &world).map_err(|e| format!("{e:?}"))?;
+            println!(
+                "candidate checked: fact {} -> {}, subject {}, value {} -> {}",
+                statement.0, added.0, f.subject.0, expected.0, new.0
             );
         }
         "check" if a.len() == 2 => println!("OK: {:?}", expr.ty()),
@@ -94,4 +177,13 @@ fn cli() -> R<()> {
         _ => return Err("invalid command or arguments".into()),
     }
     Ok(())
+}
+
+fn plain(f: &FactView) -> bool {
+    !f.forgotten
+        && !f.is_negated()
+        && f.scopes.is_empty()
+        && f.conditions.is_empty()
+        && f.time.is_none()
+        && f.place.is_none()
 }

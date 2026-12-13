@@ -1,0 +1,22 @@
+wml 0
+node main label "main"
+node body label "body"
+node op label "op"
+node left label "left"
+node right label "right"
+node value label "value"
+node int label "int"
+node add label "add"
+node sum
+node a
+node b
+node n40 label "40"
+node n2 label "2"
+fact f0: main body sum
+fact f1: sum op add
+fact f2: sum left a
+fact f3: sum right b
+fact f4: a op int
+fact f5: a value n40
+fact f6: b op int
+fact f7: b value n2

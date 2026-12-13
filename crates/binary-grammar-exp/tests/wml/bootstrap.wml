@@ -1,0 +1,422 @@
+wml 0
+node arg label "arg"
+node blue label "blue"
+node body label "body"
+node call label "call"
+node choose label "choose"
+node e100 label "e100"
+node e101 label "e101"
+node e102 label "e102"
+node e103 label "e103"
+node e104 label "e104"
+node e105 label "e105"
+node e106 label "e106"
+node e107 label "e107"
+node e108 label "e108"
+node e109 label "e109"
+node e110 label "e110"
+node e111 label "e111"
+node e112 label "e112"
+node e113 label "e113"
+node e114 label "e114"
+node e115 label "e115"
+node e116 label "e116"
+node e117 label "e117"
+node e118 label "e118"
+node e119 label "e119"
+node e120 label "e120"
+node e121 label "e121"
+node e122 label "e122"
+node e123 label "e123"
+node e124 label "e124"
+node e125 label "e125"
+node e126 label "e126"
+node e127 label "e127"
+node e128 label "e128"
+node e129 label "e129"
+node e130 label "e130"
+node e131 label "e131"
+node e132 label "e132"
+node e133 label "e133"
+node e134 label "e134"
+node e135 label "e135"
+node e136 label "e136"
+node e137 label "e137"
+node e31 label "e31"
+node e32 label "e32"
+node e33 label "e33"
+node e34 label "e34"
+node e35 label "e35"
+node e36 label "e36"
+node e37 label "e37"
+node e38 label "e38"
+node e39 label "e39"
+node e40 label "e40"
+node e41 label "e41"
+node e42 label "e42"
+node e43 label "e43"
+node e44 label "e44"
+node e45 label "e45"
+node e46 label "e46"
+node e47 label "e47"
+node e48 label "e48"
+node e49 label "e49"
+node e50 label "e50"
+node e51 label "e51"
+node e52 label "e52"
+node e53 label "e53"
+node e54 label "e54"
+node e55 label "e55"
+node e56 label "e56"
+node e57 label "e57"
+node e58 label "e58"
+node e59 label "e59"
+node e60 label "e60"
+node e61 label "e61"
+node e62 label "e62"
+node e63 label "e63"
+node e64 label "e64"
+node e65 label "e65"
+node e66 label "e66"
+node e67 label "e67"
+node e68 label "e68"
+node e69 label "e69"
+node e70 label "e70"
+node e71 label "e71"
+node e72 label "e72"
+node e73 label "e73"
+node e74 label "e74"
+node e75 label "e75"
+node e76 label "e76"
+node e77 label "e77"
+node e78 label "e78"
+node e79 label "e79"
+node e80 label "e80"
+node e81 label "e81"
+node e82 label "e82"
+node e83 label "e83"
+node e84 label "e84"
+node e85 label "e85"
+node e86 label "e86"
+node e87 label "e87"
+node e88 label "e88"
+node e89 label "e89"
+node e90 label "e90"
+node e91 label "e91"
+node e92 label "e92"
+node e93 label "e93"
+node e94 label "e94"
+node e95 label "e95"
+node e96 label "e96"
+node e97 label "e97"
+node e98 label "e98"
+node e99 label "e99"
+node eq label "eq"
+node evaluate label "evaluate"
+node f_arg label "f_arg"
+node f_bad label "f_bad"
+node f_field label "f_field"
+node f_lazy label "f_lazy"
+node f_loop label "f_loop"
+node f_pair label "f_pair"
+node f_test label "f_test"
+node fail label "fail"
+node field label "field"
+node head label "head"
+node identity label "identity"
+node loop label "loop"
+node no label "no"
+node op label "op"
+node pair label "pair"
+node quote label "quote"
+node red label "red"
+node tail label "tail"
+node target label "target"
+node unit label "unit"
+node x label "x"
+node y label "y"
+node yes label "yes"
+node z label "z"
+fact r0: e31 op arg
+fact r1: e32 op head
+fact r2: e32 x e31
+fact r3: e33 op arg
+fact r4: e34 op tail
+fact r5: e34 x e33
+fact r6: e35 op quote
+fact r7: e35 x x
+fact r8: e36 op field
+fact r9: e36 x e32
+fact r10: e36 y e35
+fact r11: e37 op pair
+fact r12: e37 x e36
+fact r13: e37 y e34
+fact r14: e38 op call
+fact r15: e38 target evaluate
+fact r16: e38 x e37
+fact r17: e39 op quote
+fact r18: e39 x y
+fact r19: e40 op field
+fact r20: e40 x e32
+fact r21: e40 y e39
+fact r22: e41 op pair
+fact r23: e41 x e40
+fact r24: e41 y e34
+fact r25: e42 op call
+fact r26: e42 target evaluate
+fact r27: e42 x e41
+fact r28: e43 op quote
+fact r29: e43 x z
+fact r30: e44 op field
+fact r31: e44 x e32
+fact r32: e44 y e43
+fact r33: e45 op pair
+fact r34: e45 x e44
+fact r35: e45 y e34
+fact r36: e46 op call
+fact r37: e46 target evaluate
+fact r38: e46 x e45
+fact r39: e47 op quote
+fact r40: e47 x x
+fact r41: e48 op field
+fact r42: e48 x e32
+fact r43: e48 y e47
+fact r44: e49 op choose
+fact r45: e49 x e38
+fact r46: e49 y e42
+fact r47: e49 z e46
+fact r48: e50 op eq
+fact r49: e50 x e38
+fact r50: e50 y e42
+fact r51: e51 op field
+fact r52: e51 x e38
+fact r53: e51 y e42
+fact r54: e52 op pair
+fact r55: e52 x e38
+fact r56: e52 y e42
+fact r57: e53 op head
+fact r58: e53 x e38
+fact r59: e54 op tail
+fact r60: e54 x e38
+fact r61: e55 op quote
+fact r62: e55 x target
+fact r63: e56 op field
+fact r64: e56 x e32
+fact r65: e56 y e55
+fact r66: e57 op quote
+fact r67: e57 x body
+fact r68: e58 op field
+fact r69: e58 x e56
+fact r70: e58 y e57
+fact r71: e59 op pair
+fact r72: e59 x e58
+fact r73: e59 y e38
+fact r74: e60 op call
+fact r75: e60 target evaluate
+fact r76: e60 x e59
+fact r77: e61 op fail
+fact r78: e62 op fail
+fact r79: e63 op quote
+fact r80: e63 x op
+fact r81: e64 op field
+fact r82: e64 x e32
+fact r83: e64 y e63
+fact r84: e65 op quote
+fact r85: e65 x fail
+fact r86: e66 op eq
+fact r87: e66 x e64
+fact r88: e66 y e65
+fact r89: e67 op choose
+fact r90: e67 x e66
+fact r91: e67 y e61
+fact r92: e67 z e62
+fact r93: e68 op quote
+fact r94: e68 x op
+fact r95: e69 op field
+fact r96: e69 x e32
+fact r97: e69 y e68
+fact r98: e70 op quote
+fact r99: e70 x call
+fact r100: e71 op eq
+fact r101: e71 x e69
+fact r102: e71 y e70
+fact r103: e72 op choose
+fact r104: e72 x e71
+fact r105: e72 y e60
+fact r106: e72 z e67
+fact r107: e73 op quote
+fact r108: e73 x op
+fact r109: e74 op field
+fact r110: e74 x e32
+fact r111: e74 y e73
+fact r112: e75 op quote
+fact r113: e75 x tail
+fact r114: e76 op eq
+fact r115: e76 x e74
+fact r116: e76 y e75
+fact r117: e77 op choose
+fact r118: e77 x e76
+fact r119: e77 y e54
+fact r120: e77 z e72
+fact r121: e78 op quote
+fact r122: e78 x op
+fact r123: e79 op field
+fact r124: e79 x e32
+fact r125: e79 y e78
+fact r126: e80 op quote
+fact r127: e80 x head
+fact r128: e81 op eq
+fact r129: e81 x e79
+fact r130: e81 y e80
+fact r131: e82 op choose
+fact r132: e82 x e81
+fact r133: e82 y e53
+fact r134: e82 z e77
+fact r135: e83 op quote
+fact r136: e83 x op
+fact r137: e84 op field
+fact r138: e84 x e32
+fact r139: e84 y e83
+fact r140: e85 op quote
+fact r141: e85 x pair
+fact r142: e86 op eq
+fact r143: e86 x e84
+fact r144: e86 y e85
+fact r145: e87 op choose
+fact r146: e87 x e86
+fact r147: e87 y e52
+fact r148: e87 z e82
+fact r149: e88 op quote
+fact r150: e88 x op
+fact r151: e89 op field
+fact r152: e89 x e32
+fact r153: e89 y e88
+fact r154: e90 op quote
+fact r155: e90 x field
+fact r156: e91 op eq
+fact r157: e91 x e89
+fact r158: e91 y e90
+fact r159: e92 op choose
+fact r160: e92 x e91
+fact r161: e92 y e51
+fact r162: e92 z e87
+fact r163: e93 op quote
+fact r164: e93 x op
+fact r165: e94 op field
+fact r166: e94 x e32
+fact r167: e94 y e93
+fact r168: e95 op quote
+fact r169: e95 x eq
+fact r170: e96 op eq
+fact r171: e96 x e94
+fact r172: e96 y e95
+fact r173: e97 op choose
+fact r174: e97 x e96
+fact r175: e97 y e50
+fact r176: e97 z e92
+fact r177: e98 op quote
+fact r178: e98 x op
+fact r179: e99 op field
+fact r180: e99 x e32
+fact r181: e99 y e98
+fact r182: e100 op quote
+fact r183: e100 x choose
+fact r184: e101 op eq
+fact r185: e101 x e99
+fact r186: e101 y e100
+fact r187: e102 op choose
+fact r188: e102 x e101
+fact r189: e102 y e49
+fact r190: e102 z e97
+fact r191: e103 op quote
+fact r192: e103 x op
+fact r193: e104 op field
+fact r194: e104 x e32
+fact r195: e104 y e103
+fact r196: e105 op quote
+fact r197: e105 x arg
+fact r198: e106 op eq
+fact r199: e106 x e104
+fact r200: e106 y e105
+fact r201: e107 op choose
+fact r202: e107 x e106
+fact r203: e107 y e34
+fact r204: e107 z e102
+fact r205: e108 op quote
+fact r206: e108 x op
+fact r207: e109 op field
+fact r208: e109 x e32
+fact r209: e109 y e108
+fact r210: e110 op quote
+fact r211: e110 x quote
+fact r212: e111 op eq
+fact r213: e111 x e109
+fact r214: e111 y e110
+fact r215: e112 op choose
+fact r216: e112 x e111
+fact r217: e112 y e48
+fact r218: e112 z e107
+fact r219: evaluate body e112
+fact r220: e113 op arg
+fact r221: identity body e113
+fact r222: e114 op arg
+fact r223: e115 op call
+fact r224: e115 target loop
+fact r225: e115 x e114
+fact r226: loop body e115
+fact r227: e116 op quote
+fact r228: e116 x red
+fact r229: e117 op call
+fact r230: e117 target identity
+fact r231: e117 x e116
+fact r232: e118 op quote
+fact r233: e118 x red
+fact r234: e119 op eq
+fact r235: e119 x e117
+fact r236: e119 y e118
+fact r237: e120 op quote
+fact r238: e120 x blue
+fact r239: e121 op fail
+fact r240: e122 op choose
+fact r241: e122 x e119
+fact r242: e122 y e120
+fact r243: e122 z e121
+fact r244: f_test body e122
+fact r245: e123 op fail
+fact r246: f_bad body e123
+fact r247: e124 op quote
+fact r248: e124 x yes
+fact r249: e125 op quote
+fact r250: e125 x red
+fact r251: e126 op fail
+fact r252: e127 op choose
+fact r253: e127 x e124
+fact r254: e127 y e125
+fact r255: e127 z e126
+fact r256: f_lazy body e127
+fact r257: e128 op quote
+fact r258: e128 x unit
+fact r259: e129 op call
+fact r260: e129 target loop
+fact r261: e129 x e128
+fact r262: f_loop body e129
+fact r263: e130 op quote
+fact r264: e130 x blue
+fact r265: e131 op quote
+fact r266: e131 x red
+fact r267: e132 op pair
+fact r268: e132 x e130
+fact r269: e132 y e131
+fact r270: e133 op head
+fact r271: e133 x e132
+fact r272: f_pair body e133
+fact r273: e134 op quote
+fact r274: e134 x identity
+fact r275: e135 op quote
+fact r276: e135 x body
+fact r277: e136 op field
+fact r278: e136 x e134
+fact r279: e136 y e135
+fact r280: f_field body e136
+fact r281: e137 op arg
+fact r282: f_arg body e137

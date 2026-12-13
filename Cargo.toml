@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/binary-core",
+  "crates/binary-symbol",
+  "crates/binary-storage",
+  "crates/binary-pattern",
+  "crates/binary-grammar-exp",
+]
+
+[workspace.package]
+version = "0.1.0-alpha.1"
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+lto = true
+codegen-units = 1

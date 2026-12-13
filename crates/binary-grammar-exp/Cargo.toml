@@ -1,0 +1,17 @@
+[package]
+name = "binary-grammar-exp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+binary-core = { path = "../binary-core" }
+binary-pattern = { path = "../binary-pattern" }
+binary-storage = { path = "../binary-storage" }
+binary-symbol = { path = "../binary-symbol" }
+
+
+[[bin]]
+name = "bina"
+path = "src/bin/binaryc.rs"

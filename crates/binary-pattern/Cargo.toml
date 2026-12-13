@@ -1,0 +1,9 @@
+[package]
+name = "binary-pattern"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+binary-core = { path = "../binary-core" }
+binary-storage = { path = "../binary-storage" }

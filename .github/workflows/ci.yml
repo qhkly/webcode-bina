@@ -1,0 +1,16 @@
+name: Language CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable
+      - run: cargo test --locked -p binary-grammar-exp --test binaryc_cli --test wml_bootstrap
+      - run: cargo run --locked -p binary-grammar-exp --bin bina -- run examples/binary-programming/variables.bina

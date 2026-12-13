@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WebCode Bina — 二元编程</title>
+<style>
+:root{color-scheme:light dark;--accent:#e60000}*{box-sizing:border-box}body{margin:0;font:16px/1.65 system-ui,sans-serif;background:Canvas;color:CanvasText}main{max-width:920px;margin:auto;padding:32px 24px 70px}nav{display:flex;gap:20px;flex-wrap:wrap;align-items:center;border-bottom:1px solid #8885;padding-bottom:20px}nav strong{margin-right:auto}a{color:inherit}h1{font-size:clamp(36px,7vw,64px);line-height:1.1;margin:52px 0 20px}h2{margin-top:42px}p{max-width:760px}.eyebrow{color:var(--accent);font-weight:700}.note{border-left:3px solid var(--accent);padding:8px 16px;background:#8881}pre{overflow:auto;padding:18px;border:1px solid #8886;border-radius:10px;background:#8881;font-size:14px}code{font-family:ui-monospace,monospace}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}.grid article{border:1px solid #8885;border-radius:12px;padding:18px}.grid h3{margin:0}footer{margin-top:50px;border-top:1px solid #8885;padding-top:20px}button{font:inherit;border:1px solid #8886;background:Canvas;color:CanvasText;border-radius:7px;padding:6px 12px;cursor:pointer}
+</style></head>
+<body><main>
+<nav><strong>WebCode Bina</strong><a href="https://github.com/qhkly/webcode-bina">GitHub</a><a href="https://github.com/qhkly/webcode-bina/releases">下载</a><a href="#start">快速开始</a><a href="#graph">二元图</a><a href="#roadmap">路线图</a></nav>
+<p class="eyebrow">研究预览 · v0.1.0-alpha.1 · 2026-12-13</p><h1>以二元网络为源头的编程。</h1>
+<p>代码是供人阅读的视图。程序、类型与关系可以保存为 Node + Directed Link，再经过确定性检查与编译。人与 AI 操作同一程序结构。</p>
+<p class="note">首次公开研究预览；当前实验仅支持无参数 main、Int / Bool、不可变局部变量、算术、比较和条件表达式。不是稳定版本，不提供尚未实现的下载、包或服务。</p>
+<h2 id="start">真实可运行的快速开始</h2>
+<pre id="example"><code>fn main() -&gt; Int {
+    if 2 * 3 == 6 { 42 } else { 0 }
+}</code></pre>
+<button type="button" id="copy">复制示例</button><span id="status" role="status"></span>
+<p>在WebCode Bina 开源仓库根目录，安装 Rust 工具链后执行：</p>
+<pre><code>cargo build -p binary-grammar-exp --bin bina
+target/debug/bina check examples/binary-programming/condition.bina
+target/debug/bina run examples/binary-programming/condition.bina
+target/debug/bina store examples/binary-programming/condition.bina demo-store
+target/debug/bina build demo-store demo
+./demo</code></pre>
+<p>预期：类型检查输出 OK: Int；解释运行和独立程序均输出 42。build 使用本地 rustc 生成本机平台二进制。</p>
+<h2 id="graph">程序即二元图</h2>
+<pre><code>target/debug/bina graph examples/binary-programming/condition.bina</code></pre>
+<p>该命令显示实际生成的 WML 节点与事实。事实由现有 Memory 无标签有向边组合表示。store 保存检查后的图；build 可以直接读取持久化图，不依赖原始 .bina 文件。</p>
+<h2>带类型的局部变量</h2><pre><code>fn main() -&gt; Int {
+    let x: Int = 40;
+    let y: Int = 2;
+    x + y
+}</code></pre><p>运行 examples/binary-programming/variables.bina，输出 42。同名变量在不同词法作用域有不同节点身份。</p><h2>运行前与运行时安全</h2><pre><code>fn main() -&gt; Int { true + 1 }</code></pre><p>类型检查和打包拒绝此程序。整数溢出在解释运行和生成的可执行文件中均会失败。</p>
+<h2 id="roadmap">开发路线</h2><div class="grid">
+<article><h3>已实测</h3><p>二元图、类型检测、解释运行、原生打包与有限自解释。</p></article>
+<article><h3>语言与编译器</h3><p>函数参数、作用域、闭包、类、类型版本、增量编译。</p></article>
+<article><h3>AI Studio</h3><p>编辑、补全、诊断、关系浏览与编译。尚未集成。</p></article>
+<article><h3>包与 MCP</h3><p>受控 FFI、HTTP、能力权限、AI 图检索与变更预览。尚未实现。</p></article>
+</div><footer>WebCode Memory · WebCode Bina 研究项目</footer>
+</main><script>
+document.getElementById('copy').addEventListener('click',async()=>{const status=document.getElementById('status');try{await navigator.clipboard.writeText(document.getElementById('example').innerText);status.textContent=' 已复制';}catch{status.textContent=' 请手动选中复制';}});
+</script></body></html>

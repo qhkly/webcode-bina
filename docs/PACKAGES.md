@@ -66,7 +66,7 @@ proves byte identity, not publisher authenticity.
 
 ## Scope of this preview
 
-The implementation deliberately uses exact locks and local source or compiled IR program artifacts. It does not yet resolve version ranges, fetch registries,
+The implementation deliberately uses exact locks and local source or native compiled program artifacts (with legacy IR compatibility). It does not yet resolve version ranges, fetch registries,
 implement
 cache disk garbage collection or authenticate publishers. The CLI links the selected source program and its declared imports. In-memory
 sharing is within one PackageStore host, not across separate CLI processes.
@@ -139,14 +139,14 @@ property metadata, automatic version resolution and actual AS99 integration
 remain outstanding. Local editor checks may accept an unlinked declaration;
 the full package link is required to validate compatibility.
 
-## Compiled packages (portable IR v1)
+## Legacy compiled IR packages (migration compatibility)
 
-    bina package-compile util.bnet util.bpk
+    bina package-compile-ir util.bnet util.bpk
     bina package-publish cache util.bpk
     bina package-interface cache bina.lock - util
     bina package-call cache bina.lock - util add 40
 
-A .bpk starts with BINAIR01 and contains bounded, typed binary executable
+A legacy IR .bpk starts with BINAIR01 and contains bounded, typed binary executable
 IR, public function signatures and declared imports. It does not contain
 the original graph, source text, private function names or original
 lexical/function node identities. The compiler normalizes executable
@@ -155,7 +155,7 @@ The loader independently checks expression types, call signatures,
 lexical references, table bounds and return values/types before execution.
 The cache uses the same SHA-256 addressing and lock syntax as source
 packages; source blobs use .bnet and compiled blobs use .bpk. Source
-and compiled packages share the same interpreter and native linker.
+and legacy IR packages share the same interpreter and native linker.
 The SDK exposes is_compiled() and graph() (None for compiled artifacts).
 A compiled package cannot be checked out as an editable source network.
 The original source is not required for distribution or linking.
@@ -172,16 +172,53 @@ arity to 32. The mixed linker has an aggregate 128 MiB payload budget
 These limits do not bound all host memory or constitute a sandbox.
 Cross-platform behavior and AS99 integration still require acceptance.
 
-### Native BPK migration checkpoint
+## Native BPK (default compiled distribution)
 
-The intended release format is native machine code plus typed interface,
-locked dependencies, target and ABI metadata. Portable IR is transitional
-and is not the intended public distribution format. No VM or tracing GC
-is required by native output. Static linking is the default direction.
-The compiler now emits native-library export wrappers with digest-scoped
-symbols; an actual object-link test verifies two versions coexist and the
-result runs without source or object files. This is a backend primitive,
-not the final package format: the namespace must be derived from the locked
-instance by the eventual linker. Native imports, object validation, package
-encoding, dependency-boundary ABI/failure semantics and cross-platform
-acceptance remain open. Existing IR packages still behave as before.
+The default package compiler now produces native relocatable machine code,
+not portable IR. A native .bpk uses BINANAT1, a versioned envelope with
+an embedded typed public interface, target triple, ABI 1, compiler
+fingerprint, symbol namespace, object payload and SHA-256 checksum.
+The same content-addressed cache and exact dependency locks manage both
+source and native packages.
+
+    bina package-compile util.bnet util.bpk
+    bina package-publish cache util.bpk
+    bina package-interface cache bina.lock - util
+    bina package-build cache bina.lock app app-executable
+    bina package-run cache bina.lock app
+
+For a source package that imports other source or legacy IR packages,
+compile the exact locked closure into a native library:
+
+    bina package-compile-linked cache bina.lock util util.bpk
+
+The dependency closure is statically embedded at library compilation.
+Consumers use the ordinary import declaration and exact lock, without
+a separate header. A source entry may import native libraries and other
+source packages together. Source instances are separately compiled using
+lock-context-derived symbols; native objects are linked directly.
+All generated calls share the existing depth and fuel budget.
+The source-only run path retains interpretation for development; a mixed
+source/native entry builds and executes a temporary native executable.
+
+Native output is optimized, has no debug information, and requires no
+Bina VM or tracing garbage collector. Native library packages expose
+public signatures but no editable source graph. Reverse engineering is
+not prevented. Legacy BINAIR01 remains readable and is available only
+through the explicit package-compile-ir migration command.
+
+Current acceptance: macOS arm64, two versions of a native library
+called by one BNET entry, a BPK compiled from a locked source dependency
+closure, independent executable after deleting the original source and
+cache, corruption and incompatible-signature rejection. Native target
+and exact compiler fingerprint must match. ABI 1 is experimental and
+may depend on Rust standard-library symbols; runtime failures abort
+rather than propagate a cross-package exception. Native objects are
+trusted executable code, not sandboxed or authenticated by a checksum.
+Object-header checks are not a full machine-code verifier.
+
+Remaining work: native packages with separately resolved external
+dependencies (including native-to-source and native-to-native linking
+at consumer build time), native library host calls and entry points,
+portable ABI evolution, Linux/Windows build acceptance, package registry,
+source override/PR lifecycle, and actual AS99 integration.

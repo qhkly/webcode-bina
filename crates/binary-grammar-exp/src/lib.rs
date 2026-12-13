@@ -32,3 +32,5 @@ pub mod compiler;
 pub mod editor;
 
 pub mod packages;
+
+pub mod native_package;

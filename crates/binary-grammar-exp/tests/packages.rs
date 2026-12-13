@@ -512,7 +512,7 @@ fn compiled_and_source_packages_mix_after_original_graphs_are_deleted() {
             let out = d.0.join(format!("{name}.bpk"));
             let result = Command::new(env!("CARGO_BIN_EXE_bina"))
                 .args([
-                    "package-compile",
+                    "package-compile-ir",
                     path.to_str().unwrap(),
                     out.to_str().unwrap(),
                 ])
@@ -523,7 +523,7 @@ fn compiled_and_source_packages_mix_after_original_graphs_are_deleted() {
                 "{}",
                 String::from_utf8_lossy(&result.stderr)
             );
-            assert!(binary_grammar_exp::packages::compile_source_file(&path, &out).is_err());
+            assert!(binary_grammar_exp::packages::compile_ir_source_file(&path, &out).is_err());
             let hash = store.publish(&out).unwrap();
             assert_eq!(store.publish(&out).unwrap(), hash);
             fs::remove_file(out).unwrap();
@@ -663,4 +663,124 @@ fn native_exports_link_two_versions_without_source() {
         fs::remove_file(object).unwrap();
     }
     assert!(Command::new(exe).status().unwrap().success());
+}
+
+#[test]
+fn native_bpk_default_compilation_and_mixed_link_without_source() {
+    use binary_grammar_exp::{native_package::NativePackage, packages::compile_source_file};
+    use std::process::Command;
+    let d = Temp::new();
+    let cache = d.0.join("cache");
+    let mut store = PackageStore::open(&cache).unwrap();
+    let graph = |name: &str, code: &str| {
+        let path = d.0.join(name);
+        let world = compiler::parse_graph(&compiler::source_to_graph(code).unwrap()).unwrap();
+        let mut graph = Store::in_memory();
+        persist::install(&mut graph, &world).unwrap();
+        graph.save_final_state(&path).unwrap();
+        path
+    };
+    let src=graph("one.bnet","fn hidden(x: Int) -> Int { x + 1 } pub fn add(x: Int) -> Int { hidden(x) } fn main() -> Int { 0 }");
+    let compiled = d.0.join("one.bpk");
+    let cli = Command::new(env!("CARGO_BIN_EXE_bina"))
+        .args([
+            "package-compile",
+            src.to_str().unwrap(),
+            compiled.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let data = fs::read(&compiled).unwrap();
+    assert!(data.starts_with(binary_grammar_exp::native_package::MAGIC));
+    let package = NativePackage::decode(&data).unwrap();
+    assert_eq!(package.exports()[0].name, "add");
+    assert_eq!(
+        package.target(),
+        binary_grammar_exp::native_package::host_target().unwrap()
+    );
+    assert_eq!(package.encode().unwrap(), data);
+    assert!(compile_source_file(&src, &compiled).is_err());
+    assert!(NativePackage::decode(&data[..data.len() - 1]).is_err());
+    let mut broken = data.clone();
+    let mid = broken.len() / 2;
+    broken[mid] ^= 1;
+    assert!(NativePackage::decode(&broken).is_err());
+    let one = store.publish(&compiled).unwrap();
+    fs::remove_file(&src).unwrap();
+    fs::remove_file(&compiled).unwrap();
+
+    // Compile a package whose implementation imports a source dependency.
+    // The exact locked source closure is included in its native object.
+    let dep = graph(
+        "two.bnet",
+        "pub fn add(x: Int) -> Int { x + 2 } fn main() -> Int { 0 }",
+    );
+    let wrapper=graph("wrap.bnet","import util.add(x: Int) -> Int; pub fn add(x: Int) -> Int { util.add(x) } fn main() -> Int { 0 }");
+    let dh = store.publish(&dep).unwrap();
+    let wh = store.publish(&wrapper).unwrap();
+    let build_lock=PackageLock::parse(&format!("BINA-LOCK 1\npackage wrap wrap 2.0.0 {wh}\npackage util util 2.0.0 {dh}\nroot wrap wrap\ndep wrap util util\n")).unwrap();
+    let second = d.0.join("two.bpk");
+    store
+        .compile_linked(&build_lock, None, "wrap", &second)
+        .unwrap();
+    let two = store.publish(&second).unwrap();
+    fs::remove_file(dep).unwrap();
+    fs::remove_file(wrapper).unwrap();
+    fs::remove_file(second).unwrap();
+    fs::remove_file(cache.join(format!("{dh}.bnet"))).unwrap();
+    fs::remove_file(cache.join(format!("{wh}.bnet"))).unwrap();
+    let src=graph("app.bnet","import a.add(x: Int) -> Int; import b.add(x: Int) -> Int; fn main() -> Int { a.add(10) * 100 + b.add(10) }");
+    let app = store.publish(&src).unwrap();
+    let lock=PackageLock::parse(&format!("BINA-LOCK 1\npackage app app 1.0.0 {app}\npackage a util 1.0.0 {one}\npackage b util 2.0.0 {two}\nroot app app\ndep app a a\ndep app b b\n")).unwrap();
+    let a = store.load(&lock, Some("app"), "a").unwrap();
+    assert!(a.is_compiled() && a.graph().is_none());
+    assert_eq!(a.interface().unwrap(), package.exports());
+    assert!(a.checkout(&d.0.join("no.bnet")).is_err());
+    assert!(store.link(&lock, None, "app").is_err());
+    assert_eq!(store.run(&lock, None, "app").unwrap(), "1112");
+    let bad_src = graph(
+        "bad.bnet",
+        "import a.add(x: Bool) -> Int; fn main() -> Int { a.add(true) }",
+    );
+    let bad = store.publish(&bad_src).unwrap();
+    let bad_lock=PackageLock::parse(&format!("BINA-LOCK 1\npackage app app 1.0.0 {bad}\npackage a util 1.0.0 {one}\nroot app app\ndep app a a\n")).unwrap();
+    let invalid = d.0.join("invalid-exe");
+    assert!(store
+        .build_native(&bad_lock, None, "app", &invalid)
+        .unwrap_err()
+        .contains("signature mismatch"));
+    assert!(!invalid.exists());
+
+    let path = d.0.join("bina.lock");
+    fs::write(&path, lock.encode().unwrap()).unwrap();
+    let exe = d.0.join(format!("native{}", std::env::consts::EXE_SUFFIX));
+    let build = Command::new(env!("CARGO_BIN_EXE_bina"))
+        .args([
+            "package-build",
+            cache.to_str().unwrap(),
+            path.to_str().unwrap(),
+            "app",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(store.build_native(&lock, None, "app", &exe).is_err());
+    drop(a);
+    drop(store);
+    fs::remove_file(src).unwrap();
+    fs::remove_dir_all(cache).unwrap();
+    fs::remove_file(path).unwrap();
+    let result = Command::new(exe).output().unwrap();
+    assert!(result.status.success());
+    assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), "1112");
 }

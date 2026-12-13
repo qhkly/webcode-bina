@@ -347,6 +347,73 @@ impl Executable {
         }
         Ok(out)
     }
+    /// Native ABI 1 uses a shared depth and fuel across module boundaries.
+    /// Only canonical linker-generated symbols are accepted.
+    pub(super) fn emit_native_unit(
+        &self,
+        namespace: &str,
+        bindings: &BTreeMap<(String, String), String>,
+        entry: bool,
+    ) -> R<String> {
+        let valid_digest = |s: &str| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        if !valid_digest(namespace) {
+            return Err("invalid native namespace".into());
+        }
+        let valid_symbol = |s: &str| {
+            s.strip_prefix("bina1_")
+                .and_then(|s| s.split_once('_'))
+                .is_some_and(|(n, i)| {
+                    valid_digest(n)
+                        && i.parse::<u32>().is_ok()
+                        && i.bytes().all(|b| b.is_ascii_digit())
+                })
+        };
+        let ty = |t: Ty| match t {
+            Ty::Int => "i64",
+            Ty::Bool => "bool",
+        };
+        let mut out = self.emit_rust_functions();
+        for (id, import) in &self.imports {
+            let symbol = bindings
+                .get(&(import.alias.clone(), import.name.clone()))
+                .ok_or("unresolved native import")?;
+            if !valid_symbol(symbol) {
+                return Err("invalid native import symbol".into());
+            }
+            let params = import
+                .parameters
+                .iter()
+                .enumerate()
+                .map(|(i, t)| format!(", arg_{i}: {}", ty(*t)))
+                .collect::<String>();
+            let args = (0..import.parameters.len())
+                .map(|i| format!(", arg_{i}"))
+                .collect::<String>();
+            out.push_str(&format!("extern \"C\" {{ #[link_name=\"{symbol}\"] fn foreign_{}(depth: usize, fuel: &mut usize{params}) -> {}; }}\n",id.0,ty(import.returns)));
+            out.push_str(&format!("fn function_{}(depth: usize, fuel: &mut usize{params}) -> {} {{ unsafe {{ foreign_{}(depth, fuel{args}) }} }}\n",id.0,ty(import.returns),id.0));
+        }
+        for (index, (_, id)) in self.exports.iter().enumerate() {
+            let f = &self.functions[id];
+            let params = f
+                .params
+                .iter()
+                .enumerate()
+                .map(|(i, (_, t))| format!(", arg_{i}: {}", ty(*t)))
+                .collect::<String>();
+            let args = (0..f.params.len())
+                .map(|i| format!(", arg_{i}"))
+                .collect::<String>();
+            out.push_str(&format!("#[no_mangle] pub extern \"C\" fn bina1_{namespace}_{index}(depth: usize, fuel: &mut usize{params}) -> {} {{ function_{}(depth, fuel{args}) }}\n",ty(f.body.ty()),id.0));
+        }
+        if entry {
+            out.push_str(&format!("fn main() {{ let depth = 0usize; let mut budget = {MAX_CALLS}usize; let fuel = &mut budget; let value = {}; println!(\"{{}}\", value); }}",self.main.rust()));
+        }
+        Ok(out)
+    }
     pub fn emit_rust(&self) -> String {
         let mut out = self.emit_rust_functions();
         out.push_str(&format!("fn main() {{ let depth = 0usize; let mut budget = {MAX_CALLS}usize; let fuel = &mut budget; let value = {}; println!(\"{{}}\", value); }}",self.main.rust()));

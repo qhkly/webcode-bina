@@ -259,6 +259,17 @@ fn package_cli(a: &[String]) -> R<()> {
             packages::compile_source_file(Path::new(source),Path::new(output))?;
             println!("compiled package {}",output);
         }
+        [command, source, output] if command=="package-compile-ir"=>{
+            packages::compile_ir_source_file(Path::new(source),Path::new(output))?;
+            println!("compiled legacy IR package {}",output);
+        }
+        [command, cache, lock, alias, output, rest @ ..] if command=="package-compile-linked"=>{
+            let owner=match rest { []=>None,[owner]=>Some(owner.as_str()),_=>return Err("invalid compile arguments".into()) };
+            let lock=packages::PackageLock::read(Path::new(lock))?;
+            let mut store=packages::PackageStore::open(Path::new(cache))?;
+            store.compile_linked(&lock,owner,alias,Path::new(output))?;
+            println!("compiled native package {}",output);
+        }
         [command, cache, source] if command == "package-publish" => {
             let store = packages::PackageStore::open(Path::new(cache))?;
             println!("{}", store.publish(Path::new(source))?);
@@ -294,7 +305,8 @@ fn package_cli(a: &[String]) -> R<()> {
             let owner=match rest { []=>None, [owner]=>Some(owner.as_str()), _=>return Err("invalid package build arguments".into()) };
             let lock=packages::PackageLock::read(Path::new(lock))?;
             let mut store=packages::PackageStore::open(Path::new(cache))?;
-            build_native(&store.link(&lock,owner,alias)?,Path::new(output))?;
+            store.build_native(&lock,owner,alias,Path::new(output))?;
+            println!("built {}",output);
         }
         [command, cache, lock, alias, rest @ ..] if command == "package-run" || command == "package-checkout" => {
             let lock = packages::PackageLock::read(Path::new(lock))?;
@@ -311,7 +323,7 @@ fn package_cli(a: &[String]) -> R<()> {
                 package.checkout(Path::new(output))?;
                 println!("checked out {}", package.instance());
             } else {
-                println!("{}", store.link(&lock,owner,alias)?.run()?);
+                println!("{}", store.run(&lock,owner,alias)?);
             }
         }
         _ => return Err("usage: bina package-publish <cache> <source.bnet>; package-check <lock>; package-run <cache> <lock> <alias> [owner]; package-checkout <cache> <lock> <alias> <new.bnet> [owner]".into()),

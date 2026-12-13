@@ -35,6 +35,14 @@ impl Program {
         self.require_linked()?;
         self.0.emit_native_library_rust(namespace)
     }
+    pub(crate) fn emit_native_unit(
+        &self,
+        namespace: &str,
+        bindings: &std::collections::BTreeMap<(String, String), String>,
+        entry: bool,
+    ) -> R<String> {
+        self.0.emit_native_unit(namespace, bindings, entry)
+    }
     pub fn imports(&self) -> Vec<Import> {
         self.0.imports.values().cloned().collect()
     }

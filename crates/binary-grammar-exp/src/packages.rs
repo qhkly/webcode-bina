@@ -248,9 +248,14 @@ impl PackageLock {
 
 /// Immutable graph payloads are shared by digest in one host process.
 /// Handles retain the logical context, not just the bytes.
+fn is_compiled_bytes(bytes: &[u8]) -> bool {
+    bytes.starts_with(compiler::COMPILED_MAGIC) || bytes.starts_with(crate::native_package::MAGIC)
+}
+const NATIVE_LINK_REQUIRED: &str = "native BPK requires native linking, not interpretation";
 enum Artifact {
     Source(Store),
     Compiled(compiler::Program),
+    Native(crate::native_package::NativePackage),
 }
 struct Payload {
     artifact: Artifact,
@@ -258,7 +263,9 @@ struct Payload {
 }
 impl Payload {
     fn decode(bytes: &[u8]) -> R<Self> {
-        let artifact = if bytes.starts_with(compiler::COMPILED_MAGIC) {
+        let artifact = if bytes.starts_with(crate::native_package::MAGIC) {
+            Artifact::Native(crate::native_package::NativePackage::decode(bytes)?)
+        } else if bytes.starts_with(compiler::COMPILED_MAGIC) {
             Artifact::Compiled(compiler::load_compiled_package(bytes)?)
         } else {
             Artifact::Source(checked(bytes)?)
@@ -274,6 +281,7 @@ impl Payload {
                 compiler::check_world(&persist::load(graph).map_err(|e| e.to_string())?)
             }
             Artifact::Compiled(program) => Ok(program.clone()),
+            Artifact::Native(_) => Err(NATIVE_LINK_REQUIRED.into()),
         }
     }
 }
@@ -285,7 +293,10 @@ pub struct LoadedPackage {
 }
 impl LoadedPackage {
     pub fn interface(&self) -> R<Vec<compiler::FunctionSignature>> {
-        Ok(self.payload.program()?.exports())
+        match &self.payload.artifact {
+            Artifact::Native(p) => Ok(p.exports().to_vec()),
+            _ => Ok(self.payload.program()?.exports()),
+        }
     }
     pub fn call(&self, name: &str, args: &[compiler::Val]) -> R<compiler::Val> {
         self.payload.program()?.call_export(name, args)
@@ -297,7 +308,10 @@ impl LoadedPackage {
         &self.metadata
     }
     pub fn is_compiled(&self) -> bool {
-        matches!(&self.payload.artifact, Artifact::Compiled(_))
+        matches!(
+            &self.payload.artifact,
+            Artifact::Compiled(_) | Artifact::Native(_)
+        )
     }
     pub fn checkout(&self, destination: &Path) -> R<()> {
         if destination.extension().and_then(|v| v.to_str()) != Some("bnet") {
@@ -311,7 +325,7 @@ impl LoadedPackage {
     pub fn graph(&self) -> Option<&Store> {
         match &self.payload.artifact {
             Artifact::Source(graph) => Some(graph),
-            Artifact::Compiled(_) => None,
+            Artifact::Compiled(_) | Artifact::Native(_) => None,
         }
     }
     pub fn shares_payload(&self, other: &Self) -> bool {
@@ -345,7 +359,7 @@ impl PackageStore {
         let bytes = read_bounded(source, MAX_BLOB)?;
         Payload::decode(&bytes)?;
         let digest = sha(&bytes);
-        let dest = self.path(&digest, bytes.starts_with(compiler::COMPILED_MAGIC))?;
+        let dest = self.path(&digest, is_compiled_bytes(&bytes))?;
         match fs::symlink_metadata(&dest) {
             Ok(_) => {
                 self.verify_existing(&dest, &digest)?;
@@ -408,7 +422,7 @@ impl PackageStore {
                 },
                 MAX_BLOB,
             )?;
-            if bytes.starts_with(compiler::COMPILED_MAGIC) != compiled_exists {
+            if is_compiled_bytes(&bytes) != compiled_exists {
                 return Err("package format mismatch".into());
             }
 
@@ -495,7 +509,7 @@ impl PackageStore {
 }
 
 /// Compile a source checkpoint into a separate immutable binary IR artifact.
-pub fn compile_source_file(source: &Path, dest: &Path) -> R<()> {
+pub fn compile_ir_source_file(source: &Path, dest: &Path) -> R<()> {
     if dest.extension().and_then(|s| s.to_str()) != Some("bpk") {
         return Err("compiled output requires .bpk".into());
     }
@@ -505,7 +519,7 @@ pub fn compile_source_file(source: &Path, dest: &Path) -> R<()> {
     compiler::load_compiled_package(&bytes)?;
     write_new(dest, &bytes).map_err(|e| e.to_string())
 }
-fn write_new(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_new(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = dest
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -533,4 +547,225 @@ fn write_new(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
     })();
     let _ = fs::remove_file(&temp);
     result
+}
+
+/// Native BPK is now the default published compilation format. An imported
+/// source package needs its lock context; compile_linked supplies that context.
+pub fn compile_source_file(source: &Path, dest: &Path) -> R<()> {
+    let graph = checked(&read_bounded(source, MAX_BLOB)?)?;
+    let program = compiler::check_world(&persist::load(&graph).map_err(|e| e.to_string())?)?;
+    write_native_package(&program, dest)
+}
+fn write_native_package(program: &compiler::Program, dest: &Path) -> R<()> {
+    if dest.extension().and_then(|s| s.to_str()) != Some("bpk") {
+        return Err("compiled output requires .bpk".into());
+    }
+    if dest.exists() {
+        return Err("output already exists".into());
+    }
+    let p = crate::native_package::compile(program)?;
+    write_new(dest, &p.encode()?).map_err(|e| e.to_string())
+}
+impl PackageStore {
+    /// Compile a source/legacy IR dependency closure into one native library.
+    /// No source/IR dependency payload is needed by the resulting artifact.
+    pub fn compile_linked(
+        &mut self,
+        lock: &PackageLock,
+        owner: Option<&str>,
+        alias: &str,
+        dest: &Path,
+    ) -> R<()> {
+        write_native_package(&self.link(lock, owner, alias)?, dest)
+    }
+
+    /// Interpret pure source programs; use a transient native executable
+    /// for source entry programs which import a native library.
+    pub fn run(&mut self, lock: &PackageLock, owner: Option<&str>, alias: &str) -> R<String> {
+        match self.link(lock, owner, alias) {
+            Ok(p) => Ok(p.run()?.to_string()),
+            Err(e) if e == NATIVE_LINK_REQUIRED => {
+                let dir = crate::native_package::Scratch::new()?;
+                let executable = dir
+                    .0
+                    .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+                self.build_native(lock, owner, alias, &executable)?;
+                let output = std::process::Command::new(executable)
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                if !output.status.success() {
+                    return Err("native program failed".into());
+                }
+                Ok(String::from_utf8(output.stdout)
+                    .map_err(|e| e.to_string())?
+                    .trim()
+                    .to_owned())
+            }
+            Err(e) => Err(e),
+        }
+    }
+    /// Compile source instances separately and link native BPK objects directly.
+    /// Metadata is checked before code generation; the host linker handles
+    /// relocations. Source graphs and the shared cache are never modified.
+    pub fn build_native(
+        &mut self,
+        lock: &PackageLock,
+        owner: Option<&str>,
+        alias: &str,
+        out: &Path,
+    ) -> R<()> {
+        use crate::native_package as native;
+        lock.validate()?;
+        if out.exists() {
+            return Err("output already exists".into());
+        }
+        let (target, toolchain) = native::host_identity()?;
+        let root = self.load(lock, owner, alias)?;
+        let root_id = root.instance().to_owned();
+        if matches!(&root.payload.artifact, Artifact::Native(_)) {
+            return Err("native BPK is a library; select a source entry program".into());
+        }
+        let mut pending = vec![root];
+        let mut seen = BTreeSet::from([root_id.clone()]);
+        let mut handles = BTreeMap::new();
+        let mut programs = BTreeMap::new();
+        let mut edges = BTreeMap::new();
+        let mut bytes = 0usize;
+        let mut nodes = 0usize;
+        let mut links = 0u64;
+        while let Some(pkg) = pending.pop() {
+            let instance = pkg.instance().to_owned();
+            bytes = bytes.saturating_add(pkg.payload.bytes);
+            if let Some(graph) = pkg.graph() {
+                nodes = nodes.saturating_add(graph.graph().node_count());
+                links = links.saturating_add(graph.graph().link_count());
+            }
+            if handles.len() >= 128
+                || bytes > 128 * 1024 * 1024
+                || nodes > 1_000_000
+                || links > 2_000_000
+            {
+                return Err("native link budget exceeded".into());
+            }
+            match &pkg.payload.artifact {
+                Artifact::Native(p) => {
+                    p.require_host(&target, &toolchain)?;
+                    // ABI 1 libraries embed their source closure. Never ignore
+                    // a declared external dependency of a native object.
+                    if !pkg.metadata().dependencies.is_empty() {
+                        return Err(
+                            "native ABI 1 package must have an embedded dependency closure".into(),
+                        );
+                    }
+                }
+                _ => {
+                    let program = pkg.payload.program()?;
+                    for import in program.imports() {
+                        let dep = lock.resolve(Some(&instance), &import.alias)?.to_owned();
+                        edges.insert((instance.clone(), import.alias.clone()), dep.clone());
+                        if seen.insert(dep) {
+                            pending.push(self.load_dependency(lock, &pkg, &import.alias)?);
+                        }
+                    }
+                    programs.insert(instance.clone(), program);
+                }
+            }
+            handles.insert(instance, pkg);
+        }
+        let lock_hash = native::digest(lock.encode()?.as_bytes());
+        let mut namespaces = BTreeMap::new();
+        let mut claimed = BTreeMap::<String, String>::new();
+        for (instance, pkg) in &handles {
+            let namespace = match &pkg.payload.artifact {
+                Artifact::Native(p) => p.namespace().to_owned(),
+                _ => native::digest(
+                    format!("BINA-SOURCE-ABI1:{target}:{toolchain}:{lock_hash}:{instance}")
+                        .as_bytes(),
+                ),
+            };
+            if let Some(previous) = claimed.insert(namespace.clone(), pkg.metadata().sha256.clone())
+            {
+                if previous != pkg.metadata().sha256 {
+                    return Err("native symbol namespace collision".into());
+                }
+            }
+            namespaces.insert(instance.clone(), namespace);
+        }
+        let mut generated = BTreeMap::new();
+        for (instance, program) in &programs {
+            let mut bindings = BTreeMap::new();
+            for import in program.imports() {
+                let dependency = edges
+                    .get(&(instance.clone(), import.alias.clone()))
+                    .ok_or("missing native dependency")?;
+                let sigs = handles[dependency].interface()?;
+                let (ordinal, sig) = sigs
+                    .iter()
+                    .enumerate()
+                    .find(|(_, f)| f.name == import.name)
+                    .ok_or_else(|| format!("{} is not exported by {}", import.name, dependency))?;
+                if sig.parameters != import.parameters || sig.returns != import.returns {
+                    return Err(format!(
+                        "signature mismatch: {}.{}",
+                        import.alias, import.name
+                    ));
+                }
+                bindings.insert(
+                    (import.alias, import.name),
+                    format!("bina1_{}_{ordinal}", namespaces[dependency]),
+                );
+            }
+            generated.insert(
+                instance.clone(),
+                program.emit_native_unit(&namespaces[instance], &bindings, instance == &root_id)?,
+            );
+        }
+        // Build all objects in a fresh private directory. Deduplicate native
+        // artifacts by namespace, but never conflate source lock contexts.
+        let scratch = native::Scratch::new()?;
+        let mut objects = Vec::new();
+        let mut emitted = BTreeSet::new();
+        for (instance, pkg) in &handles {
+            if instance == &root_id {
+                continue;
+            }
+            let namespace = &namespaces[instance];
+            if !emitted.insert(namespace.clone()) {
+                continue;
+            }
+            let path = scratch.0.join(format!("{namespace}.o"));
+            match &pkg.payload.artifact {
+                Artifact::Native(p) => fs::write(&path, p.object()).map_err(|e| e.to_string())?,
+                _ => native::rustc(&generated[instance], &target, namespace, &path, true, &[])?,
+            }
+            objects.push(path);
+        }
+        // Place output in a sibling private directory to atomically publish
+        // with no-clobber semantics and retain executable permissions.
+        let parent = out
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let staging = native::Scratch::new_in(parent)?;
+        let executable = staging
+            .0
+            .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+        native::rustc(
+            &generated[&root_id],
+            &target,
+            &namespaces[&root_id],
+            &executable,
+            false,
+            &objects,
+        )?;
+        File::open(&executable)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| e.to_string())?;
+        fs::hard_link(&executable, out).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        File::open(parent)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
 }

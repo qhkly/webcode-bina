@@ -80,6 +80,19 @@ impl Program {
 pub fn source_to_graph(source: &str) -> R<String> {
     surface::graph(source)
 }
+/// Experimental stage-1 lexer path: Bina owns the four character rules;
+/// Rust still assembles tokens and parses them. The caller supplies a checked
+/// predicate program; no filesystem or network effects are available.
+pub fn source_to_graph_with_bina_lexer(source: &str, lexer: &Program) -> R<String> {
+    surface::graph_with_predicates(source, |name, a, b| {
+        let args = [Val::Int(a as i64), Val::Int(b.unwrap_or('\0') as i64)];
+        let n = if b.is_some() { 2 } else { 1 };
+        match lexer.call_export(name, &args[..n])? {
+            Val::Bool(value) => Ok(value),
+            _ => Err("lexer predicate must return Bool".into()),
+        }
+    })
+}
 pub fn parse_graph(source: &str) -> R<World> {
     Ok(wml::compile(source).map_err(|e| format!("{e:?}"))?.world)
 }

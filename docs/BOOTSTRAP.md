@@ -20,7 +20,7 @@ Retain a small audited host for storage, memory management, OS, FFI, resource bu
 
 ## First Bina-hosted compiler component
 
-The four character predicates in examples/bootstrap/lexer_chars.bina are implemented in Bina and tested against the stage-0 Rust lexer, both directly and after compilation and package reload. This is a tested component, not a replacement for the complete tokenizer yet.
+The four character predicates in examples/bootstrap/lexer_chars.bina are implemented in Bina and tested against the stage-0 Rust lexer, both directly and after compilation and package reload. An opt-in compiler API now runs those Bina predicates during real source-to-graph compilation. Tests compare full graphs, diagnostics and token limits against stage 0. Rust still assembles tokens and parses them; this is not a complete tokenizer or self-hosted compiler.
 
 The stage-0 host also provides bounded byte transfers on explicitly supplied, already-opened streams. Tests cover real files and loopback TCP. The host module is not a language intrinsic, permission grant, or time limit.
 

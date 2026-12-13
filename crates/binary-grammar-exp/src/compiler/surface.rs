@@ -339,30 +339,49 @@ impl Parser {
     }
 }
 pub fn graph(source: &str) -> R<String> {
+    graph_with_predicates(source, |name, a, b| {
+        Ok(match name {
+            "word" => a.is_ascii_alphanumeric() || a == '_',
+            "whitespace" => a.is_whitespace(),
+            "single" => "(){}+-*:=;,<>.".contains(a),
+            "pair" => b.is_some_and(|b| {
+                (matches!(a, '=' | '!' | '<' | '>') && b == '=')
+                    || (a == '-' && b == '>')
+                    || (matches!(a, '&' | '|') && a == b)
+            }),
+            _ => return Err("unknown lexer predicate".into()),
+        })
+    })
+}
+
+pub(super) fn graph_with_predicates(
+    source: &str,
+    mut predicate: impl FnMut(&str, char, Option<char>) -> R<bool>,
+) -> R<String> {
     if source.len() > 65536 {
         return Err("source too large".into());
     }
     let mut tokens = Vec::new();
     let mut it = source.chars().peekable();
     while let Some(c) = it.next() {
-        if c.is_whitespace() {
+        if predicate("whitespace", c, None)? {
             continue;
         }
-        if c.is_ascii_alphanumeric() || c == '_' {
+        if predicate("word", c, None)? {
             let mut t = String::from(c);
-            while it
-                .peek()
-                .is_some_and(|x| x.is_ascii_alphanumeric() || *x == '_')
-            {
-                t.push(it.next().unwrap())
+            while let Some(&x) = it.peek() {
+                if !predicate("word", x, None)? {
+                    break;
+                }
+                t.push(it.next().unwrap());
             }
             tokens.push(t);
-        } else if (matches!(c, '=' | '!' | '<' | '>') && it.peek() == Some(&'='))
-            || (c == '-' && it.peek() == Some(&'>'))
-            || (matches!(c, '&' | '|') && it.peek() == Some(&c))
-        {
+        } else if match it.peek() {
+            Some(&x) => predicate("pair", c, Some(x))?,
+            None => false,
+        } {
             tokens.push(format!("{c}{}", it.next().unwrap()));
-        } else if "(){}+-*:=;,<>.".contains(c) {
+        } else if predicate("single", c, None)? {
             tokens.push(c.to_string())
         } else {
             return Err(format!("invalid character {c}"));

@@ -56,3 +56,37 @@ fn bina_lexer_character_rules_match_stage_zero() {
         }
     }
 }
+
+#[test]
+fn complete_graphs_and_diagnostics_match_with_bina_predicates() {
+    use binary_grammar_exp::compiler::{source_to_graph, source_to_graph_with_bina_lexer};
+    let lexer =
+        load_compiled_package(&compile_package(&check_source(SOURCE).unwrap()).unwrap()).unwrap();
+    for source in [
+        SOURCE,
+        include_str!("../../../examples/binary-programming/hello.bina"),
+        include_str!("../../../examples/binary-programming/condition.bina"),
+        include_str!("../../../examples/binary-programming/functions.bina"),
+        include_str!("../../../examples/binary-programming/recursion.bina"),
+        include_str!("../../../examples/binary-programming/variables.bina"),
+        "fn main() -> Bool { 1 <= 2 && 3 != 4 || false }",
+        "fn main() -> Int { 42 } extra",
+        "fn main() -> Int { @ }",
+        "fn main() -> Int { ! }",
+        "fn main() -> Int { 42",
+        "fn main() -> Int { 未 }",
+        "fn main() -> Int {\u{3000}42 }",
+        "",
+    ] {
+        assert_eq!(
+            source_to_graph_with_bina_lexer(source, &lexer),
+            source_to_graph(source),
+            "{source}"
+        );
+    }
+    let over_budget = "+ ".repeat(4097);
+    assert_eq!(
+        source_to_graph_with_bina_lexer(&over_budget, &lexer),
+        source_to_graph(&over_budget)
+    );
+}

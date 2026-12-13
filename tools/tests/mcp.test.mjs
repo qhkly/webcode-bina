@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, rm, symlink, mkdir, copyFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn, execFile } from 'node:child_process';
@@ -12,7 +12,10 @@ test('MCP edits persisted order graph, preserves original and isolates networks'
   const root=await mkdtemp(join(tmpdir(),'bina-mcp-'));
   let child;
   try{
-    await exec(bina,['store','examples/order-system/order.bina',join(root,'order')]);
+    // Load the committed program graph as source, without importing any text.
+    await mkdir(join(root,'order','wal'),{recursive:true});
+    await copyFile('examples/mall/program/kernel.bin',join(root,'order','kernel.bin'));
+    await copyFile('examples/mall/program/wal/current.log',join(root,'order','wal','current.log'));
     await exec(bina,['store','examples/binary-programming/recursion.bina',join(root,'other')]);
     child=spawn(process.execPath,['tools/bina-mcp.mjs',bina,root],{stdio:['pipe','pipe','inherit']});
     const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]();

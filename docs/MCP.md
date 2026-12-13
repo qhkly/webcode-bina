@@ -36,7 +36,7 @@ overwriting the other edit. Reinspect after a successful commit.
 Formal integer edits replace the existing object link, keeping the statement
 identity and avoiding an appended supersession history. The existing proposal
 tool still writes a separate candidate and never overwrites the original.
-Unreferenced literal nodes are not yet garbage-collected. One-shot tools reload for each call. The resident editor below retains a
+An old integer literal is reclaimed only if the replaced binding is its sole graph reference and its only name is the canonical integer; reserved, shared, or additionally named nodes are preserved. Other orphan nodes and legacy history are not swept. One-shot tools reload for each call. The resident editor below retains a
 private in-memory store. General patch transactions, package management,
 and actual AS99 integration are not yet implemented. This is not a sandbox for untrusted filesystem writers. All
 writers must use the same canonical local path and guarded save API, leaving
@@ -63,8 +63,10 @@ This preview allows four sessions per MCP process, a 64 MiB checkpoint
 limit, and eight undo snapshots (64 MiB total undo bytes). Undo is limited
 to unsaved edits and cleared on save. The store remains resident between
 calls, but each edit reconstructs a checked candidate in memory; incremental
-validation and garbage collection are future optimizations. These limits
+validation and general garbage collection are future optimizations. These limits
 are not bounds on total process memory. Unsaved work is volatile, with no
 crash-recovery journal. Timeouts during save require reopening to verify
 the result. AS99 integration, project authorization, and cross-platform
 durability still require separate acceptance tests.
+
+Reclamation tests cover 50 distinct integer replacements with constant node and edge counts, preservation of shared literals until their last reference is replaced, and non-reuse of retired IDs across checkpoint reopening. Checkpoint bytes can vary with value and ID digit lengths. This is local closed-program reclamation, not a cross-package reference collector.

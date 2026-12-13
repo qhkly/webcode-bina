@@ -62,6 +62,45 @@ pub fn prepare_integer(
     Ok((f, new))
 }
 
+/// Only collect the old, locally interned integer value if the replaced
+/// binding is its sole graph reference and its only semantic name is that
+/// integer. Other names, reserved nodes, shared values, and graph links
+/// prevent collection. This is not a general-purpose graph sweep.
+fn collectible_literal(world: &World, old: NodeId, binding: NodeId) -> bool {
+    if old.0 <= crate::grammar::EXPERIMENT_RESERVED_MAX
+        || world.graph.incoming(old) != vec![binding]
+        || world.graph.out_degree(old) != 0
+    {
+        return false;
+    }
+    let names: Vec<_> = world
+        .label_bindings()
+        .into_iter()
+        .filter(|(_, id)| *id == old)
+        .map(|(name, _)| name)
+        .collect();
+    if names.len() != 1 {
+        return false;
+    }
+    let name = &names[0];
+    let Ok(number) = name.parse::<i64>() else {
+        return false;
+    };
+    if number.to_string() != *name
+        || !matches!(world.resolve(name), Resolution::Unique(id) if id == old)
+    {
+        return false;
+    }
+    // Also preserve unexpected physical symbol aliases (including malformed
+    // qualified bindings) that the World label projection might hide.
+    let qualified = format!("{}{}{}", name, persist::HOMONYM_SEP, old.0);
+    world
+        .symbols
+        .labels_of(old)
+        .iter()
+        .all(|label| label == name || label == &qualified)
+}
+
 /// Build a checked candidate without touching the source store or disk.
 pub fn replace_integer(base: &[u8], statement: NodeId, expected: NodeId, value: i64) -> R<Store> {
     let mut store = Store::from_checkpoint(base).map_err(|e| e.to_string())?;
@@ -87,6 +126,9 @@ pub fn replace_integer(base: &[u8], statement: NodeId, expected: NodeId, value: 
     let mut changes = ChangeSet::new();
     changes.push(Op::Disconnect(binding, expected));
     changes.push(Op::Connect(binding, new));
+    if collectible_literal(&world, expected, binding) {
+        changes.push(Op::RemoveNode(expected));
+    }
     store.commit(&changes).map_err(|e| e.to_string())?;
     let checked = persist::load(&store).map_err(|e| e.to_string())?;
     compiler::check_world(&checked)?;

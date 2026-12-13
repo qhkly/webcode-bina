@@ -1,0 +1,12 @@
+fn extra(grams: Int) -> Int {
+    if grams <= 1000 { 0 } else { 200 + extra(grams - 1000) }
+}
+pub fn quote(grams: Int, zone: Int) -> Int {
+    if grams < 1 || grams > 20000 || zone < 1 || zone > 2 {
+        0 - 1
+    } else {
+        let base: Int = if zone == 1 { 500 } else { 1000 };
+        base + extra(grams)
+    }
+}
+fn main() -> Int { quote(1500, 1) }

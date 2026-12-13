@@ -187,9 +187,18 @@ fn package_cli_publishes_checks_out_and_runs_selected_graph() {
     let revision = call(&["package-revision", lock.to_str().unwrap()]);
     let test_args = |rev: &str, expected: &str| {
         Command::new(env!("CARGO_BIN_EXE_bina"))
-            .args(["package-test", cache.to_str().unwrap(), lock.to_str().unwrap(),
-                   rev, "-", "util", "-", expected])
-            .output().unwrap()
+            .args([
+                "package-test",
+                cache.to_str().unwrap(),
+                lock.to_str().unwrap(),
+                rev,
+                "-",
+                "util",
+                "-",
+                expected,
+            ])
+            .output()
+            .unwrap()
     };
     let pass = test_args(&revision, "42");
     assert!(pass.status.success(), "{:?}", pass);
@@ -198,7 +207,9 @@ fn package_cli_publishes_checks_out_and_runs_selected_graph() {
     assert!(report.contains("expected 42\nactual 42\nstatus passed\n"));
     let fail = test_args(&revision, "43");
     assert!(!fail.status.success());
-    assert!(String::from_utf8(fail.stdout).unwrap().contains("status failed"));
+    assert!(String::from_utf8(fail.stdout)
+        .unwrap()
+        .contains("status failed"));
     let stale = test_args(&"0".repeat(64), "42");
     assert!(!stale.status.success());
     assert!(stale.stdout.is_empty());
@@ -1179,4 +1190,152 @@ fn stage_development_and_upgrade_keep_original_lock_and_other_instances() {
         fs::read(cache.join(format!("{h}.bnet"))).unwrap(),
         cache_before
     );
+}
+
+#[test]
+fn reusable_shipping_tool_is_compiled_tested_and_invoked_from_exact_lock() {
+    use std::process::Command;
+    let d = Temp::new();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/tools/shipping-quote");
+    let source = root.join("tool.bnet");
+    let before = fs::read(&source).unwrap();
+    let cache = d.0.join("cache");
+    let lock = d.0.join("tool.lock");
+    let native = d.0.join("tool.bpk");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_bina"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let ok = |args: &[&str]| {
+        let out = run(args);
+        assert!(
+            out.status.success(),
+            "{:?}: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let c = cache.to_str().unwrap();
+    let l = lock.to_str().unwrap();
+    let hash = ok(&["package-publish", c, source.to_str().unwrap()]);
+    fs::write(
+        &lock,
+        format!("BINA-LOCK 1\npackage shipping shipping 1.0.0 {hash}\nroot shipping shipping\n"),
+    )
+    .unwrap();
+    let revision = ok(&["package-revision", l]);
+    let signature = ok(&["package-interface", c, l, "-", "shipping"]);
+    assert_eq!(signature, "quote(Int, Int) -> Int");
+    for (grams, zone, expected) in [
+        ("1", "1", "500"),
+        ("1000", "1", "500"),
+        ("1001", "1", "700"),
+        ("1500", "2", "1200"),
+        ("20000", "2", "4800"),
+        ("0", "1", "-1"),
+        ("20001", "2", "-1"),
+        ("1000", "3", "-1"),
+        ("9223372036854775807", "1", "-1"),
+        ("-9223372036854775808", "1", "-1"),
+    ] {
+        let report = ok(&[
+            "package-test",
+            c,
+            l,
+            &revision,
+            "-",
+            "shipping",
+            "quote",
+            expected,
+            grams,
+            zone,
+        ]);
+        assert!(report.ends_with("status passed"));
+        let actual = ok(&[
+            "package-invoke",
+            c,
+            l,
+            &revision,
+            "-",
+            "shipping",
+            "quote",
+            grams,
+            zone,
+        ]);
+        assert_eq!(
+            actual,
+            format!("BINA-PACKAGE-INVOKE 1\nrevision {revision}\nresult {expected}")
+        );
+    }
+    for (rev, function, args) in [
+        ("stale", "quote", vec!["1000", "1"]),
+        (revision.as_str(), "extra", vec!["1000"]),
+        (revision.as_str(), "quote", vec!["true", "1"]),
+        (revision.as_str(), "quote", vec!["01000", "1"]),
+        (revision.as_str(), "quote", vec!["1000"]),
+    ] {
+        let mut cmd = vec!["package-invoke", c, l, rev, "-", "shipping", function];
+        cmd.extend(args);
+        let out = run(&cmd);
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+    }
+    // Compile the trusted authored graph to a native artifact. Automatic
+    // invocation and tests must not silently execute native code.
+    ok(&[
+        "package-compile",
+        source.to_str().unwrap(),
+        native.to_str().unwrap(),
+    ]);
+    let digest = ok(&["package-publish", c, native.to_str().unwrap()]);
+    fs::write(
+        &lock,
+        format!("BINA-LOCK 1\npackage shipping shipping 1.0.1 {digest}\nroot shipping shipping\n"),
+    )
+    .unwrap();
+    let native_rev = ok(&["package-revision", l]);
+    assert!(!run(&[
+        "package-invoke",
+        c,
+        l,
+        &native_rev,
+        "-",
+        "shipping",
+        "quote",
+        "1000",
+        "1"
+    ])
+    .status
+    .success());
+    assert!(!run(&[
+        "package-test",
+        c,
+        l,
+        &native_rev,
+        "-",
+        "shipping",
+        "quote",
+        "500",
+        "1000",
+        "1"
+    ])
+    .status
+    .success());
+    assert!(!run(&[
+        "package-test",
+        c,
+        l,
+        &native_rev,
+        "-",
+        "shipping",
+        "-",
+        "700"
+    ])
+    .status
+    .success());
+    assert_eq!(fs::read(source).unwrap(), before);
 }

@@ -345,8 +345,34 @@ compares the actual result with the expected value (42 above). Use a
 function name of "-" with no arguments to run main. It loads the exact
 revision before executing, reports expected/actual/status, and exits
 nonzero on assertion failure or execution error. It does not activate
-the lock or prove full test coverage. Only execute trusted packages:
-native code is not sandboxed by the revision check.
+the lock or prove full test coverage. Automated package-test now uses
+the checked interpreter for both main and exports, rejecting native
+artifacts in the actual linked dependency closure. Explicit package-run
+and package-build still support native execution/building for trusted
+packages; neither is a native-code sandbox.
 
 Acceptance: workspace Rust tests 65/65 passed, including correct and
 incorrect assertions, stale revision rejection and unchanged lock bytes.
+
+
+## Revision-bound reusable tool invocation
+
+    bina package-invoke CACHE LOCK REVISION OWNER_OR_DASH ALIAS EXPORT [ARGS...]
+
+The lock is loaded once, and its exact canonical revision must match
+before linking. Invoke a public export with up to 32 canonical Int/Bool
+arguments. The checked interpreter runs the selected dependency closure;
+native artifacts are rejected (no native fallback). Private exports,
+incorrect types/counts, stale revisions and runtime errors fail before
+a successful result is reported. Successful response:
+
+    BINA-PACKAGE-INVOKE 1
+    revision SHA256
+    result VALUE
+
+The tool does not require a caller to know the expected answer, unlike
+package-test. It does not edit the source graph or lock. This is a narrow
+typed interpreter interface, not arbitrary native execution or a
+general OS sandbox. The host must enforce authorization, time and
+output limits and trusted file-system assumptions. See the reusable
+example in examples/tools/shipping-quote.

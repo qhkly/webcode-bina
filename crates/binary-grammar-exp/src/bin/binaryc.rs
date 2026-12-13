@@ -900,6 +900,29 @@ fn package_cli(a: &[String]) -> R<()> {
             let lock = packages::PackageLock::read(Path::new(lock))?;
             print!("{}", lock.encode()?);
         }
+        [command, cache, lock, revision, owner, alias, function, args @ ..]
+            if command == "package-invoke" => {
+            if args.len()>32 { return Err("tool accepts at most 32 arguments".into()); }
+            let lock=packages::PackageLock::read(Path::new(lock))?;
+            let actual_revision=lock.revision()?;
+            if actual_revision != *revision {return Err("package lock changed; refresh before invoke".into());}
+            let values=args.iter().map(|arg| match arg.as_str(){
+                "true"=>Ok(compiler::Val::Bool(true)), "false"=>Ok(compiler::Val::Bool(false)),
+                _=>arg.parse::<i64>().map(compiler::Val::Int).map_err(|_|"expected Int or Bool argument"),
+            }).collect::<Result<Vec<_>,_>>()?;
+            if values.iter().zip(args).any(|(value,arg)|value.to_string()!=*arg){
+                return Err("expected canonical Int or Bool argument".into());
+            }
+            let owner=if owner=="-"{None}else{Some(owner.as_str())};
+            let mut store=packages::PackageStore::open_existing(Path::new(cache))?;
+            // No native fallback. The checked interpreter rejects native
+            // artifacts in the actual dependency closure being invoked.
+            let program=store.link(&lock,owner,alias)?;
+            let result=program.call_export(function,&values)?;
+            println!("BINA-PACKAGE-INVOKE 1");
+            println!("revision {actual_revision}");
+            println!("result {result}");
+        }
         [command, cache, lock, revision, owner, alias, function, expected, args @ ..]
             if command == "package-test" => {
             let lock = packages::PackageLock::read(Path::new(lock))?;
@@ -918,7 +941,8 @@ fn package_cli(a: &[String]) -> R<()> {
             let mut store = packages::PackageStore::open_existing(Path::new(cache))?;
             let actual = if function == "-" {
                 if !values.is_empty() { return Err("main test does not accept arguments".into()); }
-                store.run(&lock, owner, alias)?
+                // Test automation never falls back to native execution.
+                store.link(&lock, owner, alias)?.run()?.to_string()
             } else {
                 store.link(&lock, owner, alias)?.call_export(function, &values)?.to_string()
             };

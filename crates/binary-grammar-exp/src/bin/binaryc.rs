@@ -274,6 +274,24 @@ fn package_cli(a: &[String]) -> R<()> {
             let store = packages::PackageStore::open(Path::new(cache))?;
             println!("{}", store.publish(Path::new(source))?);
         }
+        [command, lock] if command == "package-revision" => {
+            println!("{}", packages::PackageLock::read(Path::new(lock))?.revision()?);
+        }
+        [command, cache, lock, owner, alias, version, revision, input, output]
+            if command == "package-stage-development" || command == "package-stage-upgrade" => {
+            let base=packages::PackageLock::read(Path::new(lock))?;
+            let mut store=packages::PackageStore::open_existing(Path::new(cache))?;
+            let request=packages::StageRequest {
+                owner: if owner=="-" {None}else{Some(owner.as_str())},
+                alias, version, expected_revision: revision, destination: Path::new(output),
+            };
+            let result=if command=="package-stage-development" {
+                store.stage_development(&base,request,Path::new(input))?
+            }else{
+                store.stage_upgrade(&base,request,input)?
+            };
+            println!("{result}");
+        }
         [command, lock] if command == "package-check" => {
             let lock = packages::PackageLock::read(Path::new(lock))?;
             print!("{}", lock.encode()?);

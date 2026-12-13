@@ -229,6 +229,10 @@ impl PackageLock {
         }
         Ok(())
     }
+    /// Identity of the canonical lock graph, independent of input record order.
+    pub fn revision(&self) -> R<String> {
+        Ok(sha(self.encode()?.as_bytes()))
+    }
     pub fn resolve(&self, owner: Option<&str>, alias: &str) -> R<&str> {
         let deps = match owner {
             None => &self.roots,
@@ -392,7 +396,11 @@ impl PackageStore {
     pub fn publish(&self, source: &Path) -> R<String> {
         let bytes = read_bounded(source, MAX_BLOB)?;
         Payload::decode(&bytes)?;
-        let digest = sha(&bytes);
+        self.publish_bytes(&bytes)
+    }
+    // Only called for an already validated, immutable snapshot.
+    fn publish_bytes(&self, bytes: &[u8]) -> R<String> {
+        let digest = sha(bytes);
         let dest = self.path(&digest, is_compiled_bytes(&bytes))?;
         match fs::symlink_metadata(&dest) {
             Ok(_) => {
@@ -428,7 +436,15 @@ impl PackageStore {
         lock.validate()?;
         let instance = lock.resolve(owner, alias)?.to_owned();
         let metadata = lock.packages[&instance].clone();
-        let digest = &metadata.sha256;
+        let payload = self.load_payload(&metadata.sha256)?;
+        Ok(LoadedPackage {
+            instance,
+            metadata,
+            lock_id: lock.revision()?,
+            payload,
+        })
+    }
+    fn load_payload(&mut self, digest: &str) -> R<Rc<Payload>> {
         self.loaded.retain(|_, weak| weak.strong_count() > 0);
         let payload = if let Some(payload) = self.loaded.get(digest).and_then(Weak::upgrade) {
             payload
@@ -460,19 +476,15 @@ impl PackageStore {
                 return Err("package format mismatch".into());
             }
 
-            if sha(&bytes) != *digest {
+            if sha(&bytes) != digest {
                 return Err("package content hash mismatch".into());
             }
             let payload = Rc::new(Payload::decode(&bytes)?);
-            self.loaded.insert(digest.clone(), Rc::downgrade(&payload));
+            self.loaded
+                .insert(digest.to_owned(), Rc::downgrade(&payload));
             payload
         };
-        Ok(LoadedPackage {
-            instance,
-            metadata,
-            lock_id: sha(lock.encode()?.as_bytes()),
-            payload,
-        })
+        Ok(payload)
     }
     pub fn load_dependency(
         &mut self,
@@ -854,5 +866,166 @@ impl PackageStore {
             .and_then(|f| f.sync_all())
             .map_err(|e| e.to_string())?;
         Ok(())
+    }
+}
+
+/// Proposed replacement of precisely one resolved lock instance. Existing
+/// dependency edges remain fixed; graph-wide import checking happens before
+/// writing a new candidate lock. Never changes an active lock in place.
+pub struct StageRequest<'a> {
+    pub owner: Option<&'a str>,
+    pub alias: &'a str,
+    pub version: &'a str,
+    pub expected_revision: &'a str,
+    pub destination: &'a Path,
+}
+
+impl PackageStore {
+    fn replacement_lock(
+        &self,
+        base: &PackageLock,
+        request: &StageRequest<'_>,
+        digest: &str,
+        development: bool,
+    ) -> R<PackageLock> {
+        if base.revision()? != request.expected_revision {
+            return Err("package lock changed; refresh before staging".into());
+        }
+        if request.destination.exists() {
+            return Err("candidate lock already exists".into());
+        }
+        let instance = base.resolve(request.owner, request.alias)?;
+        let old = &base.packages[instance];
+        let old_version = semver::Version::parse(&old.version).map_err(|e| e.to_string())?;
+        let version = semver::Version::parse(request.version).map_err(|e| e.to_string())?;
+        if development {
+            if version.pre.is_empty() || request.version == old.version {
+                return Err("development requires a distinct prerelease version".into());
+            }
+        } else if version.cmp_precedence(&old_version) != std::cmp::Ordering::Greater {
+            return Err("upgrade version must be newer than the locked version".into());
+        }
+        let mut candidate = base.clone();
+        let package = candidate
+            .packages
+            .get_mut(instance)
+            .ok_or("missing package instance")?;
+        package.version = request.version.to_owned();
+        package.sha256 = digest.to_owned();
+        candidate.validate()?;
+        Ok(candidate)
+    }
+
+    /// Check every selected package's typed imports against its own locked
+    /// context. This is a structural/interface gate, not a behavioral test
+    /// or a substitute for a real platform link.
+    fn validate_replacement(
+        &mut self,
+        lock: &PackageLock,
+        staged: Option<(&str, &Payload)>,
+    ) -> R<()> {
+        if lock.packages.len() > 128 {
+            return Err("candidate validation instance budget exceeded".into());
+        }
+        let mut interfaces = BTreeMap::new();
+        let mut imports = BTreeMap::new();
+        let mut bytes = 0usize;
+        let mut signatures = 0usize;
+        for (instance, meta) in &lock.packages {
+            let owned;
+            let payload = if let Some((digest, payload)) =
+                staged.filter(|(digest, _)| *digest == meta.sha256)
+            {
+                let _ = digest;
+                payload
+            } else {
+                owned = self.load_payload(&meta.sha256)?;
+                &owned
+            };
+            bytes = bytes.saturating_add(payload.bytes);
+            if bytes > 128 * 1024 * 1024 {
+                return Err("candidate validation payload budget exceeded".into());
+            }
+            let (exports, required) = match &payload.artifact {
+                Artifact::Native(p) => (p.exports().to_vec(), p.imports().to_vec()),
+                _ => {
+                    let program = payload.program()?;
+                    (program.exports(), program.imports())
+                }
+            };
+            signatures = signatures
+                .saturating_add(exports.len())
+                .saturating_add(required.len());
+            if signatures > 65536 {
+                return Err("candidate validation interface budget exceeded".into());
+            }
+            interfaces.insert(instance.clone(), exports);
+            imports.insert(instance.clone(), required);
+        }
+        for (instance, required) in imports {
+            for import in required {
+                let target = lock.resolve(Some(&instance), &import.alias)?;
+                let export = interfaces[target]
+                    .iter()
+                    .find(|f| f.name == import.name)
+                    .ok_or_else(|| {
+                        format!(
+                            "missing public export: {instance}.{}.{}",
+                            import.alias, import.name
+                        )
+                    })?;
+                if export.parameters != import.parameters || export.returns != import.returns {
+                    return Err(format!(
+                        "incompatible public signature: {instance}.{}.{}",
+                        import.alias, import.name
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Stage an edited source copy into a project-local immutable cache.
+    /// Original cache entries, source files and the base lock are unchanged.
+    pub fn stage_development(
+        &mut self,
+        base: &PackageLock,
+        request: StageRequest<'_>,
+        source: &Path,
+    ) -> R<String> {
+        let original = self.load(base, request.owner, request.alias)?;
+        if original.graph().is_none() {
+            return Err("only BNET packages have editable development copies".into());
+        }
+        if source.extension().and_then(|e| e.to_str()) != Some("bnet") {
+            return Err("development copy must be a .bnet file".into());
+        }
+        let bytes = read_bounded(source, MAX_BLOB)?;
+        let payload = Payload::decode(&bytes)?;
+        if !matches!(&payload.artifact, Artifact::Source(_)) {
+            return Err("development copy must contain a source network".into());
+        }
+        let digest = sha(&bytes);
+        let candidate = self.replacement_lock(base, &request, &digest, true)?;
+        self.validate_replacement(&candidate, Some((&digest, &payload)))?;
+        let encoded = candidate.encode()?;
+        self.publish_bytes(&bytes)?;
+        write_new(request.destination, encoded.as_bytes()).map_err(|e| e.to_string())?;
+        Ok(sha(encoded.as_bytes()))
+    }
+
+    /// Explicitly select an already available immutable artifact and exact
+    /// newer version. No registry lookup or automatic upgrade.
+    pub fn stage_upgrade(
+        &mut self,
+        base: &PackageLock,
+        request: StageRequest<'_>,
+        digest: &str,
+    ) -> R<String> {
+        let candidate = self.replacement_lock(base, &request, digest, false)?;
+        self.validate_replacement(&candidate, None)?;
+        write_new(request.destination, candidate.encode()?.as_bytes())
+            .map_err(|e| e.to_string())?;
+        candidate.revision()
     }
 }

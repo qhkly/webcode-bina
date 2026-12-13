@@ -241,3 +241,52 @@ total public exports, and up to 32 typed function signatures.
 No program runs, cache directory is created, or private functions are
 listed. The lock revision lets a caller detect changes between pages.
 Package-info is an inspection protocol, not an editable cache handle.
+
+## Local development copies and explicit upgrades
+
+The existing checkout command creates a standalone editable BNET from
+a locked source package. Native BPK has no editable source graph.
+Never edit a content-addressed cache entry in place. For example, with
+a project-local cache and a locked dependency named util in instance app:
+
+    bina package-checkout .bina/packages bina.lock util util-dev.bnet app
+    bina package-revision bina.lock
+
+Edit and save util-dev.bnet using the graph editor. To test it in the
+consumer, stage a separate candidate lock using the exact revision
+returned by package-revision:
+
+    bina package-stage-development .bina/packages bina.lock app util 1.0.1-dev.1 REVISION util-dev.bnet development.lock
+    bina package-run .bina/packages development.lock app
+
+Only the selected resolved instance changes version and digest. Other
+instances of the same package keep their original identities and
+dependency contexts. The edited snapshot is added as immutable content
+to the project's cache, not written over the original. Additional saved
+edits require explicit restaging to a new candidate lock. This is not
+yet automatic live override. Use "-" instead of an owner for a root alias.
+
+To stage an upgrade, first obtain the exact newer artifact through a
+trusted source and publish it to the project-local cache. The digest
+returned by publication identifies the bytes to use:
+
+    bina package-stage-upgrade .bina/packages bina.lock app util 2.0.0 REVISION DIGEST upgrade.lock
+    bina package-build .bina/packages upgrade.lock app app-upgraded
+
+Both commands keep the active lock unchanged, reject stale expected
+revisions and existing candidate destinations, preserve dependency
+edges, and verify every declared program import against its selected
+dependency's public interface, including native imports. Validation
+is bounded (128 instances, 128 MiB aggregate payload, 65536 signatures).
+They do not execute the candidate or guarantee behavioral compatibility
+or target compatibility; run the consumer's actual tests and native
+build separately. Upgrade version must be newer by SemVer precedence;
+development requires a distinct prerelease version and a BNET input.
+The name/version association is explicitly supplied by the caller,
+not authenticated by the content hash. Registry resolution, dependency
+edge changes, automatic live overrides, atomic promotion of a tested
+candidate, upstream PR workflow and shared cross-project cache are
+separate work. Keeping the original lock permits immediate selection
+of the old dependencies, without modifying original package bytes.
+A failed output write after caching a valid development snapshot can
+leave unused immutable content; no active dependency is changed.

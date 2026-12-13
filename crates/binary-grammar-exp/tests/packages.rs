@@ -935,3 +935,125 @@ fn package_info_is_read_only_paged_and_distinguishes_native() {
     assert!(!info(&missing, "a", "0", "1").status.success());
     assert!(!missing.exists());
 }
+
+#[test]
+fn stage_development_and_upgrade_keep_original_lock_and_other_instances() {
+    use binary_grammar_exp::packages::StageRequest;
+    use std::process::Command;
+    let d = Temp::new();
+    let cache = d.0.join("cache");
+    let mut store = PackageStore::open(&cache).unwrap();
+    let graph = |name: &str, code: &str| {
+        let path = d.0.join(name);
+        let world = compiler::parse_graph(&compiler::source_to_graph(code).unwrap()).unwrap();
+        let mut graph = Store::in_memory();
+        persist::install(&mut graph, &world).unwrap();
+        graph.save_final_state(&path).unwrap();
+        path
+    };
+    let util = graph(
+        "util.bnet",
+        "pub fn add(x: Int) -> Int { x + 1 } fn main() -> Int { 0 }",
+    );
+    let h = store.publish(&util).unwrap();
+    let wrapper=graph("wrapper.bnet","import util.add(x: Int) -> Int; pub fn add(x: Int) -> Int { util.add(x) } fn main() -> Int { 0 }");
+    let w = d.0.join("wrapper.bpk");
+    binary_grammar_exp::packages::compile_source_file(&wrapper, &w).unwrap();
+    let hw = store.publish(&w).unwrap();
+    let app=graph("app.bnet","import a.add(x: Int) -> Int; import b.add(x: Int) -> Int; fn main() -> Int { a.add(10) * 100 + b.add(10) }");
+    let ha = store.publish(&app).unwrap();
+    let original = d.0.join("bina.lock");
+    fs::write(&original,format!("BINA-LOCK 1\npackage app app 1.0.0 {ha}\npackage a wrapper 1.0.0 {hw}\npackage b wrapper 1.0.0 {hw}\npackage u1 util 1.0.0 {h}\npackage u2 util 1.0.0 {h}\nroot app app\ndep app a a\ndep app b b\ndep a util u1\ndep b util u2\n")).unwrap();
+    let base = PackageLock::read(&original).unwrap();
+    let rev = base.revision().unwrap();
+    let lock_before = fs::read(&original).unwrap();
+    let cache_before = fs::read(cache.join(format!("{h}.bnet"))).unwrap();
+    let copy = d.0.join("development.bnet");
+    store
+        .load(&base, Some("a"), "util")
+        .unwrap()
+        .checkout(&copy)
+        .unwrap();
+    let updated = graph(
+        "updated.bnet",
+        "pub fn add(x: Int) -> Int { x + 9 } fn main() -> Int { 0 }",
+    );
+    // Edit only the checked-out copy; the immutable original is untouched.
+    fs::copy(&updated, &copy).unwrap();
+    let candidate = d.0.join("development.lock");
+    let cli = Command::new(env!("CARGO_BIN_EXE_bina"))
+        .arg("package-stage-development")
+        .arg(&cache)
+        .arg(&original)
+        .args(["a", "util", "1.0.1-dev.1", &rev])
+        .arg(&copy)
+        .arg(&candidate)
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let dev = PackageLock::read(&candidate).unwrap();
+    assert_eq!(dev.packages["u1"].version, "1.0.1-dev.1");
+    assert_eq!(dev.packages["u2"].sha256, h);
+    assert_ne!(dev.packages["u1"].sha256, h);
+    assert_eq!(store.run(&base, None, "app").unwrap(), "1111");
+    assert_eq!(store.run(&dev, None, "app").unwrap(), "1911");
+    let upgrade = d.0.join("upgrade.lock");
+    let native = d.0.join("updated.bpk");
+    binary_grammar_exp::packages::compile_source_file(&updated, &native).unwrap();
+    let target = store.publish(&native).unwrap();
+    store
+        .stage_upgrade(
+            &base,
+            StageRequest {
+                owner: Some("a"),
+                alias: "util",
+                version: "2.0.0",
+                expected_revision: &rev,
+                destination: &upgrade,
+            },
+            &target,
+        )
+        .unwrap();
+    let next = PackageLock::read(&upgrade).unwrap();
+    assert_eq!(next.packages["u1"].version, "2.0.0");
+    assert_eq!(store.run(&next, None, "app").unwrap(), "1911");
+    assert_eq!(fs::read(&original).unwrap(), lock_before);
+    assert_eq!(
+        fs::read(cache.join(format!("{h}.bnet"))).unwrap(),
+        cache_before
+    );
+    let invalid = d.0.join("invalid.lock");
+    let bad = graph(
+        "bad.bnet",
+        "pub fn add(x: Bool) -> Int { if x { 1 } else { 0 } } fn main() -> Int { 0 }",
+    );
+    let request = |version, revision, destination| StageRequest {
+        owner: Some("a"),
+        alias: "util",
+        version,
+        expected_revision: revision,
+        destination,
+    };
+    let count = fs::read_dir(&cache).unwrap().count();
+    assert!(store
+        .stage_development(&base, request("1.0.1-dev.2", &rev, &invalid), &bad)
+        .unwrap_err()
+        .contains("incompatible public signature"));
+    assert!(!invalid.exists());
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), count);
+    assert!(store
+        .stage_development(&base, request("1.0.1-dev.2", "stale", &invalid), &copy)
+        .is_err());
+    assert!(store
+        .stage_development(&base, request("1.0.1-dev.2", &rev, &candidate), &copy)
+        .is_err());
+    assert!(store
+        .stage_upgrade(&base, request("0.9.0", &rev, &invalid), &target)
+        .is_err());
+    assert!(!invalid.exists());
+    assert_eq!(fs::read(&original).unwrap(), lock_before);
+}

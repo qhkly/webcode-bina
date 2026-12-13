@@ -58,6 +58,16 @@ test('MCP edits persisted order graph, preserves original and isolates networks'
       await tool('network_run',{network:'alias'},true);
     }
     assert.deepEqual((await tool('network_list',{})).networks,['order','order-v2','other']);
+    await exec(bina,['store-file',join(root,'order'),join(root,'order.bnet')]);
+    assert.equal((await tool('network_run',{network:'order.bnet'})).result,'5997');
+    const fileFacts=await tool('network_inspect',{network:'order.bnet',query:'["5997"]'});
+    assert.equal(fileFacts.total,1);
+    await tool('network_propose_integer',{network:'order.bnet',statement,expected_object:expected,value:'5996',candidate:'candidate.bnet'});
+    assert.equal((await tool('network_run',{network:'candidate.bnet'})).result,'-1');
+    assert.equal((await tool('network_run',{network:'order.bnet'})).result,'5997');
+    await tool('network_propose_integer',{network:'order.bnet',statement,expected_object:expected,value:'5996',candidate:'candidate.bnet'},true);
+    assert.deepEqual((await tool('network_list',{})).networks,['candidate.bnet','order','order-v2','order.bnet','other']);
+
     child.stdin.end();
     await new Promise((res,rej)=>{child.once('exit',c=>c===0?res():rej(new Error('MCP exit '+c)));});
     child=null;

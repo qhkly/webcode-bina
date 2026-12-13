@@ -20,10 +20,14 @@ fn main() -> std::process::ExitCode {
 fn cli() -> R<()> {
     let a: Vec<_> = env::args().skip(1).collect();
     if a.len() < 2 {
-        return Err("usage: bina check|run|graph|build <file.bina|file.wml|store-dir> [output]; bina store <file.bina|file.wml> <new-dir>; bina inspect <store-dir>; bina propose-int <store-dir> <statement-id> <expected-object-id> <value> <new-dir>".into());
+        return Err("usage: bina check|run|graph|build <file.bina|file.wml|file.bnet|store-dir> [output]; bina store <file.bina|file.wml> <new-dir>; bina store-file <program> <new.bnet>; bina inspect <store-dir|file.bnet>; bina propose-int <store-dir> <statement-id> <expected-object-id> <value> <new-dir>".into());
     }
     let path = Path::new(&a[1]);
-    let mut world = if path.is_dir() {
+    let is_network_file = path.extension().and_then(|e| e.to_str()) == Some("bnet");
+    let mut world = if is_network_file {
+        let store = Store::open_final_state(path).map_err(|e| e.to_string())?;
+        persist::load(&store).map_err(|e| e.to_string())?
+    } else if path.is_dir() {
         let s = Store::open(path).map_err(|e| format!("{e:?}"))?;
         persist::load(&s).map_err(|e| format!("{e:?}"))?
     } else {
@@ -52,7 +56,7 @@ fn cli() -> R<()> {
                 compiler::source_to_graph(&fs::read_to_string(path).map_err(|e| e.to_string())?)?
             );
         }
-        "inspect" if a.len() == 2 && path.is_dir() => {
+        "inspect" if a.len() == 2 && (path.is_dir() || is_network_file) => {
             let labels = world.label_bindings();
             let mut statements = world.all_statements();
             statements.sort();
@@ -86,7 +90,7 @@ fn cli() -> R<()> {
                 );
             }
         }
-        "propose-int" if a.len() == 6 && path.is_dir() => {
+        "propose-int" if a.len() == 6 && (path.is_dir() || is_network_file) => {
             let statement = NodeId(a[2].parse().map_err(|_| "invalid statement id")?);
             let expected = NodeId(a[3].parse().map_err(|_| "invalid expected object id")?);
             let value: i64 = a[4].parse().map_err(|_| "invalid i64 literal")?;
@@ -122,9 +126,17 @@ fn cli() -> R<()> {
                 .assert_fact_raw(FactSpec::new(f.subject, f.predicate, new).superseding(statement));
             compiler::check_world(&world)?;
             let dest = Path::new(&a[5]);
-            fs::create_dir(dest).map_err(|e| e.to_string())?;
-            let mut store = Store::open(dest).map_err(|e| format!("{e:?}"))?;
-            persist::install(&mut store, &world).map_err(|e| format!("{e:?}"))?;
+            if dest.extension().and_then(|e| e.to_str()) == Some("bnet") {
+                let mut store = Store::in_memory();
+                persist::install(&mut store, &world).map_err(|e| e.to_string())?;
+                store
+                    .save_final_state_if_unchanged(dest, None)
+                    .map_err(|e| e.to_string())?;
+            } else {
+                fs::create_dir(dest).map_err(|e| e.to_string())?;
+                let mut store = Store::open(dest).map_err(|e| format!("{e:?}"))?;
+                persist::install(&mut store, &world).map_err(|e| format!("{e:?}"))?;
+            }
             println!(
                 "candidate checked: fact {} -> {}, subject {}, value {} -> {}",
                 statement.0, added.0, f.subject.0, expected.0, new.0
@@ -132,6 +144,18 @@ fn cli() -> R<()> {
         }
         "check" if a.len() == 2 => println!("OK: {:?}", expr.ty()),
         "run" if a.len() == 2 => println!("{}", expr.run()?),
+        "store-file" if a.len() == 3 => {
+            let dest = Path::new(&a[2]);
+            if dest.extension().and_then(|e| e.to_str()) != Some("bnet") {
+                return Err("final-state output must end in .bnet".into());
+            }
+            let mut store = Store::in_memory();
+            persist::install(&mut store, &world).map_err(|e| e.to_string())?;
+            store
+                .save_final_state_if_unchanged(dest, None)
+                .map_err(|e| e.to_string())?;
+            println!("stored checked final-state graph");
+        }
         "store" if a.len() == 3 && !path.is_dir() => {
             let dest = Path::new(&a[2]);
             fs::create_dir(dest).map_err(|e| e.to_string())?;

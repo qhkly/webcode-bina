@@ -11,13 +11,13 @@ if (!binaryArg || !rootArg) throw new Error('usage: node bina-mcp.mjs <bina exec
 const binary = await realpath(binaryArg);
 const root = await realpath(rootArg);
 const name = value => {
-  if (typeof value !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(value)) throw new Error('invalid network name');
+  if (typeof value !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}(?:\.bnet)?$/.test(value)) throw new Error('invalid network name');
   return value;
 };
 const existing = async value => {
   const path = join(root, name(value));
   const stat = await lstat(path);
-  if (!stat.isDirectory() || stat.isSymbolicLink() || await realpath(path) !== path) throw new Error('network must be a local directory');
+  if (!(path.endsWith('.bnet') ? stat.isFile() : stat.isDirectory()) || stat.isSymbolicLink() || await realpath(path) !== path) throw new Error('network must be a local directory or .bnet file');
   return path;
 };
 const fresh = async value => {
@@ -44,7 +44,7 @@ const tools = [
   {name:'network_run',description:'Interpret a checked graph using the current pure, bounded Bina runtime.',inputSchema:schema({network:text},['network'])}
 ];
 const handlers = {
-  network_list: async () => ({networks:(await readdir(root,{withFileTypes:true})).filter(x=>x.isDirectory() && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(x.name)).map(x=>x.name).sort()}),
+  network_list: async () => ({networks:(await readdir(root,{withFileTypes:true})).filter(x=>(x.name.endsWith('.bnet') ? x.isFile() : x.isDirectory()) && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}(?:\.bnet)?$/.test(x.name)).map(x=>x.name).sort()}),
   network_inspect: async a => {
     const lines=(await call(['inspect',await existing(a.network)])).split('\n');
     const stats=lines.shift();

@@ -259,7 +259,7 @@ impl Parser<'_> {
         let mut name = self.name()?;
         if matches!(
             name.as_str(),
-            "bytes" | "byte_len" | "byte_at" | "byte_concat" | "byte_push"
+            "bytes" | "byte_len" | "byte_at" | "byte_concat" | "byte_push" | "byte_slice"
         ) {
             return Err("reserved byte intrinsic name".into());
         }
@@ -435,7 +435,7 @@ impl Parser<'_> {
                 t if byte_grammar && offset >= 2 && self.tokens[self.pos + offset - 2] == "bytes"
                     && self.tokens[self.pos + offset - 1] == "(" && t.starts_with("0x") => b'H',
                 t if general
-                    && !matches!(t, "let" | "if" | "else" | "bytes" | "byte_len" | "byte_at" | "byte_concat" | "byte_push")
+                    && !matches!(t, "let" | "if" | "else" | "bytes" | "byte_len" | "byte_at" | "byte_concat" | "byte_push" | "byte_slice")
                     && t.as_bytes().first().is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
                     && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
                     && self.tokens.get(self.pos + offset + 1).is_some_and(|t| t == "(") => b'C',
@@ -811,6 +811,16 @@ impl Parser<'_> {
                 self.expect(")")?;
                 self.node("byte_len_op", &[("left", value)])
             }
+            "byte_slice" if self.peek() == "(" => {
+                self.expect("(")?;
+                let value = self.expr(0)?;
+                self.expect(",")?;
+                let start = self.expr(0)?;
+                self.expect(",")?;
+                let end = self.expr(0)?;
+                self.expect(")")?;
+                self.node("byte_slice_op", &[("left", value), ("slice_start", start), ("slice_end", end)])
+            }
             "byte_at" | "byte_concat" | "byte_push" if self.peek() == "(" => {
                 self.expect("(")?;
                 let value = self.expr(0)?;
@@ -1041,6 +1051,9 @@ pub(super) fn graph_from_tokens_audited(
         if p.facts.iter().any(|f| f.ends_with(&format!(" {id}"))) {
             out.push_str(&format!("node {id} label \"{label}\"\n"));
         }
+    }
+    if p.facts.iter().any(|f| f.ends_with(" byte_slice_op")) {
+        out.push_str("node byte_slice_op label \"byte_slice\"\nnode slice_start label \"start\"\nnode slice_end label \"end\"\n");
     }
     for n in p.nodes {
         out.push_str(&n);

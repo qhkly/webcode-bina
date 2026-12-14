@@ -82,6 +82,7 @@ pub(super) enum Expr {
     While(NodeId, Box<Expr>, Box<Expr>, Box<Expr>),
     Bin(Op, Box<Expr>, Box<Expr>),
     ByteLen(Box<Expr>),
+    ByteSlice(Box<Expr>, Box<Expr>, Box<Expr>),
     If(Box<Expr>, Box<Expr>, Box<Expr>),
 }
 #[derive(Clone, Copy, Debug)]
@@ -215,6 +216,7 @@ impl Expr {
             Self::If(..) => "if",
             Self::Bin(..) => "binary",
             Self::ByteLen(..) => "byte_length",
+            Self::ByteSlice(..) => "byte_slice",
         }
     }
     fn collect_nodes(&self, nodes: &mut BTreeMap<NodeId, &'static str>) {
@@ -232,7 +234,7 @@ impl Expr {
                 a.collect_nodes(nodes);
                 b.collect_nodes(nodes);
             }
-            Self::If(a, b, c) | Self::While(_, a, b, c) => {
+            Self::If(a, b, c) | Self::While(_, a, b, c) | Self::ByteSlice(a, b, c) => {
                 a.collect_nodes(nodes);
                 b.collect_nodes(nodes);
                 c.collect_nodes(nodes);
@@ -255,7 +257,7 @@ impl Expr {
                 a.remap_calls(ids)?;
                 b.remap_calls(ids)?;
             }
-            Self::If(a, b, c) | Self::While(_, a, b, c) => {
+            Self::If(a, b, c) | Self::While(_, a, b, c) | Self::ByteSlice(a, b, c) => {
                 a.remap_calls(ids)?;
                 b.remap_calls(ids)?;
                 c.remap_calls(ids)?;
@@ -276,6 +278,7 @@ impl Expr {
             Self::Lit(Val::Bool(_)) => Ty::Bool,
             Self::Lit(Val::Bytes(_)) => Ty::Bytes,
             Self::ByteLen(_) => Ty::Int,
+            Self::ByteSlice(..) => Ty::Bytes,
             Self::Bin(Op::ByteConcat | Op::BytePush, _, _) => Ty::Bytes,
 
             Self::Bin(
@@ -413,6 +416,17 @@ impl Expr {
                 Val::Bytes(b) => Ok(Val::Int(b.as_slice().len() as i64)),
                 _ => Err("expected Bytes".into()),
             },
+            Self::ByteSlice(a, b, c) => {
+                let value = a.eval(env, functions, depth, fuel, debug, profile)?;
+                let start = b.eval(env, functions, depth, fuel, debug, profile)?;
+                let end = c.eval(env, functions, depth, fuel, debug, profile)?;
+                let (Val::Bytes(value), Val::Int(start), Val::Int(end)) = (value, start, end) else {
+                    return Err("invalid byte slice types".into());
+                };
+                let start = usize::try_from(start).map_err(|_| "byte slice out of bounds")?;
+                let end = usize::try_from(end).map_err(|_| "byte slice out of bounds")?;
+                Ok(Val::Bytes(Bytes::new(value.as_slice().get(start..end).ok_or("byte slice out of bounds")?)?))
+            }
             Self::If(c, a, b) => match c.eval(env, functions, depth, fuel, debug, profile)? {
                 Val::Bool(true) => a.eval(env, functions, depth, fuel, debug, profile),
                 Val::Bool(false) => b.eval(env, functions, depth, fuel, debug, profile),
@@ -524,6 +538,7 @@ impl Expr {
             Self::Lit(Val::Bool(n)) => n.to_string(),
             Self::Lit(Val::Bytes(b))=>format!("BinaBytes(vec!{:?})",b.as_slice()),
             Self::ByteLen(a)=>format!("(({}).0.len() as i64)",a.rust_for(native)),
+            Self::ByteSlice(a,b,c)=>format!("{{let bytes={};let start={};let end={};BinaBytes(bytes.0.get(usize::try_from(start).expect(\"byte slice out of bounds\")..usize::try_from(end).expect(\"byte slice out of bounds\")).expect(\"byte slice out of bounds\").to_vec())}}",a.rust_for(native),b.rust_for(native),c.rust_for(native)),
             Self::Bin(Op::ByteConcat,a,b)=>format!("bina_concat({}, {})",a.rust_for(native),b.rust_for(native)),
             Self::Bin(Op::BytePush,a,b)=>format!("bina_concat({}, BinaBytes(vec![u8::try_from({}).expect(\"byte value out of range\")]))",a.rust_for(native),b.rust_for(native)),
             Self::Bin(Op::ByteAt,a,b)=>format!("{{let bytes={};let index={}; *bytes.0.get(usize::try_from(index).expect(\"byte index out of bounds\")).expect(\"byte index out of bounds\") as i64}}",a.rust_for(native),b.rust_for(native)),
@@ -728,7 +743,7 @@ impl Executable {
                 Expr::Located(_, a) | Expr::ByteLen(a) => uses(a),
                 Expr::Call(_, _, args) => args.iter().any(uses),
                 Expr::Let(_, a, b) | Expr::Bin(_, a, b) => uses(a) || uses(b),
-                Expr::If(a, b, c) => uses(a) || uses(b) || uses(c),
+                Expr::If(a, b, c) | Expr::ByteSlice(a, b, c) | Expr::While(_, a, b, c) => uses(a) || uses(b) || uses(c),
                 _ => false,
             }
         }

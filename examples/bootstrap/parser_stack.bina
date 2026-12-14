@@ -1,0 +1,78 @@
+fn stack_rank(c: Int) -> Int {
+    if c == 111 { 1 } else {
+        if c == 97 { 2 } else {
+            if c == 101 || c == 110 { 3 } else {
+                if c == 108 || c == 113 || c == 103 || c == 104 { 4 } else {
+                    if c == 43 || c == 45 { 5 } else { if c == 42 { 6 } else { 0 } }
+                }
+            }
+        }
+    }
+}
+fn stack_atom(c: Int) -> Bool { c == 76 || c == 84 || c == 70 || c == 86 }
+fn stack_state(pos: Int, operand: Int, ops: Bytes, out: Bytes) -> Bytes {
+    byte_concat(byte_push(byte_push(byte_push(bytes(0x),pos),operand),byte_len(ops)),byte_concat(ops,out))
+}
+fn stack_record(out: Bytes, kind: Int, index: Int) -> Bytes {
+    byte_push(byte_push(out,kind),index)
+}
+fn stack_step(tokens: Bytes, state: Bytes) -> Bytes {
+    let pos: Int = byte_at(state,0);
+    let operand: Bool = byte_at(state,1) == 1;
+    let size: Int = byte_at(state,2);
+    let ops: Bytes = byte_slice(state,3,3+size);
+    let out: Bytes = byte_slice(state,3+size,byte_len(state));
+    let end: Int = byte_len(tokens);
+    if pos == end {
+        if operand || size == 0 { bytes(0x) } else {
+            let top: Int = byte_at(ops,size-1);
+            if byte_at(tokens,top) == 40 { bytes(0x) } else {
+                stack_state(pos,0,byte_slice(ops,0,size-1),stack_record(out,0,top))
+            }
+        }
+    } else {
+        let c: Int = byte_at(tokens,pos);
+        if operand {
+            if stack_atom(c) {
+                stack_state(pos+1,0,ops,stack_record(out,0,pos))
+            } else {
+                if c == 40 { stack_state(pos+1,1,byte_push(ops,pos),out) } else {
+                    if c == 45 && pos+1 < end && byte_at(tokens,pos+1) == 76 {
+                        stack_state(pos+2,0,ops,stack_record(out,5,pos))
+                    } else { bytes(0x) }
+                }
+            }
+        } else {
+            if c != 41 && stack_rank(c) == 0 { bytes(0x) } else {
+                if size == 0 {
+                    if c == 41 { bytes(0x) } else { stack_state(pos+1,1,byte_push(ops,pos),out) }
+                } else {
+                    let top: Int = byte_at(ops,size-1);
+                    let top_code: Int = byte_at(tokens,top);
+                    if c == 41 && top_code == 40 {
+                        stack_state(pos+1,0,byte_slice(ops,0,size-1),out)
+                    } else {
+                        if top_code != 40 && (c == 41 || stack_rank(top_code) >= stack_rank(c)) {
+                            stack_state(pos,0,byte_slice(ops,0,size-1),stack_record(out,0,top))
+                        } else {
+                            stack_state(pos+1,1,byte_push(ops,pos),out)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+pub fn parse_expression_v5(tokens: Bytes) -> Bytes {
+    let end: Int = byte_len(tokens);
+    if end == 0 || end > 63 { bytes(0x) } else {
+        let result: Bytes = while state: Bytes = stack_state(0,1,bytes(0x),bytes(0x));
+            byte_len(state) != 0 && (byte_at(state,0) != end || byte_at(state,2) != 0) {
+            stack_step(tokens,state)
+        };
+        if byte_len(result) == 0 { bytes(0x) } else {
+            if byte_at(result,1) != 0 { bytes(0x) } else { byte_slice(result,3,byte_len(result)) }
+        }
+    }
+}
+fn main() -> Bytes { parse_expression_v5(bytes(0x4c2b4c2a4c)) }

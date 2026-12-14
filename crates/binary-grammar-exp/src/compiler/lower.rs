@@ -167,6 +167,15 @@ impl<'a> Lower<'a> {
                 }
                 Ok(Expr::ByteLen(Box::new(a)))
             }
+            "byte_slice" => {
+                let a = self.sub(n, "left", depth)?;
+                let b = self.sub(n, "start", depth)?;
+                let c = self.sub(n, "end", depth)?;
+                if a.ty() != Ty::Bytes || b.ty() != Ty::Int || c.ty() != Ty::Int {
+                    return Err("type error: byte_slice expects Bytes, Int, Int".into());
+                }
+                Ok(Expr::ByteSlice(Box::new(a), Box::new(b), Box::new(c)))
+            }
             "int" => Ok(Expr::Lit(Val::Int(
                 self.label(self.get(n, "value")?)?
                     .parse()

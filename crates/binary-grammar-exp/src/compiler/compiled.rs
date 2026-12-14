@@ -105,6 +105,12 @@ impl Writer {
                 self.u8(8);
                 self.expr(a, depth + 1, budget)?;
             }
+            Expr::ByteSlice(a, b, c) => {
+                self.u8(10);
+                self.expr(a, depth + 1, budget)?;
+                self.expr(b, depth + 1, budget)?;
+                self.expr(c, depth + 1, budget)?;
+            }
             Expr::Ref(id, t) => {
                 self.u8(2);
                 self.id(*id);
@@ -212,7 +218,7 @@ pub(super) fn encode(p: &Executable) -> R<Vec<u8>> {
                 normalize(a, env, next)?;
                 normalize(b, env, next)?;
             }
-            Expr::If(c, a, b) => {
+            Expr::If(c, a, b) | Expr::ByteSlice(c, a, b) => {
                 normalize(c, env, next)?;
                 normalize(a, env, next)?;
                 normalize(b, env, next)?;
@@ -448,6 +454,15 @@ impl<'a> Reader<'a> {
                     return Err("invalid IR loop types".into());
                 }
                 Expr::While(id, Box::new(init), Box::new(condition), Box::new(step))
+            }
+            10 => {
+                let a = self.expr(env, sigs, depth + 1)?;
+                let b = self.expr(env, sigs, depth + 1)?;
+                let c = self.expr(env, sigs, depth + 1)?;
+                if a.ty() != Ty::Bytes || b.ty() != Ty::Int || c.ty() != Ty::Int {
+                    return Err("invalid IR byte slice types".into());
+                }
+                Expr::ByteSlice(Box::new(a), Box::new(b), Box::new(c))
             }
             _ => return Err("unknown IR opcode".into()),
         };

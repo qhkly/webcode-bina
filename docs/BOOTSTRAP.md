@@ -502,3 +502,21 @@ The source differs from the previous revision; these invocation
 counts are not a fixed benchmark. Strict first failure remains
 token 10, expression token budget. Next: explicit parser stack and
 composed expression grammar, without raising VM safeguards.
+
+### Strict parsing of the stack parser source
+
+The Bina scanner and parser_expression.bina now read the full
+parser_stack.bina file using strict mode. Small helpers separate
+operator ranking, stack access, reduction and iteration. Each body
+fits the existing v5 window. byte_slice uses ordinary call records,
+with three arguments checked before emitting the slice node.
+
+The bootstrap_stack integration test compares the graph and compiled
+package against the Rust reference, reloads that package and runs a
+precedence example. It also rejects two- and four-argument slices.
+
+The two parsers are distinct. The stack parser still accepts a subset
+of expressions. Rust still coordinates parsing, validates records,
+builds the graph and checks and compiles it. Long compound bodies
+remain a separate goal. Test them directly without splitting the input
+source or relaxing the existing v5 contract.

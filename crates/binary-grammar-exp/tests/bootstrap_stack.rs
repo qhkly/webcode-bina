@@ -70,3 +70,32 @@ fn explicit_stack_emits_real_postfix_without_recursive_traversal() {
         }
     }
 }
+
+#[test]
+fn bina_reads_stack_parser_source_without_reference_fallback() {
+    let without_main = |s: &'static str| s.rsplit_once("\nfn main(").unwrap().0;
+    let scanner = check_source(&format!("{}\n{}\n{}",
+        without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
+        without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
+        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+    )).unwrap();
+    let parser = check_source(include_str!("../../../examples/bootstrap/parser_expression.bina")).unwrap();
+    let source = include_str!("../../../examples/bootstrap/parser_stack.bina");
+    for text in ["fn main()->Bytes{byte_slice(bytes(0x010203),1,3)}", source] {
+        let (graph, report) = source_to_graph_with_bina_audit(text, &scanner, &parser, true).unwrap();
+        assert!(report.no_reference_fallback());
+        assert_eq!(graph, source_to_graph(text).unwrap());
+        let checked = check_source_with_bina_strict(text, &scanner, &parser).unwrap();
+        let package = compile_package(&checked).unwrap();
+        assert_eq!(package, compile_package(&check_source(text).unwrap()).unwrap());
+        let restored = load_compiled_package(&package).unwrap();
+        if text == source {
+            assert_eq!(restored.call_export("parse_expression_v5", &[bytes(b"L+L*L")]).unwrap(),
+                       bytes(&[0,0,0,2,0,4,0,3,0,1]));
+        }
+    }
+    for bad in ["byte_slice(bytes(0x),0)", "byte_slice(bytes(0x),0,0,0)"] {
+        let text = format!("fn main()->Bytes{{{bad}}}");
+        assert!(source_to_graph_with_bina_audit(&text, &scanner, &parser, true).is_err());
+    }
+}

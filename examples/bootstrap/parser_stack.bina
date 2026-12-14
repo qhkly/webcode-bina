@@ -1,13 +1,13 @@
-fn stack_rank(c: Int) -> Int {
-    if c == 111 { 1 } else {
-        if c == 97 { 2 } else {
-            if c == 101 || c == 110 { 3 } else {
-                if c == 108 || c == 113 || c == 103 || c == 104 { 4 } else {
-                    if c == 43 || c == 45 { 5 } else { if c == 42 { 6 } else { 0 } }
-                }
-            }
-        }
+fn stack_math_rank(c: Int) -> Int {
+    if c == 43 || c == 45 { 5 } else { if c == 42 { 6 } else { 0 } }
+}
+fn stack_compare_rank(c: Int) -> Int {
+    if c == 101 || c == 110 { 3 } else {
+        if c == 108 || c == 113 || c == 103 || c == 104 { 4 } else { stack_math_rank(c) }
     }
+}
+fn stack_rank(c: Int) -> Int {
+    if c == 111 { 1 } else { if c == 97 { 2 } else { stack_compare_rank(c) } }
 }
 fn stack_atom(c: Int) -> Bool { c == 76 || c == 84 || c == 70 || c == 86 }
 fn stack_state(pos: Int, operand: Int, ops: Bytes, out: Bytes) -> Bytes {
@@ -16,63 +16,72 @@ fn stack_state(pos: Int, operand: Int, ops: Bytes, out: Bytes) -> Bytes {
 fn stack_record(out: Bytes, kind: Int, index: Int) -> Bytes {
     byte_push(byte_push(out,kind),index)
 }
-fn stack_step(tokens: Bytes, state: Bytes) -> Bytes {
-    let pos: Int = byte_at(state,0);
-    let operand: Bool = byte_at(state,1) == 1;
-    let size: Int = byte_at(state,2);
-    let ops: Bytes = byte_slice(state,3,3+size);
-    let out: Bytes = byte_slice(state,3+size,byte_len(state));
-    let end: Int = byte_len(tokens);
-    if pos == end {
-        if operand || size == 0 { bytes(0x) } else {
-            let top: Int = byte_at(ops,size-1);
-            if byte_at(tokens,top) == 40 { bytes(0x) } else {
-                stack_state(pos,0,byte_slice(ops,0,size-1),stack_record(out,0,top))
-            }
-        }
-    } else {
-        let c: Int = byte_at(tokens,pos);
-        if operand {
-            if stack_atom(c) {
-                stack_state(pos+1,0,ops,stack_record(out,0,pos))
-            } else {
-                if c == 40 { stack_state(pos+1,1,byte_push(ops,pos),out) } else {
-                    if c == 45 && pos+1 < end && byte_at(tokens,pos+1) == 76 {
-                        stack_state(pos+2,0,ops,stack_record(out,5,pos))
-                    } else { bytes(0x) }
-                }
-            }
-        } else {
-            if c != 41 && stack_rank(c) == 0 { bytes(0x) } else {
-                if size == 0 {
-                    if c == 41 { bytes(0x) } else { stack_state(pos+1,1,byte_push(ops,pos),out) }
-                } else {
-                    let top: Int = byte_at(ops,size-1);
-                    let top_code: Int = byte_at(tokens,top);
-                    if c == 41 && top_code == 40 {
-                        stack_state(pos+1,0,byte_slice(ops,0,size-1),out)
-                    } else {
-                        if top_code != 40 && (c == 41 || stack_rank(top_code) >= stack_rank(c)) {
-                            stack_state(pos,0,byte_slice(ops,0,size-1),stack_record(out,0,top))
-                        } else {
-                            stack_state(pos+1,1,byte_push(ops,pos),out)
-                        }
-                    }
-                }
-            }
-        }
+fn stack_ops(s: Bytes) -> Bytes { byte_slice(s,3,3+byte_at(s,2)) }
+fn stack_out(s: Bytes) -> Bytes { byte_slice(s,3+byte_at(s,2),byte_len(s)) }
+fn stack_top(s: Bytes) -> Int { byte_at(s,2+byte_at(s,2)) }
+fn stack_pop(s: Bytes) -> Bytes { byte_slice(s,3,2+byte_at(s,2)) }
+fn stack_push(s: Bytes) -> Bytes {
+    let pos: Int = byte_at(s,0);
+    stack_state(pos+1,1,byte_push(stack_ops(s),pos),stack_out(s))
+}
+fn stack_emit(s: Bytes) -> Bytes {
+    stack_state(byte_at(s,0),0,stack_pop(s),stack_record(stack_out(s),0,stack_top(s)))
+}
+fn stack_value(s: Bytes, kind: Int, width: Int) -> Bytes {
+    let pos: Int = byte_at(s,0);
+    stack_state(pos+width,0,stack_ops(s),stack_record(stack_out(s),kind,pos))
+}
+fn stack_finish(t: Bytes, s: Bytes) -> Bytes {
+    if byte_at(s,1) == 1 || byte_at(s,2) == 0 { bytes(0x) } else {
+        if byte_at(t,stack_top(s)) == 40 { bytes(0x) } else { stack_emit(s) }
     }
+}
+fn stack_signed(t: Bytes, s: Bytes, pos: Int) -> Bytes {
+    if byte_at(t,pos) == 45 && pos+1 < byte_len(t) && byte_at(t,pos+1) == 76 {
+        stack_value(s,5,2)
+    } else { bytes(0x) }
+}
+fn stack_operand(t: Bytes, s: Bytes, c: Int) -> Bytes {
+    if stack_atom(c) { stack_value(s,0,1) } else {
+        if c == 40 { stack_push(s) } else { stack_signed(t,s,byte_at(s,0)) }
+    }
+}
+fn stack_reduce(s: Bytes, c: Int, top: Int) -> Bytes {
+    if top != 40 && (c == 41 || stack_rank(top) >= stack_rank(c)) {
+        stack_emit(s)
+    } else { stack_push(s) }
+}
+fn stack_nonempty(s: Bytes, c: Int, top: Int) -> Bytes {
+    if c == 41 && top == 40 {
+        stack_state(byte_at(s,0)+1,0,stack_pop(s),stack_out(s))
+    } else { stack_reduce(s,c,top) }
+}
+fn stack_operator(t: Bytes, s: Bytes, c: Int) -> Bytes {
+    if byte_at(s,2) == 0 {
+        if c == 41 { bytes(0x) } else { stack_push(s) }
+    } else { stack_nonempty(s,c,byte_at(t,stack_top(s))) }
+}
+fn stack_token(t: Bytes, s: Bytes, c: Int) -> Bytes {
+    if byte_at(s,1) == 1 { stack_operand(t,s,c) } else {
+        if c != 41 && stack_rank(c) == 0 { bytes(0x) } else { stack_operator(t,s,c) }
+    }
+}
+fn stack_step(t: Bytes, s: Bytes) -> Bytes {
+    let pos: Int = byte_at(s,0);
+    if pos == byte_len(t) { stack_finish(t,s) } else { stack_token(t,s,byte_at(t,pos)) }
+}
+fn stack_pending(s: Bytes, end: Int) -> Bool {
+    byte_len(s) != 0 && (byte_at(s,0) != end || byte_at(s,2) != 0)
+}
+fn stack_run(t: Bytes) -> Bytes {
+    while state: Bytes = stack_state(0,1,bytes(0x),bytes(0x));
+        stack_pending(state,byte_len(t)) { stack_step(t,state) }
+}
+fn stack_result(s: Bytes) -> Bytes {
+    if byte_len(s) == 0 || byte_at(s,1) != 0 { bytes(0x) } else { stack_out(s) }
 }
 pub fn parse_expression_v5(tokens: Bytes) -> Bytes {
     let end: Int = byte_len(tokens);
-    if end == 0 || end > 63 { bytes(0x) } else {
-        let result: Bytes = while state: Bytes = stack_state(0,1,bytes(0x),bytes(0x));
-            byte_len(state) != 0 && (byte_at(state,0) != end || byte_at(state,2) != 0) {
-            stack_step(tokens,state)
-        };
-        if byte_len(result) == 0 { bytes(0x) } else {
-            if byte_at(result,1) != 0 { bytes(0x) } else { byte_slice(result,3,byte_len(result)) }
-        }
-    }
+    if end == 0 || end > 63 { bytes(0x) } else { stack_result(stack_run(tokens)) }
 }
 fn main() -> Bytes { parse_expression_v5(bytes(0x4c2b4c2a4c)) }

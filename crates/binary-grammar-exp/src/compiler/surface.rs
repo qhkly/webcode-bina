@@ -430,6 +430,7 @@ impl Parser<'_> {
                 "false" if general => b'F',
                 "," if general && depth > 0 => b',',
                 "bytes" if byte_grammar && self.tokens.get(self.pos + offset + 1).is_some_and(|t| t == "(") => b'B',
+                "byte_slice" if loop_grammar && self.tokens.get(self.pos + offset + 1).is_some_and(|t| t == "(") => b'C',
                 "byte_len" if byte_grammar && self.tokens.get(self.pos + offset + 1).is_some_and(|t| t == "(") => b'U',
                 "byte_at" | "byte_concat" | "byte_push" if byte_grammar && self.tokens.get(self.pos + offset + 1).is_some_and(|t| t == "(") => b'W',
                 t if byte_grammar && offset >= 2 && self.tokens[self.pos + offset - 2] == "bytes"
@@ -557,6 +558,18 @@ impl Parser<'_> {
                 }
                 let name = self.tokens[self.pos + i].clone();
                 if name == "main" { return Err("main is not callable".into()); }
+                // Slices use the ordinary call grammar, but have a dedicated graph node.
+                if name == "byte_slice" {
+                    if stack.len() != base + 3 || arg_base != base + 2 {
+                        return Err("invalid byte_slice AST arguments".into());
+                    }
+                    let mut args = stack.split_off(base);
+                    let end = args.pop().unwrap();
+                    let start = args.pop().unwrap();
+                    let value = args.pop().unwrap();
+                    stack.push(self.node("byte_slice_op", &[("left", value), ("slice_start", start), ("slice_end", end)]));
+                    continue;
+                }
                 self.calls.insert(name.clone());
                 let args = self.list(stack.split_off(base));
                 stack.push(self.node("call_op", &[("target_role", Self::target(&name)), ("args_role", args)]));

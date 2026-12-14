@@ -139,7 +139,7 @@ pub fn source_to_graph_with_bina_arithmetic(
     surface::graph_from_tokens_with_productions(
         source_tokens_with_bina_lexer(source, scanner)?,
         None,
-        Some(arithmetic),
+        Some((arithmetic, false)),
     )
 }
 pub fn check_source_with_bina_arithmetic(
@@ -149,6 +149,24 @@ pub fn check_source_with_bina_arithmetic(
 ) -> R<Program> {
     check_world(&parse_graph(&source_to_graph_with_bina_arithmetic(
         source, scanner, arithmetic,
+    )?)?)
+}
+/// Opt-in bounded expression production including booleans, comparisons,
+/// signed integer literals and lexical binding references.
+pub fn source_to_graph_with_bina_expression(
+    source: &str, scanner: &Program, expression: &Program,
+) -> R<String> {
+    surface::graph_from_tokens_with_productions(
+        source_tokens_with_bina_lexer(source, scanner)?,
+        None,
+        Some((expression, true)),
+    )
+}
+pub fn check_source_with_bina_expression(
+    source: &str, scanner: &Program, expression: &Program,
+) -> R<Program> {
+    check_world(&parse_graph(&source_to_graph_with_bina_expression(
+        source, scanner, expression,
     )?)?)
 }
 pub fn parse_graph(source: &str) -> R<World> {

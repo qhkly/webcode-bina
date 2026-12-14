@@ -145,3 +145,31 @@ Tests compare the entire graph, checked package bytes, execution and
 diagnostics against the reference compiler, with both source-compiled
 and reloaded arithmetic programs; they also reject invalid AST indexes,
 duplicate indexes, missing nodes and stack underflow.
+
+### Bounded general expression production
+
+The separate parser_expression.bina production extends the arithmetic
+grammar to all eleven binary operators, Boolean literals, lexical
+binding references, and signed integer literals. Its postfix AST uses
+ordinary token indexes and indexes with bit 7 set for a minus followed
+by a numeric literal. Bina decides whether minus is unary or binary,
+and determines the complete expression tree and precedence. The host
+validates both consumed indexes for signed literals, exact token
+coverage and stack shape before graph output; it resolves binding IDs
+and parses i64 values, including the minimum signed integer.
+
+The opt-in source_to_graph_with_bina_expression and checked counterpart
+preserve the existing arithmetic API and default compiler. Calls,
+control flow and binding declarations still use the host grammar;
+known variable references inside eligible expression windows are
+handled by the new production. Unsupported windows, malformed syntax
+and expressions exceeding 15 tokens retain the stage-zero fallback.
+This is a trusted production, not a replacement for type checking or
+a complete self-hosting parser.
+
+Differential tests exercise every pair of the eleven binary operators,
+signed limits, shadowed lexical bindings, short circuiting, invalid
+types and syntax, using source-compiled and reloaded Bina parsers.
+Direct postfix expectations and an intentionally changed Boolean tree
+demonstrate that the Bina production is active. Invalid signed-literal
+markers are rejected.

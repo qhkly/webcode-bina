@@ -175,3 +175,80 @@ fn bina_postfix_drives_real_graph_emission() {
         assert!(source_to_graph_with_bina_arithmetic(&source("2+3*4"), &scanner, &malformed).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn bina_expression_production_handles_typed_atoms_and_all_binary_operators() {
+    use binary_grammar_exp::compiler::{
+        check_source_with_bina_expression, source_to_graph_with_bina_expression,
+    };
+    let without_main = |s: &'static str| s.rsplit_once("\nfn main(").unwrap().0;
+    let scanner = check_source(&format!(
+        "{}\n{}\n{}",
+        without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
+        without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
+        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+    )).unwrap();
+    let parser = check_source(include_str!("../../../examples/bootstrap/parser_expression.bina")).unwrap();
+    let restored = load_compiled_package(&compile_package(&parser).unwrap()).unwrap();
+    let mut cases = vec![
+        source("-9223372036854775808"), source("-9223372036854775809"),
+        source("9223372036854775808"), source("1--2"), source("-2*-3"),
+        source("(-2+3)*4"), source("-0"), source("-(1+2)"), source("--2"),
+        source("1+"), source("1 2"), source("1+(2)(3)"), source("()"),
+        source("1+missing"), source("1+true"), source("1/2"),
+        "fn main() -> Bool { true||false&&false }".into(),
+        "fn main() -> Bool { 1+2*3==7 && 2<=3 || false }".into(),
+        "fn main() -> Bool { 1<2 && 3>2 && 3>=3 }".into(),
+        "fn main() -> Bool { 2!=3 && false==false }".into(),
+        "fn main() -> Bool { false && 9223372036854775807+1==0 }".into(),
+        "fn main() -> Bool { true || 9223372036854775807+1==0 }".into(),
+        "fn main() -> Int { let x: Int = -3; x*x+2 }".into(),
+        "fn main() -> Int { let x: Int = 2; let x: Int = x+1; x*x }".into(),
+        "fn f(x: Int) -> Bool { x>=-1 } fn main() -> Bool { f(-1) }".into(),
+        "fn main() -> Int { if 1+2==3 { 4*5 } else { 6-1 } }".into(),
+        "fn main() -> Bool { true < 1 }".into(),
+    ];
+    for a in ["+", "-", "*", "<", "<=", ">", ">=", "==", "!=", "&&", "||"] {
+        for b in ["+", "-", "*", "<", "<=", ">", ">=", "==", "!=", "&&", "||"] {
+            cases.push(format!("fn main() -> Bool {{ 2 {a} 3 {b} 4 }}"));
+        }
+    }
+    for p in [&parser, &restored] {
+        for text in &cases {
+            assert_eq!(source_to_graph(text), source_to_graph_with_bina_expression(text, &scanner, p), "{text}");
+            match (check_source(text), check_source_with_bina_expression(text, &scanner, p)) {
+                (Ok(a), Ok(b)) => {
+                    assert_eq!(compile_package(&a).unwrap(), compile_package(&b).unwrap(), "{text}");
+                    assert_eq!(a.run(), b.run(), "{text}");
+                }
+                (Err(a), Err(b)) => assert_eq!(a, b, "{text}"),
+                _ => panic!("compiler disagreement: {text}"),
+            }
+        }
+        for (tokens, expected) in [
+            (b"L--L".as_slice(), &[0, 130, 1][..]),
+            (b"ToFaF".as_slice(), &[0, 2, 4, 3, 1][..]),
+            (b"V*V+L".as_slice(), &[0, 2, 1, 4, 3][..]),
+            (b"L+L*LeL".as_slice(), &[0, 2, 4, 3, 1, 6, 5][..]),
+            (b"(-L)".as_slice(), &[129][..]),
+            (b"-V".as_slice(), &[][..]),
+            (b"L+()".as_slice(), &[][..]),
+            (b"LL".as_slice(), &[][..]),
+        ] {
+            let actual = p.call_export("parse_expression", &[Val::Bytes(Bytes::new(tokens).unwrap())]).unwrap();
+            assert_eq!(actual, Val::Bytes(Bytes::new(expected).unwrap()), "{tokens:?}");
+        }
+    }
+    // True||false&&false becomes (true||false)&&false if the
+    // alternative trusted production changes the tree.
+    let alternative = check_source("pub fn parse_expression(t: Bytes) -> Bytes { bytes(0x0002010403) } fn main() -> Int { 0 }").unwrap();
+    assert_eq!(check_source_with_bina_expression("fn main() -> Bool { true||false&&false }", &scanner, &alternative).unwrap().run().unwrap(), Val::Bool(false));
+    for bad in ["0x80", "0x81", "0x8001", "0x01", "0xff"] {
+        let malformed = check_source(&format!("pub fn parse_expression(t: Bytes) -> Bytes {{ bytes({bad}) }} fn main() -> Int {{ 0 }}")).unwrap();
+        if bad == "0x80" {
+            assert_eq!(check_source_with_bina_expression(&source("-2"), &scanner, &malformed).unwrap().run().unwrap(), Val::Int(-2));
+        } else {
+            assert!(source_to_graph_with_bina_expression(&source("-2"), &scanner, &malformed).is_err(), "{bad}");
+        }
+    }
+}

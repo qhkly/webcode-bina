@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 type R<T> = Result<T, String>;
 struct Parser<'a> {
     operators: Option<&'a super::Program>,
-    arithmetic: Option<&'a super::Program>,
+    arithmetic: Option<(&'a super::Program, bool)>,
     tokens: Vec<String>,
     pos: usize,
     nodes: Vec<String>,
@@ -270,7 +270,7 @@ impl Parser<'_> {
     // and validates the returned AST; only Bina chooses its tree structure.
     fn arithmetic_expr(&mut self) -> R<Option<String>> {
         use super::{Bytes, Val};
-        let Some(program) = self.arithmetic else { return Ok(None) };
+        let Some((program, general)) = self.arithmetic else { return Ok(None) };
         if self.depth + 15 >= 100 {
             return Ok(None);
         }
@@ -283,8 +283,19 @@ impl Parser<'_> {
                 "(" => { depth += 1; b'(' }
                 ")" => { depth -= 1; b')' }
                 "+" | "-" | "*" => token.as_bytes()[0],
+                "||" if general => b'o',
+                "&&" if general => b'a',
+                "==" if general => b'e',
+                "!=" if general => b'n',
+                "<" if general => b'l',
+                "<=" if general => b'q',
+                ">" if general => b'g',
+                ">=" if general => b'h',
+                "true" if general => b'T',
+                "false" if general => b'F',
                 t if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())
-                    && t.parse::<i64>().is_ok() => b'L',
+                    && (general || t.parse::<i64>().is_ok()) => b'L',
+                t if general && self.bindings.iter().any(|(name, _)| name == t) => b'V',
                 _ => return Ok(None),
             };
             encoded.push(code);
@@ -295,7 +306,7 @@ impl Parser<'_> {
         if encoded.is_empty() || depth != 0 {
             return Ok(None);
         }
-        let ast = match program.call_export("parse_arithmetic", &[Val::Bytes(Bytes::new(&encoded)?)])? {
+        let ast = match program.call_export(if general { "parse_expression" } else { "parse_arithmetic" }, &[Val::Bytes(Bytes::new(&encoded)?)])? {
             Val::Bytes(value) => value.as_slice().to_vec(),
             _ => return Err("arithmetic production must return Bytes".into()),
         };
@@ -304,35 +315,61 @@ impl Parser<'_> {
             return Ok(None);
         }
         let expected = encoded.iter().filter(|&&c| c != b'(' && c != b')').count();
-        if ast.len() != expected {
+        if ast.len() > expected || (!general && ast.len() != expected) {
             return Err("invalid arithmetic AST size".into());
         }
         let mut used = BTreeSet::new();
         let mut stack = Vec::new();
         for index in ast {
-            let index = usize::from(index);
+            let signed = general && index >= 128;
+            let index = usize::from(if signed { index - 128 } else { index });
             let Some(&code) = encoded.get(index) else {
                 return Err("invalid arithmetic AST index".into());
             };
             if !used.insert(index) {
                 return Err("duplicate arithmetic AST index".into());
             }
+            if signed {
+                if code != b'-' || encoded.get(index + 1) != Some(&b'L')
+                    || !used.insert(index + 1) {
+                    return Err("invalid signed AST literal".into());
+                }
+                let literal = format!("-{}", self.tokens[self.pos + index + 1])
+                    .parse::<i64>().map_err(|_| "expected signed i64")?.to_string();
+                stack.push(self.literal(&literal, "int"));
+                continue;
+            }
             match code {
+                b'T' | b'F' if general => {
+                    stack.push(self.literal(if code == b'T' { "true" } else { "false" }, "bool"));
+                }
+                b'V' if general => {
+                    let name = &self.tokens[self.pos + index];
+                    let binding = self.bindings.iter().rev()
+                        .find(|(n, _)| n == name).map(|(_, id)| id.clone())
+                        .ok_or_else(|| format!("unknown variable {name}"))?;
+                    stack.push(self.node("refop", &[("binding_role", binding)]));
+                }
                 b'L' => {
                     let literal = self.tokens[self.pos + index].parse::<i64>()
-                        .map_err(|_| "invalid arithmetic literal")?.to_string();
+                        .map_err(|_| format!("unknown variable {}", self.tokens[self.pos + index]))?.to_string();
                     stack.push(self.literal(&literal, "int"));
                 }
-                b'+' | b'-' | b'*' => {
+                b'+' | b'-' | b'*' | b'o' | b'a' | b'e' | b'n' | b'l' | b'q' | b'g' | b'h' => {
                     let right = stack.pop().ok_or("invalid arithmetic AST stack")?;
                     let left = stack.pop().ok_or("invalid arithmetic AST stack")?;
-                    let op = match code { b'+' => "add", b'-' => "sub", _ => "mul" };
+                    let op = match code {
+                        b'+' => "add", b'-' => "sub", b'*' => "mul",
+                        b'o' => "or", b'a' => "and", b'e' => "eq", b'n' => "ne",
+                        b'l' => "lt", b'q' => "le", b'g' => "gt", b'h' => "ge",
+                        _ => unreachable!(),
+                    };
                     stack.push(self.node(op, &[("left", left), ("right", right)]));
                 }
                 _ => return Err("invalid arithmetic AST token".into()),
             }
         }
-        if stack.len() != 1 {
+        if stack.len() != 1 || used.len() != expected {
             return Err("invalid arithmetic AST root".into());
         }
         self.pos += encoded.len();
@@ -559,7 +596,7 @@ pub(super) fn graph_from_tokens_with_operators(
 pub(super) fn graph_from_tokens_with_productions(
     tokens: Vec<String>,
     operators: Option<&super::Program>,
-    arithmetic: Option<&super::Program>,
+    arithmetic: Option<(&super::Program, bool)>,
 ) -> R<String> {
     if tokens.len() > 4096 {
         return Err("token budget exceeded".into());

@@ -134,6 +134,13 @@ impl Writer {
                 self.expr(a, depth + 1, budget)?;
                 self.expr(b, depth + 1, budget)?;
             }
+            Expr::While(id, init, condition, step) => {
+                self.u8(9);
+                self.id(*id);
+                self.expr(init, depth + 1, budget)?;
+                self.expr(condition, depth + 1, budget)?;
+                self.expr(step, depth + 1, budget)?;
+            }
             Expr::If(c, a, b) => {
                 self.u8(6);
                 self.expr(c, depth + 1, budget)?;
@@ -189,6 +196,16 @@ pub(super) fn encode(p: &Executable) -> R<Vec<u8>> {
                 *next += 1;
                 env.insert(old, *id);
                 normalize(b, env, next)?;
+                env.remove(&old);
+            }
+            Expr::While(id, init, condition, step) => {
+                normalize(init, env, next)?;
+                let old = *id;
+                *id = NodeId(*next);
+                *next += 1;
+                env.insert(old, *id);
+                normalize(condition, env, next)?;
+                normalize(step, env, next)?;
                 env.remove(&old);
             }
             Expr::Bin(_, a, b) => {
@@ -418,6 +435,19 @@ impl<'a> Reader<'a> {
                     return Err("expected Bytes in IR length".into());
                 }
                 Expr::ByteLen(Box::new(a))
+            }
+            9 => {
+                let id = self.id()?;
+                let init = self.expr(env, sigs, depth + 1)?;
+                if env.contains_key(&id) { return Err("duplicate IR binding".into()); }
+                env.insert(id, init.ty());
+                let condition = self.expr(env, sigs, depth + 1)?;
+                let step = self.expr(env, sigs, depth + 1)?;
+                env.remove(&id);
+                if condition.ty() != Ty::Bool || step.ty() != init.ty() {
+                    return Err("invalid IR loop types".into());
+                }
+                Expr::While(id, Box::new(init), Box::new(condition), Box::new(step))
             }
             _ => return Err("unknown IR opcode".into()),
         };

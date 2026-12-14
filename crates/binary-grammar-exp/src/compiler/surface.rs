@@ -718,6 +718,51 @@ impl Parser<'_> {
                     ],
                 )
             }
+            "while" if self.tokens.get(self.pos + 1).is_some_and(|t| t == ":") => {
+                let name = self.take()?;
+                if !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                    || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    || [
+                        "let", "if", "else", "true", "false", "fn", "main", "Int", "Bool",
+                    ]
+                    .contains(&name.as_str())
+                {
+                    return Err("invalid variable name".into());
+                }
+                self.expect(":")?;
+                let ty = match self.take()?.as_str() {
+                    "Int" => "type_int",
+                    "Bool" => "type_bool",
+                    "Bytes" => "type_bytes",
+                    _ => return Err("unknown variable type".into()),
+                };
+                self.expect("=")?;
+                let init = self.expr(0)?;
+                self.expect(";")?;
+                let binding = format!("binding{}", self.nodes.len());
+                self.nodes
+                    .push(format!("node {binding} label \"variable:{name}\""));
+                self.facts.push(format!("{binding} type_role {ty}"));
+                self.bindings.push((name, binding.clone()));
+                let parts = (|| -> R<(String, String)> {
+                    let condition = self.expr(0)?;
+                    self.expect("{")?;
+                    let step = self.expr(0)?;
+                    self.expect("}")?;
+                    Ok((condition, step))
+                })();
+                self.bindings.pop();
+                let (condition, step) = parts?;
+                self.node(
+                    "whileop",
+                    &[
+                        ("binding_role", binding),
+                        ("init_role", init),
+                        ("condition", condition),
+                        ("body", step),
+                    ],
+                )
+            }
             "if" => {
                 let c = self.expr(0)?;
                 self.expect("{")?;
@@ -974,6 +1019,7 @@ pub(super) fn graph_from_tokens_audited(
     }
     // Preserve the canonical graph of existing scalar-only programs.
     for (id, label) in [
+        ("whileop", "while"),
         ("type_bytes", "BytesType"),
         ("bytes_lit", "bytes"),
         ("byte_len_op", "byte_length"),

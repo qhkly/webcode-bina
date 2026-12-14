@@ -1,0 +1,13 @@
+pub fn scan(input: Bytes) -> Int {
+    while position: Int = 0; position < byte_len(input) {
+        position + 1
+    }
+}
+pub fn scan_until(input: Bytes, delimiter: Int) -> Int {
+    while position: Int = 0; position < byte_len(input) && byte_at(input, position) != delimiter {
+        position + 1
+    }
+}
+fn main() -> Int {
+    while position: Int = 0; position < 1000 { position + 1 }
+}

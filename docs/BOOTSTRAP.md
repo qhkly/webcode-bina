@@ -400,3 +400,46 @@ counts are not a fixed benchmark or a completion percentage.
 Next: remove context-dependent token classification of embedded
 let/if and redesign expression traversal for large composed bodies
 with a bounded explicit parser state.
+
+
+### Bootstrap foundation: bounded local state loops
+
+Freeze the mixed frontend baseline at 1e6a518 (101 passing tests).
+Rather than raising parser token limits again, add the smallest
+control-flow primitive needed for scanning and explicit parser state.
+The contextual while expression is:
+
+    while state: Int = initial; condition { next_state }
+
+The initializer is evaluated once in the enclosing scope. The typed
+local state is visible in the Boolean condition and update expression;
+each successful iteration replaces the state with a value of its
+declared type. When the condition becomes false, the state is returned.
+The state is not visible outside the loop. Int, Bool and Bytes work.
+No general mutable globals, garbage collector or external store is
+introduced. Existing uses of while as a function or binding name remain
+valid.
+
+The graph uses the while operation with binding, init, condition and
+body edges in the same Node/Link model. Checked IR opcode 9 validates
+types and binding scope on load. Interpreter and native output share
+the existing fuel counter; each successful iteration consumes one unit.
+The call-depth guard and fuel limit remain unchanged. Older programs
+retain their original graph and compiled opcode layout; older readers
+reject the new opcode rather than treating it as a previous operation.
+
+examples/bootstrap/loop_scan.bina demonstrates actual byte scanning,
+including stopping on a delimiter or at end of input. Tests cover
+2,048 iterations without recursive call-stack growth, zero iterations,
+scope shadowing, nested loops, byte state, package roundtrip, invalid
+types and shared budget exhaustion. Standalone native builds and
+budget failure are verified. The test also exposed and fixed an
+existing Rust codegen cast-parenthesization defect in byte_len
+comparisons.
+
+The new syntax is currently parsed by the seed Rust compiler, not
+the strict Bina frontend. This is a deliberate foundation change,
+not additional self-hosting coverage. Next: use this primitive to
+replace recursive scanning in the Bina parser and design an explicit
+parser work stack with bounded state; then add minimal graph and IO
+interfaces for the compiler pipeline. Preserve the strict audit.

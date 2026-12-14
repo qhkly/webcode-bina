@@ -79,6 +79,7 @@ pub(super) enum Expr {
     Ref(NodeId, Ty),
     Call(NodeId, Ty, Vec<Expr>),
     Let(NodeId, Box<Expr>, Box<Expr>),
+    While(NodeId, Box<Expr>, Box<Expr>, Box<Expr>),
     Bin(Op, Box<Expr>, Box<Expr>),
     ByteLen(Box<Expr>),
     If(Box<Expr>, Box<Expr>, Box<Expr>),
@@ -209,6 +210,7 @@ impl Expr {
             Self::Call(..) => "call",
             Self::Ref(..) => "reference",
             Self::Let(..) => "let",
+            Self::While(..) => "while",
             Self::Lit(..) => "literal",
             Self::If(..) => "if",
             Self::Bin(..) => "binary",
@@ -230,7 +232,7 @@ impl Expr {
                 a.collect_nodes(nodes);
                 b.collect_nodes(nodes);
             }
-            Self::If(a, b, c) => {
+            Self::If(a, b, c) | Self::While(_, a, b, c) => {
                 a.collect_nodes(nodes);
                 b.collect_nodes(nodes);
                 c.collect_nodes(nodes);
@@ -253,7 +255,7 @@ impl Expr {
                 a.remap_calls(ids)?;
                 b.remap_calls(ids)?;
             }
-            Self::If(a, b, c) => {
+            Self::If(a, b, c) | Self::While(_, a, b, c) => {
                 a.remap_calls(ids)?;
                 b.remap_calls(ids)?;
                 c.remap_calls(ids)?;
@@ -269,6 +271,7 @@ impl Expr {
             Self::Ref(_, ty) => *ty,
             Self::Call(_, ty, _) => *ty,
             Self::Let(_, _, body) => body.ty(),
+            Self::While(_, init, _, _) => init.ty(),
             Self::Lit(Val::Int(_)) => Ty::Int,
             Self::Lit(Val::Bool(_)) => Ty::Bool,
             Self::Lit(Val::Bytes(_)) => Ty::Bytes,
@@ -383,6 +386,28 @@ impl Expr {
                 env.remove(id);
                 result
             }
+            Self::While(id, init, condition, step) => {
+                let value = init.eval(env, functions, depth, fuel, debug, profile)?;
+                if env.contains_key(id) {
+                    return Err("duplicate active binding".into());
+                }
+                env.insert(*id, value);
+                let result = (|| -> R<Val> {
+                    loop {
+                        match condition.eval(env, functions, depth, fuel, debug, profile)? {
+                            Val::Bool(false) => return env.get(id).cloned().ok_or("unbound loop state".into()),
+                            Val::Bool(true) => {}
+                            _ => return Err("invalid loop condition".into()),
+                        }
+                        if *fuel == 0 { return Err("loop budget exceeded".into()); }
+                        *fuel -= 1;
+                        let next = step.eval(env, functions, depth, fuel, debug, profile)?;
+                        env.insert(*id, next);
+                    }
+                })();
+                env.remove(id);
+                result
+            }
             Self::Lit(v) => Ok(v.clone()),
             Self::ByteLen(a) => match a.eval(env, functions, depth, fuel, debug, profile)? {
                 Val::Bytes(b) => Ok(Val::Int(b.as_slice().len() as i64)),
@@ -491,10 +516,14 @@ impl Expr {
                 init.rust_for(native),
                 body.rust_for(native)
             ),
+            Self::While(id, init, condition, step) => format!(
+                "{{ let mut binding_{0} = {1}; while {2} {{ if *fuel == 0 {{ panic!(\"loop budget exceeded\"); }} *fuel -= 1; binding_{0} = {3}; }} binding_{0} }}",
+                id.0, init.rust_for(native), condition.rust_for(native), step.rust_for(native)
+            ),
             Self::Lit(Val::Int(n)) => format!("({n}i64)"),
             Self::Lit(Val::Bool(n)) => n.to_string(),
             Self::Lit(Val::Bytes(b))=>format!("BinaBytes(vec!{:?})",b.as_slice()),
-            Self::ByteLen(a)=>format!("({}).0.len() as i64",a.rust_for(native)),
+            Self::ByteLen(a)=>format!("(({}).0.len() as i64)",a.rust_for(native)),
             Self::Bin(Op::ByteConcat,a,b)=>format!("bina_concat({}, {})",a.rust_for(native),b.rust_for(native)),
             Self::Bin(Op::BytePush,a,b)=>format!("bina_concat({}, BinaBytes(vec![u8::try_from({}).expect(\"byte value out of range\")]))",a.rust_for(native),b.rust_for(native)),
             Self::Bin(Op::ByteAt,a,b)=>format!("{{let bytes={};let index={}; *bytes.0.get(usize::try_from(index).expect(\"byte index out of bounds\")).expect(\"byte index out of bounds\") as i64}}",a.rust_for(native),b.rust_for(native)),

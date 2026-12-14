@@ -8,3 +8,23 @@ Expressions: signed decimal i64 literals, true/false, parentheses, +, -, *, ==, 
 `bina check` validates the supported graph and inferred result type. `bina run` interprets it. `bina graph` emits WML from source. `bina store` installs a checked graph into a new directory. `bina build` emits a host native executable using rustc. The CLI refuses an existing output file. Graph export is an interchange view; facts are encoded using existing nodes and unlabeled directed links. Scope is not an access-control or isolation boundary.
 
 Not supported: general function definitions/calls, loops, closures, mutable variables, strings, classes, packages, effects, FFI, MCP or round-trip source edits. No stable syntax/ABI promise in alpha.1.
+
+
+### Local state loop
+
+A loop is an expression, with a typed state, initializer, Boolean
+condition and next-state expression:
+
+    fn main() -> Int {
+        while n: Int = 0; n < 1000 { n + 1 }
+    }
+
+The result is 1000. The initializer sees the outer scope; the
+condition and update see the local state. The update must return the
+same type as the state (Int, Bool or Bytes). If the condition is
+initially false, the initializer is the result. The state does not
+escape its lexical scope. Iterations consume the shared execution
+fuel, and exceeding the budget fails instead of running forever.
+The seed compiler, checked package interpreter and standalone native
+backend support this expression; strict bootstrap grammar support
+is pending.

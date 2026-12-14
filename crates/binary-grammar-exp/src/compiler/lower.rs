@@ -208,6 +208,34 @@ impl<'a> Lower<'a> {
                 self.bindings.remove(&id);
                 Ok(Expr::Let(id, Box::new(init), Box::new(body?)))
             }
+            "while" => {
+                let id = self.get(n, "binding")?;
+                let ty = match self.label(self.get(id, "type")?)?.as_str() {
+                    "IntType" => Ty::Int,
+                    "BoolType" => Ty::Bool,
+                    "BytesType" => Ty::Bytes,
+                    _ => return Err("unknown binding type".into()),
+                };
+                let init = self.sub(n, "init", depth)?;
+                if init.ty() != ty {
+                    return Err("type error: variable initializer".into());
+                }
+                if self.bindings.contains_key(&id) {
+                    return Err("duplicate active binding identity".into());
+                }
+                self.bindings.insert(id, ty);
+                let parts = (|| -> R<(Expr, Expr)> {
+                    let condition = self.sub(n, "condition", depth)?;
+                    let step = self.sub(n, "body", depth)?;
+                    if condition.ty() != Ty::Bool || step.ty() != ty {
+                        return Err("type error: invalid while condition or state update".into());
+                    }
+                    Ok((condition, step))
+                })();
+                self.bindings.remove(&id);
+                let (condition, step) = parts?;
+                Ok(Expr::While(id, Box::new(init), Box::new(condition), Box::new(step)))
+            }
             "call" => {
                 let id = self.get(n, "target")?;
                 if id == self.resolve("main")? {

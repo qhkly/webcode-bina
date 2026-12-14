@@ -129,6 +129,28 @@ pub fn check_source_with_bina_frontend(
         source, scanner, operators,
     )?)?)
 }
+/// Opt-in bootstrap of complete bounded arithmetic productions. Bina
+/// selects AST shape; the host emits graph nodes directly from postfix.
+pub fn source_to_graph_with_bina_arithmetic(
+    source: &str,
+    scanner: &Program,
+    arithmetic: &Program,
+) -> R<String> {
+    surface::graph_from_tokens_with_productions(
+        source_tokens_with_bina_lexer(source, scanner)?,
+        None,
+        Some(arithmetic),
+    )
+}
+pub fn check_source_with_bina_arithmetic(
+    source: &str,
+    scanner: &Program,
+    arithmetic: &Program,
+) -> R<Program> {
+    check_world(&parse_graph(&source_to_graph_with_bina_arithmetic(
+        source, scanner, arithmetic,
+    )?)?)
+}
 pub fn parse_graph(source: &str) -> R<World> {
     Ok(wml::compile(source).map_err(|e| format!("{e:?}"))?.world)
 }

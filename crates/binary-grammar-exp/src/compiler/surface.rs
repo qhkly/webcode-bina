@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 type R<T> = Result<T, String>;
 struct Parser<'a> {
     operators: Option<&'a super::Program>,
+    arithmetic: Option<&'a super::Program>,
     tokens: Vec<String>,
     pos: usize,
     nodes: Vec<String>,
@@ -265,7 +266,84 @@ impl Parser<'_> {
         self.depth -= 1;
         result
     }
+    // A narrow optional production. The host selects a bounded token window
+    // and validates the returned AST; only Bina chooses its tree structure.
+    fn arithmetic_expr(&mut self) -> R<Option<String>> {
+        use super::{Bytes, Val};
+        let Some(program) = self.arithmetic else { return Ok(None) };
+        if self.depth + 15 >= 100 {
+            return Ok(None);
+        }
+        let mut encoded = Vec::new();
+        let mut depth = 0usize;
+        for token in &self.tokens[self.pos..] {
+            let code = match token.as_str() {
+                ")" if depth == 0 => break,
+                "}" | "{" | ";" | "," if depth == 0 => break,
+                "(" => { depth += 1; b'(' }
+                ")" => { depth -= 1; b')' }
+                "+" | "-" | "*" => token.as_bytes()[0],
+                t if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())
+                    && t.parse::<i64>().is_ok() => b'L',
+                _ => return Ok(None),
+            };
+            encoded.push(code);
+            if encoded.len() > 15 {
+                return Ok(None);
+            }
+        }
+        if encoded.is_empty() || depth != 0 {
+            return Ok(None);
+        }
+        let ast = match program.call_export("parse_arithmetic", &[Val::Bytes(Bytes::new(&encoded)?)])? {
+            Val::Bytes(value) => value.as_slice().to_vec(),
+            _ => return Err("arithmetic production must return Bytes".into()),
+        };
+        // Empty means unsupported/invalid; preserve stage-zero diagnostics.
+        if ast.is_empty() {
+            return Ok(None);
+        }
+        let expected = encoded.iter().filter(|&&c| c != b'(' && c != b')').count();
+        if ast.len() != expected {
+            return Err("invalid arithmetic AST size".into());
+        }
+        let mut used = BTreeSet::new();
+        let mut stack = Vec::new();
+        for index in ast {
+            let index = usize::from(index);
+            let Some(&code) = encoded.get(index) else {
+                return Err("invalid arithmetic AST index".into());
+            };
+            if !used.insert(index) {
+                return Err("duplicate arithmetic AST index".into());
+            }
+            match code {
+                b'L' => {
+                    let literal = self.tokens[self.pos + index].parse::<i64>()
+                        .map_err(|_| "invalid arithmetic literal")?.to_string();
+                    stack.push(self.literal(&literal, "int"));
+                }
+                b'+' | b'-' | b'*' => {
+                    let right = stack.pop().ok_or("invalid arithmetic AST stack")?;
+                    let left = stack.pop().ok_or("invalid arithmetic AST stack")?;
+                    let op = match code { b'+' => "add", b'-' => "sub", _ => "mul" };
+                    stack.push(self.node(op, &[("left", left), ("right", right)]));
+                }
+                _ => return Err("invalid arithmetic AST token".into()),
+            }
+        }
+        if stack.len() != 1 {
+            return Err("invalid arithmetic AST root".into());
+        }
+        self.pos += encoded.len();
+        Ok(stack.pop())
+    }
     fn inner(&mut self, min: u8) -> R<String> {
+        if min == 0 {
+            if let Some(root) = self.arithmetic_expr()? {
+                return Ok(root);
+            }
+        }
         let t = self.take()?;
         let mut a = match t.as_str() {
             "(" => {
@@ -476,11 +554,19 @@ pub(super) fn graph_from_tokens_with_operators(
     tokens: Vec<String>,
     operators: Option<&super::Program>,
 ) -> R<String> {
+    graph_from_tokens_with_productions(tokens, operators, None)
+}
+pub(super) fn graph_from_tokens_with_productions(
+    tokens: Vec<String>,
+    operators: Option<&super::Program>,
+    arithmetic: Option<&super::Program>,
+) -> R<String> {
     if tokens.len() > 4096 {
         return Err("token budget exceeded".into());
     }
     let mut p = Parser {
         operators,
+        arithmetic,
         tokens,
         pos: 0,
         nodes: vec![],

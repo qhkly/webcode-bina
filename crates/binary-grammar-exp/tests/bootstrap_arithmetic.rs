@@ -118,3 +118,60 @@ fn bina_arithmetic_production_matches_canonical_graph_and_execution() {
         }
     }
 }
+
+#[test]
+fn bina_postfix_drives_real_graph_emission() {
+    use binary_grammar_exp::compiler::{
+        check_source_with_bina_arithmetic, source_to_graph_with_bina_arithmetic,
+    };
+    let without_main = |s: &'static str| s.rsplit_once("\nfn main(").unwrap().0;
+    let scanner = check_source(&format!(
+        "{}\n{}\n{}",
+        without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
+        without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
+        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+    )).unwrap();
+    let program = check_source(SOURCE).unwrap();
+    let package = compile_package(&program).unwrap();
+    let restored = load_compiled_package(&package).unwrap();
+    let mut cases = vec![
+        source("42"), source("2+3*4"), source("10-3-2"),
+        source("(2+3)*4"), source("1+2+3+4+5+6+7+8"),
+        source("1+2+3+4+5+6+7+8+9"),
+        source("9223372036854775807+1"), source("1+-2"),
+        source("1+"), source("1 2"), source("()"), source("(1+2"),
+        source("true+2"), source("1/2"),
+        "fn main() -> Int { let x: Int = 1+2*3; x+4 }".into(),
+        "fn main() -> Int { if 1+2==3 { 4*5 } else { 6-1 } }".into(),
+        "fn f(x: Int) -> Int { x } fn main() -> Int { f(2+3*4) }".into(),
+        "fn main() -> Bool { (1+2)*3==9 && true }".into(),
+    ];
+    for a in ["+", "-", "*"] {
+        for b in ["+", "-", "*"] {
+            cases.push(source(&format!("2{a}3{b}4")));
+            cases.push(source(&format!("(2{a}3){b}4")));
+            cases.push(source(&format!("2{a}(3{b}4)")));
+        }
+    }
+    for parser in [&program, &restored] {
+        for text in &cases {
+            assert_eq!(source_to_graph(text), source_to_graph_with_bina_arithmetic(text, &scanner, parser), "{text}");
+            match (check_source(text), check_source_with_bina_arithmetic(text, &scanner, parser)) {
+                (Ok(a), Ok(b)) => {
+                    assert_eq!(compile_package(&a).unwrap(), compile_package(&b).unwrap(), "{text}");
+                    assert_eq!(a.run(), b.run(), "{text}");
+                }
+                (Err(a), Err(b)) => assert_eq!(a, b, "{text}"),
+                _ => panic!("compiler disagreement: {text}"),
+            }
+        }
+    }
+    // The alternative production returns a different structurally valid
+    // postfix for 2+3*4. If the host re-parsed the original, it would be 14.
+    let alternative = check_source("pub fn parse_arithmetic(t: Bytes) -> Bytes { bytes(0x0002010403) } fn main() -> Int { 0 }").unwrap();
+    assert_eq!(check_source_with_bina_arithmetic(&source("2+3*4"), &scanner, &alternative).unwrap().run().unwrap(), Val::Int(20));
+    for bad in ["0x0002010404", "0x0002010409", "0x00", "0x0100020403"] {
+        let malformed = check_source(&format!("pub fn parse_arithmetic(t: Bytes) -> Bytes {{ bytes({bad}) }} fn main() -> Int {{ 0 }}")).unwrap();
+        assert!(source_to_graph_with_bina_arithmetic(&source("2+3*4"), &scanner, &malformed).is_err(), "{bad}");
+    }
+}

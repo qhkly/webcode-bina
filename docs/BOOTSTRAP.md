@@ -121,3 +121,27 @@ Next: use this validated AST directly for graph emission in an opt-in
 compiler path, broaden grammar and token representation incrementally,
 and retain reference compiler tests. Avoid pretending this subset
 constitutes complete compiler self-hosting.
+
+### Direct arithmetic AST emission
+
+The opt-in compiler API source_to_graph_with_bina_arithmetic (and its
+checked counterpart) uses the Bina scanner and Bina arithmetic
+production. At eligible expression boundaries the host encodes a
+complete window of at most 15 arithmetic tokens. For a nonempty Bina
+postfix result, it validates length, unique in-range token indexes,
+token kinds, stack arity and single root, and emits the graph directly.
+It no longer reconstructs source text or calls the reference parser for
+that accepted production. The trusted production determines AST shape;
+an alternative result makes 2+3*4 evaluate to 20 instead of 14.
+
+The default compiler is unchanged. Unsupported windows, an empty
+production result and depth/budget boundaries use the reference parser
+to retain syntax coverage and diagnostics. Malformed nonempty output
+or a wrong return type fails closed. The adapter validates structural
+integrity, not equivalence to the reference grammar; the Bina parser
+must be trusted. This is not a fully Bina-owned frontend or a sandbox.
+
+Tests compare the entire graph, checked package bytes, execution and
+diagnostics against the reference compiler, with both source-compiled
+and reloaded arithmetic programs; they also reject invalid AST indexes,
+duplicate indexes, missing nodes and stack underflow.

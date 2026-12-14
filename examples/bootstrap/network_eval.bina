@@ -1,0 +1,105 @@
+fn record(tag: Int, node: Int, env: Int) -> Bytes {
+    byte_push(byte_push(byte_push(bytes(0x),tag),node),env)
+}
+
+fn lookup(s: Bytes, binder: Int) -> Bytes {
+    let index: Int = while i: Int = byte_at(s,2); i > 0 && byte_at(s,4*i+1) != binder {
+        byte_at(s,4*i)
+    };
+    if index == 0 { bytes(0x) } else {
+        byte_concat(bytes(0x01),byte_slice(s,4*index+2,4*index+4))
+    }
+}
+
+fn slot(g: Bytes, node: Int) -> Int {
+    let a: Int = byte_at(g,3*node-2);
+    let b: Int = byte_at(g,3*node-1);
+    if a == 0 || a == b || 3*a > byte_len(g) || 3*b > byte_len(g) { 0 } else {
+        if a == node { 0-b } else {
+            if b == node { 0-a } else { if b == 0 { a } else { 0 } }
+        }
+    }
+}
+
+fn start_call(g: Bytes, s: Bytes, a: Int, b: Int) -> Bytes {
+    let left: Int = slot(g,a);
+    let right: Int = slot(g,b);
+    let scope: Int = byte_at(s,2);
+    if left == 0 || right == 0 || (left < 0) == (right < 0) { bytes(0x) } else {
+        let fun: Int = if left > 0 { left } else { right };
+        let arg: Int = if left < 0 { 0-left } else { 0-right };
+        byte_concat(record(0,fun,scope),byte_concat(byte_slice(s,3,byte_len(s)),record(0,arg,scope)))
+    }
+}
+
+fn evaluate(g: Bytes, s: Bytes) -> Bytes {
+    let node: Int = byte_at(s,1);
+    let a: Int = byte_at(g,3*node-2);
+    let b: Int = byte_at(g,3*node-1);
+    if a == 0 || a == b || 3*a > byte_len(g) || 3*b > byte_len(g) { bytes(0x) } else {
+        if a == node || b == node {
+            let value: Bytes = lookup(s,if a == node { b } else { a });
+            if byte_len(value) == 0 { bytes(0x) } else {
+                byte_concat(value,byte_slice(s,3,byte_len(s)))
+            }
+        } else {
+            if b == 0 { byte_concat(bytes(0x01),byte_slice(s,1,byte_len(s))) }
+            else { start_call(g,s,a,b) }
+        }
+    }
+}
+
+fn apply_value(g: Bytes, s: Bytes, top: Int, fun: Int, scope: Int, arg: Int, saved: Int) -> Bytes {
+    let size: Int = byte_at(s,3);
+    if fun == 0 {
+        if scope == 255 && arg == 0 && saved < 254 {
+            byte_concat(byte_push(bytes(0x0100),saved+1),byte_slice(s,3,top))
+        } else { bytes(0x) }
+    } else {
+        if size == 255 { bytes(0x) } else {
+            let end: Int = 4+4*size;
+            let header: Bytes = byte_push(record(0,byte_at(g,3*fun-2),size+1),size+1);
+            let binding: Bytes = byte_push(record(scope,fun,arg),saved);
+            byte_concat(byte_concat(header,byte_slice(s,4,end)),byte_concat(binding,byte_slice(s,end,top)))
+        }
+    }
+}
+
+fn resume(g: Bytes, s: Bytes) -> Bytes {
+    let end: Int = byte_len(s);
+    let top: Int = end-3;
+    let tag: Int = byte_at(s,top);
+    if tag == 0 {
+        let next: Bytes = record(0,byte_at(s,top+1),byte_at(s,top+2));
+        byte_concat(next,byte_concat(byte_slice(s,3,top),byte_slice(s,0,3)))
+    } else {
+        let fun: Int = if tag == 1 { top } else { 0 };
+        let arg: Int = if tag == 1 { 0 } else { top };
+        apply_value(g,s,top,byte_at(s,fun+1),byte_at(s,fun+2),byte_at(s,arg+1),byte_at(s,arg+2))
+    }
+}
+
+fn run_graph(g: Bytes, root: Int) -> Int {
+    let probes: Bytes = byte_concat(record(2,0,0),record(2,0,255));
+    let init: Bytes = byte_concat(byte_push(record(0,root,0),0),probes);
+    let result: Bytes = while s: Bytes = init;
+        byte_len(s) > 0 && (byte_at(s,0) == 0 || byte_len(s) > 4+4*byte_at(s,3)) {
+        if byte_at(s,0) == 0 { evaluate(g,s) } else { resume(g,s) }
+    };
+    if byte_len(result) == 0 || byte_at(result,1) != 0 || byte_at(result,2) == 255 { -1 }
+    else { byte_at(result,2) }
+}
+
+pub fn observe_graph(g: Bytes) -> Int {
+    let length: Int = byte_len(g);
+    if length < 3 || length > 765 { -1 } else {
+        let entry: Int = while i: Int = 1; 3*i <= length && byte_at(g,3*i-3) != 0 { i+1 };
+        let after: Int = while j: Int = entry+1; 3*j <= length && byte_at(g,3*j-3) != 0 { j+1 };
+        if 3*entry > length || 3*after != length+3 || byte_at(g,3*entry-1) != 0 { -1 } else {
+            let root: Int = byte_at(g,3*entry-2);
+            if root == 0 || root == entry || 3*root > length { -1 } else { run_graph(g,root) }
+        }
+    }
+}
+
+fn main() -> Int { observe_graph(bytes(0x000200010300020400020304)) }

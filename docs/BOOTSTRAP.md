@@ -302,3 +302,38 @@ is recompiled twice through the mixed frontend with identical graph
 and checked package bytes. This is not full self-hosting: fallback,
 host graph construction, name resolution and type checking remain.
 The VM resource limits were not increased.
+
+
+### Observable frontend fallback gate
+
+source_to_graph_with_bina_audit returns the graph and a
+BootstrapFrontendReport, counting successful Bina signature and
+expression productions, reference signature and expression invocations,
+and individual fallback events with production, token position, token
+and reason. Strict mode rejects the first reference invocation before
+entering its parsing logic. check_source_with_bina_strict applies the
+same gate before host graph validation/lowering. Ordinary compiler
+APIs retain their existing behavior. Malformed nonempty ASTs remain
+errors; no fallback disguises them. Reports are available on successful
+audited compilation, and counts are production invocations, not
+percentages of tokens or functions implemented.
+
+Measured on the actual parser_expression.bina source at this revision
+using the reloaded Bina program and Bina scanner, with the entire
+canonical graph equal to stage zero:
+
+- Bina signatures 22, reference signatures 0.
+- Bina expressions 283, reference expression invocations 318.
+- Fallback reasons: byte_at 55, byte_concat 13, byte_len 29,
+  byte_push 13, bytes 64, raw 0x literal 10; expression token budget
+  48; reference precedence recursion 74; if 2; let 10.
+- Strict compilation rejects at token 10 (if), expression token budget.
+
+The strict tests verify zero-reference compilation of several small
+programs and reject an import, byte intrinsic and oversized expression
+without silently using stage zero. Source and reloaded parsers are
+tested. This gate covers the optional production boundaries; the host
+still checks function identity, names/types and emits graphs. It is
+not full compiler self-hosting. Next: implement Bina byte intrinsic
+and byte literal productions, then remeasure and address long and
+composed expression parsing.

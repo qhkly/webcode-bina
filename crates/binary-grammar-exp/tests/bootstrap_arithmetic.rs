@@ -600,3 +600,62 @@ fn bina_wide_ast_and_signature_exceed_legacy_limits() {
         assert!(source_to_graph_with_bina_expression(&long_source, &scanner, &malformed).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn strict_bootstrap_audits_real_parser_source() {
+    use binary_grammar_exp::compiler::{
+        check_source_with_bina_strict, source_to_graph_with_bina_audit,
+    };
+    let without_main = |s: &'static str| s.rsplit_once("\nfn main(").unwrap().0;
+    let scanner = check_source(&format!(
+        "{}\n{}\n{}",
+        without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
+        without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
+        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+    )).unwrap();
+    let parser_source = include_str!("../../../examples/bootstrap/parser_expression.bina");
+    let parser = check_source(parser_source).unwrap();
+    let restored = load_compiled_package(&compile_package(&parser).unwrap()).unwrap();
+    for p in [&parser, &restored] {
+        for text in [
+            "fn main() -> Int { 1+2*3 }",
+            "fn main() -> Int { let x: Int = 2; x+3 }",
+            "fn main() -> Int { if true { 7 } else { 3 } }",
+            "fn f(x: Int) -> Int { x+1 } fn main() -> Int { f(6) }",
+        ] {
+            let (graph, report) = source_to_graph_with_bina_audit(text, &scanner, p, true).unwrap();
+            assert_eq!(graph, source_to_graph(text).unwrap());
+            assert!(report.no_reference_fallback());
+            assert!(report.fallbacks.is_empty());
+            assert!(report.bina_signatures > 0 && report.bina_expressions > 0);
+            assert_eq!(check_source_with_bina_strict(text, &scanner, p).unwrap().run(), check_source(text).unwrap().run());
+        }
+        for (text, production, reason) in [
+            ("fn main() -> Int { byte_len(bytes(0x01)) }", "expression", "unsupported expression token: byte_len"),
+            ("import math.f(a: Int) -> Int; fn main() -> Int { 0 }", "signature", "unsupported signature token: import"),
+            ("fn main()->Int{1+2+3+4+5+6+7+8+9+10+11+12+13+14+15+16+17}", "expression", "expression token budget"),
+        ] {
+            let (graph, report) = source_to_graph_with_bina_audit(text, &scanner, p, false).unwrap();
+            assert_eq!(graph, source_to_graph(text).unwrap());
+            assert!(!report.no_reference_fallback());
+            assert_eq!(report.fallbacks.len(), report.reference_signatures + report.reference_expressions);
+            assert_eq!(report.fallbacks[0].production, production);
+            assert_eq!(report.fallbacks[0].reason, reason);
+            let err = source_to_graph_with_bina_audit(text, &scanner, p, true).unwrap_err();
+            assert!(err.contains("strict bootstrap: reference") && err.contains(reason), "{err}");
+        }
+    }
+    let (graph, report) = source_to_graph_with_bina_audit(parser_source, &scanner, &restored, false).unwrap();
+    assert_eq!(graph, source_to_graph(parser_source).unwrap());
+    assert_eq!(report.fallbacks.len(), report.reference_signatures + report.reference_expressions);
+    assert!(report.bina_signatures > 0 && report.bina_expressions > 0);
+    assert!(!report.no_reference_fallback());
+    let mut reasons = std::collections::BTreeMap::new();
+    for event in &report.fallbacks {
+        *reasons.entry(event.reason.as_str()).or_insert(0usize) += 1;
+    }
+    println!("PARSER AUDIT: bina_signatures={}, bina_expressions={}, reference_signatures={}, reference_expressions={}, reasons={reasons:?}", report.bina_signatures, report.bina_expressions, report.reference_signatures, report.reference_expressions);
+    let strict = source_to_graph_with_bina_audit(parser_source, &scanner, &restored, true).unwrap_err();
+    println!("PARSER STRICT FIRST: {strict}");
+    assert!(strict.contains(&report.fallbacks[0].reason));
+}

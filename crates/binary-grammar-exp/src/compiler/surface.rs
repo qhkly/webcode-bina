@@ -13,6 +13,9 @@ struct Parser<'a> {
     bindings: Vec<(String, String)>,
     functions: BTreeSet<String>,
     calls: BTreeSet<String>,
+    audit: Option<bool>,
+    report: super::BootstrapFrontendReport,
+    decline_reason: String,
 }
 impl Parser<'_> {
     fn operator(&self) -> R<Option<(u8, &'static str)>> {
@@ -145,11 +148,38 @@ impl Parser<'_> {
     }
     // The optional Bina production owns header grammar and returns
     // name/parameter/type token positions. Unsupported headers use stage zero.
-    fn bina_signature(&self) -> R<Option<(usize, Vec<(String, String)>, String)>> {
+    fn decline<T>(&mut self, reason: impl Into<String>) -> R<Option<T>> {
+        if self.audit.is_some() { self.decline_reason = reason.into(); }
+        Ok(None)
+    }
+
+    fn reference_fallback(&mut self, production: &'static str) -> R<()> {
+        if let Some(strict) = self.audit {
+            let event = super::BootstrapFallback {
+                production,
+                token_index: self.pos,
+                token: self.peek().to_owned(),
+                reason: std::mem::take(&mut self.decline_reason),
+            };
+            if strict {
+                return Err(format!("strict bootstrap: reference {production} at token {} ({:?}): {}",
+                    event.token_index, event.token, event.reason));
+            }
+            if production == "signature" {
+                self.report.reference_signatures += 1;
+            } else {
+                self.report.reference_expressions += 1;
+            }
+            self.report.fallbacks.push(event);
+        }
+        Ok(())
+    }
+
+    fn bina_signature(&mut self) -> R<Option<(usize, Vec<(String, String)>, String)>> {
         use super::{Bytes, Val};
-        let Some((program, true)) = self.arithmetic else { return Ok(None) };
+        let Some((program, true)) = self.arithmetic else { return self.decline("signature production unavailable") };
         if !program.exports().iter().any(|f| f.name == "parse_signature") {
-            return Ok(None);
+            return self.decline("signature export unavailable");
         }
         let mut encoded = Vec::new();
         for token in &self.tokens[self.pos..] {
@@ -162,19 +192,19 @@ impl Parser<'_> {
                 t if t.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
                     && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
                     && !matches!(t, "let" | "if" | "else" | "true" | "false" | "import") => b'V',
-                _ => return Ok(None),
+                _ => return self.decline(format!("unsupported signature token: {token}")),
             };
             encoded.push(c);
-            if encoded.len() > 104 { return Ok(None); }
+            if encoded.len() > 104 { return self.decline("signature token budget"); }
         }
         if encoded.is_empty() || self.tokens.get(self.pos + encoded.len()).map(String::as_str) != Some("{") {
-            return Ok(None);
+            return self.decline("missing function body boundary");
         }
         let ast = match program.call_export("parse_signature", &[Val::Bytes(Bytes::new(&encoded)?)])? {
             Val::Bytes(value) => value.as_slice().to_vec(),
             _ => return Err("signature production must return Bytes".into()),
         };
-        if ast.is_empty() { return Ok(None); }
+        if ast.is_empty() { return self.decline("signature production declined"); }
         let names: Vec<_> = encoded.iter().enumerate().filter_map(|(i, &c)| (c == b'V').then_some(i)).collect();
         let types: Vec<_> = encoded.iter().enumerate().filter_map(|(i, &c)| (c == b'Y').then_some(i)).collect();
         if names.is_empty() || names.len() != types.len() || ast.len() != 2 * names.len()
@@ -208,6 +238,11 @@ impl Parser<'_> {
     fn function(&mut self) -> R<()> {
         let signature_start = self.pos;
         let signature = self.bina_signature()?;
+        if signature.is_some() {
+            if self.audit.is_some() { self.report.bina_signatures += 1; }
+        } else {
+            self.reference_fallback("signature")?;
+        }
         let public = self.peek() == "pub";
         if public {
             self.take()?;
@@ -352,11 +387,11 @@ impl Parser<'_> {
     // and validates the returned AST; only Bina chooses its tree structure.
     fn arithmetic_expr(&mut self) -> R<Option<String>> {
         use super::{Bytes, Val};
-        let Some((program, general)) = self.arithmetic else { return Ok(None) };
+        let Some((program, general)) = self.arithmetic else { return self.decline("expression production unavailable") };
         let wide = general && program.exports().iter().any(|f| f.name == "parse_expression_v2");
         let limit = if wide { 31 } else { 15 };
         if self.depth + limit >= 100 {
-            return Ok(None);
+            return self.decline("syntax depth budget");
         }
         let mut encoded = Vec::new();
         let mut depth = 0usize;
@@ -377,7 +412,7 @@ impl Parser<'_> {
                 "}" | "{" | ";" | "," if depth == 0 && braces == 0 => break,
                 "(" => { depth += 1; b'(' }
                 ")" if depth > 0 => { depth -= 1; b')' }
-                ")" => return Ok(None),
+                ")" => return self.decline("unbalanced parentheses"),
                 "+" | "-" | "*" => token.as_bytes()[0],
                 "||" if general => b'o',
                 "&&" if general => b'a',
@@ -401,15 +436,15 @@ impl Parser<'_> {
                     && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
                     && !matches!(t, "fn" | "main" | "Int" | "Bool") => b'V',
                 t if general && self.bindings.iter().any(|(name, _)| name == t) => b'V',
-                _ => return Ok(None),
+                _ => return self.decline(format!("unsupported expression token: {token}")),
             };
             encoded.push(code);
             if encoded.len() > limit {
-                return Ok(None);
+                return self.decline("expression token budget");
             }
         }
         if encoded.is_empty() || depth != 0 || braces != 0 {
-            return Ok(None);
+            return self.decline("empty or unbalanced expression window");
         }
         let export = if wide { "parse_expression_v2" } else if general { "parse_expression" } else { "parse_arithmetic" };
         let raw = match program.call_export(export, &[Val::Bytes(Bytes::new(&encoded)?)]) {
@@ -417,7 +452,7 @@ impl Parser<'_> {
             Ok(_) => return Err("arithmetic production must return Bytes".into()),
             // The VM's unchanged limits can still reject a complex window.
             // Preserve reference behavior for this explicitly bounded case.
-            Err(e) if wide && e == "call budget exceeded" => return Ok(None),
+            Err(e) if wide && e == "call budget exceeded" => return self.decline("VM call budget"),
             Err(e) => return Err(e),
         };
         let ast: Vec<(u8, usize)> = if wide {
@@ -437,7 +472,7 @@ impl Parser<'_> {
         };
         // Empty means unsupported/invalid; preserve stage-zero diagnostics.
         if ast.is_empty() {
-            return Ok(None);
+            return self.decline("expression production declined");
         }
         let expected = encoded.iter().filter(|&&c| !matches!(c, b'(' | b')' | b'{' | b'}')).count();
         let calls = encoded.iter().filter(|&&c| c == b'C').count();
@@ -592,9 +627,13 @@ impl Parser<'_> {
     fn inner(&mut self, min: u8) -> R<String> {
         if min == 0 {
             if let Some(root) = self.arithmetic_expr()? {
+                if self.audit.is_some() { self.report.bina_expressions += 1; }
                 return Ok(root);
             }
+        } else if self.audit.is_some() {
+            self.decline_reason = "reference precedence recursion".into();
         }
+        self.reference_fallback("expression")?;
         let t = self.take()?;
         let mut a = match t.as_str() {
             "(" => {
@@ -812,6 +851,15 @@ pub(super) fn graph_from_tokens_with_productions(
     operators: Option<&super::Program>,
     arithmetic: Option<(&super::Program, bool)>,
 ) -> R<String> {
+    graph_from_tokens_audited(tokens, operators, arithmetic, None).map(|(graph, _)| graph)
+}
+
+pub(super) fn graph_from_tokens_audited(
+    tokens: Vec<String>,
+    operators: Option<&super::Program>,
+    arithmetic: Option<(&super::Program, bool)>,
+    audit: Option<bool>,
+) -> R<(String, super::BootstrapFrontendReport)> {
     if tokens.len() > 4096 {
         return Err("token budget exceeded".into());
     }
@@ -827,6 +875,9 @@ pub(super) fn graph_from_tokens_with_productions(
         bindings: vec![],
         functions: BTreeSet::new(),
         calls: BTreeSet::new(),
+        audit,
+        report: super::BootstrapFrontendReport::default(),
+        decline_reason: String::new(),
     };
     while !p.peek().is_empty() {
         p.function()?;
@@ -901,5 +952,5 @@ pub(super) fn graph_from_tokens_with_productions(
     for (i, f) in p.facts.iter().enumerate() {
         out.push_str(&format!("fact r{i}: {f}\n"))
     }
-    Ok(out)
+    Ok((out, p.report))
 }

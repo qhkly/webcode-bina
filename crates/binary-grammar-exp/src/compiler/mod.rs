@@ -169,6 +169,54 @@ pub fn check_source_with_bina_expression(
         source, scanner, expression,
     )?)?)
 }
+/// A reference-parser invocation observed at a production boundary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BootstrapFallback {
+    pub production: &'static str,
+    pub token_index: usize,
+    pub token: String,
+    pub reason: String,
+}
+
+/// Counts production invocations, not tokens or percentages of source code.
+/// Host graph emission, header identity checks and semantic checking remain.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct BootstrapFrontendReport {
+    pub bina_signatures: usize,
+    pub bina_expressions: usize,
+    pub reference_signatures: usize,
+    pub reference_expressions: usize,
+    pub fallbacks: Vec<BootstrapFallback>,
+}
+
+impl BootstrapFrontendReport {
+    pub fn no_reference_fallback(&self) -> bool {
+        self.reference_signatures == 0 && self.reference_expressions == 0
+    }
+}
+
+/// Audited mixed frontend. Records every reference signature/expression
+/// invocation; strict mode rejects the first such invocation before parsing.
+pub fn source_to_graph_with_bina_audit(
+    source: &str, scanner: &Program, expression: &Program, strict: bool,
+) -> R<(String, BootstrapFrontendReport)> {
+    surface::graph_from_tokens_audited(
+        source_tokens_with_bina_lexer(source, scanner)?,
+        None,
+        Some((expression, true)),
+        Some(strict),
+    )
+}
+
+/// Checked graph using the strict frontend. This is a production fallback
+/// gate, not a claim that lowering or type checking is self-hosted.
+pub fn check_source_with_bina_strict(
+    source: &str, scanner: &Program, expression: &Program,
+) -> R<Program> {
+    let (graph, _) = source_to_graph_with_bina_audit(source, scanner, expression, true)?;
+    check_world(&parse_graph(&graph)?)
+}
+
 pub fn parse_graph(source: &str) -> R<World> {
     Ok(wml::compile(source).map_err(|e| format!("{e:?}"))?.world)
 }

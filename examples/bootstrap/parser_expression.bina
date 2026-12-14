@@ -48,15 +48,14 @@ fn split_step(tokens: Bytes, end: Int, state: Bytes) -> Bytes {
     }
 }
 fn split_scan(tokens: Bytes, end: Int, state: Bytes) -> Int {
-    if byte_len(state) == 0 { 0-2 } else {
-        if byte_at(state, 0) == end {
-            if byte_at(state, 1) == 0 { byte_at(state, 2)-2 } else { 0-2 }
-        } else {
-            let a: Bytes = split_step(tokens, end, state);
-            let b: Bytes = split_step(tokens, end, a);
-            let c: Bytes = split_step(tokens, end, b);
-            split_scan(tokens, end, split_step(tokens, end, c))
-        }
+    let result: Bytes = while current: Bytes = state; byte_len(current) != 0 && byte_at(current, 0) != end {
+        let a: Bytes = split_step(tokens, end, current);
+        let b: Bytes = split_step(tokens, end, a);
+        let c: Bytes = split_step(tokens, end, b);
+        split_step(tokens, end, c)
+    };
+    if byte_len(result) == 0 { 0-2 } else {
+        if byte_at(result, 1) == 0 { byte_at(result, 2)-2 } else { 0-2 }
     }
 }
 fn split(tokens: Bytes, pos: Int, end: Int, depth: Int, best: Int, rank: Int, operand: Bool) -> Int {
@@ -94,17 +93,16 @@ fn delimiter_step(tokens: Bytes, end: Int, state: Bytes, mode: Int) -> Bytes {
     }
 }
 fn delimiter_scan(tokens: Bytes, end: Int, state: Bytes, mode: Int) -> Int {
-    if byte_len(state) == 0 { 0-1 } else {
-        let pos: Int = byte_at(state, 0);
-        if byte_at(state, 2) == 1 { pos } else {
-            if pos == end {
-                if mode == 0 && byte_at(state, 1) == 0 { end } else { 0-1 }
-            } else {
-                let a: Bytes = delimiter_step(tokens, end, state, mode);
-                let b: Bytes = delimiter_step(tokens, end, a, mode);
-                let c: Bytes = delimiter_step(tokens, end, b, mode);
-                delimiter_scan(tokens, end, delimiter_step(tokens, end, c, mode), mode)
-            }
+    let result: Bytes = while current: Bytes = state; byte_len(current) != 0 && byte_at(current, 0) != end && byte_at(current, 2) != 1 {
+        let a: Bytes = delimiter_step(tokens, end, current, mode);
+        let b: Bytes = delimiter_step(tokens, end, a, mode);
+        let c: Bytes = delimiter_step(tokens, end, b, mode);
+        delimiter_step(tokens, end, c, mode)
+    };
+    if byte_len(result) == 0 { 0-1 } else {
+        let pos: Int = byte_at(result, 0);
+        if byte_at(result, 2) == 1 { pos } else {
+            if mode == 0 && byte_at(result, 1) == 0 { end } else { 0-1 }
         }
     }
 }

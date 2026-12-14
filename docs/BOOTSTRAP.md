@@ -443,3 +443,26 @@ not additional self-hosting coverage. Next: use this primitive to
 replace recursive scanning in the Bina parser and design an explicit
 parser work stack with bounded state; then add minimal graph and IO
 interfaces for the compiler pipeline. Preserve the strict audit.
+
+
+### Loop-based parser scans
+
+Following the fuel-bounded local state loop primitive, split_scan and
+delimiter_scan in the actual Bina expression parser now use while
+expressions carrying their existing Bytes state. Each iteration runs
+four existing transition steps. These two scan drivers no longer
+consume recursive call depth as input length increases; recursive
+expression tree traversal and other parser limits remain unchanged.
+The loop and scan use the existing shared execution fuel, without
+relaxing safeguards. The seed compiler still parses while; strict
+bootstrap support for the new grammar is a separate task.
+
+The real parser passes existing exact AST, canonical graph, package
+roundtrip, source/reloaded parser and strict long-window tests.
+On the changed parser source the audit reports 28 Bina signatures,
+zero reference signatures, 184 Bina expression productions and 97
+reference expression invocations (52 token budget, 41 unsupported
+let, 2 unsupported if, 2 unsupported while). These invocation counts
+are not a fixed benchmark; no complete self-hosting is claimed.
+Next: support while in the Bina parser and design explicit parser
+stack traversal; measure depth and fuel on representative long inputs.

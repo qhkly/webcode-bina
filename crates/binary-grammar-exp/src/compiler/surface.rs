@@ -388,12 +388,11 @@ impl Parser<'_> {
     fn arithmetic_expr(&mut self) -> R<Option<String>> {
         use super::{Bytes, Val};
         let Some((program, general)) = self.arithmetic else { return self.decline("expression production unavailable") };
-        let byte_grammar = general && program.exports().iter().any(|f| f.name == "parse_expression_v3");
-        let wide = byte_grammar || (general && program.exports().iter().any(|f| f.name == "parse_expression_v2"));
-        let limit = if wide { 31 } else { 15 };
-        if self.depth + limit >= 100 {
-            return self.decline("syntax depth budget");
-        }
+        let exports = program.exports();
+        let long_grammar = general && exports.iter().any(|f| f.name == "parse_expression_v4");
+        let byte_grammar = long_grammar || (general && exports.iter().any(|f| f.name == "parse_expression_v3"));
+        let wide = byte_grammar || (general && exports.iter().any(|f| f.name == "parse_expression_v2"));
+        let limit = if long_grammar { 63 } else if wide { 31 } else { 15 };
         let mut encoded = Vec::new();
         let mut depth = 0usize;
         let declaration = general && self.peek() == "let";
@@ -452,7 +451,10 @@ impl Parser<'_> {
         if encoded.is_empty() || depth != 0 || braces != 0 {
             return self.decline("empty or unbalanced expression window");
         }
-        let export = if byte_grammar { "parse_expression_v3" } else if wide { "parse_expression_v2" } else if general { "parse_expression" } else { "parse_arithmetic" };
+        if self.depth + encoded.len() >= 100 {
+            return self.decline("syntax depth budget");
+        }
+        let export = if long_grammar { "parse_expression_v4" } else if byte_grammar { "parse_expression_v3" } else if wide { "parse_expression_v2" } else if general { "parse_expression" } else { "parse_arithmetic" };
         let raw = match program.call_export(export, &[Val::Bytes(Bytes::new(&encoded)?)]) {
             Ok(Val::Bytes(value)) => value.as_slice().to_vec(),
             Ok(_) => return Err("arithmetic production must return Bytes".into()),

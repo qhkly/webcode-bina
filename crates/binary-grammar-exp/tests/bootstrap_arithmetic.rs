@@ -633,7 +633,7 @@ fn strict_bootstrap_audits_real_parser_source() {
         }
         for (text, production, reason) in [
             ("import math.f(a: Int) -> Int; fn main() -> Int { 0 }", "signature", "unsupported signature token: import"),
-            ("fn main()->Int{1+2+3+4+5+6+7+8+9+10+11+12+13+14+15+16+17}", "expression", "expression token budget"),
+            ("fn main()->Int{1+2+3+4+5+6+7+8+9+10+11+12+13+14+15+16+17+18+19+20+21+22+23+24+25+26+27+28+29+30+31+32+33}", "expression", "expression token budget"),
         ] {
             let (graph, report) = source_to_graph_with_bina_audit(text, &scanner, p, false).unwrap();
             assert_eq!(graph, source_to_graph(text).unwrap());
@@ -741,5 +741,65 @@ fn bina_byte_production_strictly_parses_literals_and_intrinsics() {
     for bad in ["0603", "0602060200060000", "060206070000", "060206070006", "0700"] {
         let malformed = check_source(&format!("pub fn parse_signature(t:Bytes)->Bytes{{bytes(0x0105)}} pub fn parse_expression_v3(t:Bytes)->Bytes{{bytes(0x{bad})}} fn main()->Int{{0}}")).unwrap();
         assert!(source_to_graph_with_bina_audit(text, &scanner, &malformed, true).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn bina_long_production_strictly_parses_balanced_windows() {
+    use binary_grammar_exp::compiler::{
+        check_source_with_bina_strict, source_to_graph_with_bina_audit,
+    };
+    let without_main = |s: &'static str| s.rsplit_once("\nfn main(").unwrap().0;
+    let scanner = check_source(&format!(
+        "{}\n{}\n{}",
+        without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
+        without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
+        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+    )).unwrap();
+    let parser = check_source(include_str!("../../../examples/bootstrap/parser_expression.bina")).unwrap();
+    let restored = load_compiled_package(&compile_package(&parser).unwrap()).unwrap();
+
+    // Construct a known balanced tree and its expected postfix indices.
+    fn tree(n: usize, tokens: &mut Vec<u8>, ast: &mut Vec<u8>) -> String {
+        if n == 1 {
+            ast.extend([0, tokens.len() as u8]);
+            tokens.push(b'L');
+            "1".into()
+        } else {
+            tokens.push(b'(');
+            let left = tree(n/2, tokens, ast);
+            let op = tokens.len() as u8;
+            tokens.push(b'+');
+            let right = tree(n/2, tokens, ast);
+            tokens.push(b')');
+            ast.extend([0, op]);
+            format!("({left}+{right})")
+        }
+    }
+    let mut tokens = vec![b'('];
+    let mut expected = Vec::new();
+    let expr = format!("({})", tree(16, &mut tokens, &mut expected));
+    tokens.push(b')');
+    assert_eq!(tokens.len(), 63);
+    let smaller = tree(8, &mut Vec::new(), &mut Vec::new());
+    let tail = tree(4, &mut Vec::new(), &mut Vec::new());
+    let branch = format!("if true {{ {smaller} }} else {{ {tail} }}");
+    let binding = format!("let x: Int = {smaller}; x+{tail}");
+    for p in [&parser, &restored] {
+        let direct = |name: &str, input: &[u8]| p.call_export(name, &[Val::Bytes(Bytes::new(input).unwrap())]);
+        assert_eq!(direct("parse_expression_v4", &tokens).unwrap(), Val::Bytes(Bytes::new(&expected).unwrap()));
+        assert_eq!(direct("parse_expression_v3", &tokens).unwrap(), Val::Bytes(Bytes::new(&[]).unwrap()));
+        let mut over = tokens.clone();
+        over.push(b'L');
+        assert_eq!(direct("parse_expression_v4", &over).unwrap(), Val::Bytes(Bytes::new(&[]).unwrap()));
+        for (input, expected) in [(&expr, 16), (&branch, 8), (&binding, 12)] {
+            let text = source(input);
+            let (graph, report) = source_to_graph_with_bina_audit(&text, &scanner, p, true).unwrap();
+            assert!(report.no_reference_fallback(), "{text}");
+            assert_eq!(graph, source_to_graph(&text).unwrap(), "{text}");
+            let compiled = check_source_with_bina_strict(&text, &scanner, p).unwrap();
+            assert_eq!(compiled.run().unwrap(), Val::Int(expected), "{text}");
+            assert_eq!(compile_package(&compiled).unwrap(), compile_package(&check_source(&text).unwrap()).unwrap());
+        }
     }
 }

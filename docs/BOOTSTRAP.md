@@ -368,3 +368,35 @@ measure invocation counts on the respective revisions, not a fixed
 benchmark or a self-hosting completion percentage. First strict
 failure remains the token budget at token 10. The next target is
 long and composed expressions, with unchanged VM safety limits.
+
+
+### Longer expression windows and delimiter scanning
+
+parse_expression_v4 raises the bounded expression window from 31
+to 63 tokens, retaining the explicit AST record format and byte
+grammar. Earlier entry points retain their respective window limits.
+A shared Bina delimiter state machine handles comma, first opening
+brace, closing brace and let separator scans in four-step batches.
+This reduces recursive scan depth without raising VM call-depth or
+fuel limits. Host syntax-depth protection uses the actual encoded
+window length rather than reserving the maximum for every expression.
+
+Strict tests check the exact AST for a balanced 63-token expression
+and zero-reference compilation of that expression, a long conditional
+and a long let body. Canonical graphs, checked package bytes and
+execution match stage zero for original and reloaded Bina parsers.
+The v3 export still rejects the 63-token input; v4 rejects 64 tokens.
+The limits are still bounded; deeply recursive or oversized inputs
+can fall back in ordinary mode and are rejected in strict mode.
+
+Audit on the expanded parser_expression.bina source: 28 Bina
+signatures and zero reference signatures, 188 Bina expression
+productions and 99 reference expression invocations. Remaining
+fallbacks: expression token budget 52, unsupported let 45 and
+unsupported if 2. The previous reference precedence recursion
+category is absent. First strict failure remains token 10 (if),
+expression token budget. The source changed between revisions, so
+counts are not a fixed benchmark or a completion percentage.
+Next: remove context-dependent token classification of embedded
+let/if and redesign expression traversal for large composed bodies
+with a bounded explicit parser state.

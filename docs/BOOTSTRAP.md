@@ -91,3 +91,33 @@ programs must be trusted; this is not an arbitrary plugin sandbox.
 Next: implement an entire expression production in Bina, beginning with
 a bounded expression-only token stream and explicit AST representation.
 Keep the reference parser until full graph and diagnostic parity holds.
+
+
+## Bina-owned arithmetic expression production
+
+`examples/bootstrap/parser_arithmetic.bina` parses an entire bounded
+arithmetic token stream into a postfix AST (original token indexes).
+The host adapter encodes each nonnegative integer literal as L and
+preserves +, -, *, (, ). Bina selects the rightmost least-precedence
+operator outside parentheses, recursively parses both operands, and
+returns their postorder followed by the operator index. Thus grouping,
+precedence, left associativity and syntax acceptance are computed in
+Bina, not supplied by the host. Parentheses are not AST nodes.
+An empty result indicates invalid or unsupported input; max 15 tokens
+keeps recursion inside the existing interpreter limits.
+
+The real regression runs the source interpreter and reloaded checked
+IR. It tests explicit postfix indexes, precedence/associativity,
+35 valid arithmetic expressions per engine (including overflow and
+the token boundary), and malformed/oversized streams. The Rust adapter
+reconstructs a fully parenthesized expression from the Bina AST and
+compares the complete canonical graph and runtime result against the
+reference frontend. This verifies a full small expression production,
+not yet direct graph construction by Bina or the default parser.
+Unary minus, arbitrary expression types, calls, bindings and longer
+streams are outside this initial grammar; the old frontend is unchanged.
+
+Next: use this validated AST directly for graph emission in an opt-in
+compiler path, broaden grammar and token representation incrementally,
+and retain reference compiler tests. Avoid pretending this subset
+constitutes complete compiler self-hosting.

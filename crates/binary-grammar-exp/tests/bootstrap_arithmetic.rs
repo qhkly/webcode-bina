@@ -1,0 +1,120 @@
+use binary_grammar_exp::compiler::{
+    check_source, compile_package, load_compiled_package, source_to_graph, Bytes, Program, Val,
+};
+
+const SOURCE: &str = include_str!("../../../examples/bootstrap/parser_arithmetic.bina");
+
+fn parse(program: &Program, tokens: &[u8]) -> Vec<u8> {
+    match program
+        .call_export(
+            "parse_arithmetic",
+            &[Val::Bytes(Bytes::new(tokens).unwrap())],
+        )
+        .unwrap()
+    {
+        Val::Bytes(bytes) => bytes.as_slice().to_vec(),
+        other => panic!("unexpected parser result {other:?}"),
+    }
+}
+
+// Host adapter for this intentionally small token grammar. The Bina
+// production, not this adapter, chooses precedence and associativity.
+fn encode(tokens: &[&str]) -> Vec<u8> {
+    tokens
+        .iter()
+        .map(|token| {
+            if token.bytes().all(|b| b.is_ascii_digit()) && token.parse::<i64>().is_ok() {
+                b'L'
+            } else if matches!(*token, "+" | "-" | "*" | "(" | ")") {
+                token.as_bytes()[0]
+            } else {
+                b'?'
+            }
+        })
+        .collect()
+}
+
+fn rebuild(tokens: &[&str], postfix: &[u8]) -> String {
+    let mut stack = Vec::new();
+    for &index in postfix {
+        let token = tokens[usize::from(index)];
+        if matches!(token, "+" | "-" | "*") {
+            let right = stack.pop().unwrap();
+            let left = stack.pop().unwrap();
+            stack.push(format!("({left} {token} {right})"));
+        } else {
+            assert!(token.parse::<i64>().is_ok());
+            stack.push(token.to_string());
+        }
+    }
+    assert_eq!(stack.len(), 1);
+    stack.pop().unwrap()
+}
+
+fn source(expr: &str) -> String {
+    format!("fn main() -> Int {{ {expr} }}")
+}
+
+#[test]
+fn bina_arithmetic_production_matches_canonical_graph_and_execution() {
+    let program = check_source(SOURCE).unwrap();
+    let package = compile_package(&program).unwrap();
+    let restored = load_compiled_package(&package).unwrap();
+    for program in [&program, &restored] {
+        assert_eq!(parse(program, b"L+L*L"), [0, 2, 4, 3, 1]);
+        assert_eq!(parse(program, b"L-L-L"), [0, 2, 1, 4, 3]);
+        assert_eq!(parse(program, b"(L+L)*L"), [1, 3, 2, 6, 5]);
+        let mut cases = vec![
+            "42".to_owned(),
+            "( 2 + 3 ) * 4".to_owned(),
+            "10 - 3 - 2".to_owned(),
+            "2 + 3 * 4".to_owned(),
+            "1 + 2 * ( 3 - 4 ) + 5".to_owned(),
+            "( ( ( 1 + 2 ) ) ) * 3".to_owned(),
+            "1 + 2 + 3 + 4 + 5 + 6 + 7 + 8".to_owned(),
+            "9223372036854775807 + 1".to_owned(),
+        ];
+        for a in ["+", "-", "*"] {
+            for b in ["+", "-", "*"] {
+                cases.push(format!("2 {a} 3 {b} 4"));
+                cases.push(format!("( 2 {a} 3 ) {b} 4"));
+                cases.push(format!("2 {a} ( 3 {b} 4 )"));
+            }
+        }
+        for expression in cases {
+            let tokens: Vec<_> = expression.split_whitespace().collect();
+            let ast = parse(program, &encode(&tokens));
+            assert!(!ast.is_empty(), "{expression}");
+            let original = source(&expression);
+            let rewritten = source(&rebuild(&tokens, &ast));
+            assert_eq!(
+                source_to_graph(&original),
+                source_to_graph(&rewritten),
+                "{expression}"
+            );
+            assert_eq!(
+                check_source(&original).unwrap().run(),
+                check_source(&rewritten).unwrap().run(),
+                "{expression}"
+            );
+        }
+        for invalid in [
+            b"".as_slice(),
+            b"L+",
+            b"*L",
+            b"L L",
+            b"LL",
+            b"(L",
+            b"L)",
+            b"()",
+            b"(L)(L)",
+            b"L++L",
+            b"L/L",
+            b"L+()",
+            b"((((((((L))))))))",
+            b"L+L+L+L+L+L+L+L+L",
+        ] {
+            assert!(parse(program, invalid).is_empty(), "{invalid:?}");
+        }
+    }
+}

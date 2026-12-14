@@ -143,7 +143,71 @@ impl Parser<'_> {
             format!("fn_{name}")
         }
     }
+    // The optional Bina production owns header grammar and returns
+    // name/parameter/type token positions. Unsupported headers use stage zero.
+    fn bina_signature(&self) -> R<Option<(usize, Vec<(String, String)>, String)>> {
+        use super::{Bytes, Val};
+        let Some((program, true)) = self.arithmetic else { return Ok(None) };
+        if !program.exports().iter().any(|f| f.name == "parse_signature") {
+            return Ok(None);
+        }
+        let mut encoded = Vec::new();
+        for token in &self.tokens[self.pos..] {
+            let c = match token.as_str() {
+                "{" => break,
+                "pub" => b'P', "fn" => b'N',
+                "(" | ")" | ":" | "," => token.as_bytes()[0],
+                "->" => b'R',
+                "Int" | "Bool" | "Bytes" => b'Y',
+                t if t.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                    && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    && !matches!(t, "let" | "if" | "else" | "true" | "false" | "import") => b'V',
+                _ => return Ok(None),
+            };
+            encoded.push(c);
+            if encoded.len() > 40 { return Ok(None); }
+        }
+        if encoded.is_empty() || self.tokens.get(self.pos + encoded.len()).map(String::as_str) != Some("{") {
+            return Ok(None);
+        }
+        let ast = match program.call_export("parse_signature", &[Val::Bytes(Bytes::new(&encoded)?)])? {
+            Val::Bytes(value) => value.as_slice().to_vec(),
+            _ => return Err("signature production must return Bytes".into()),
+        };
+        if ast.is_empty() { return Ok(None); }
+        let names: Vec<_> = encoded.iter().enumerate().filter_map(|(i, &c)| (c == b'V').then_some(i)).collect();
+        let types: Vec<_> = encoded.iter().enumerate().filter_map(|(i, &c)| (c == b'Y').then_some(i)).collect();
+        if names.is_empty() || names.len() != types.len() || ast.len() != 2 * names.len()
+            || names.len() > 9 || usize::from(ast[0]) != names[0]
+            || usize::from(*ast.last().unwrap()) != *types.last().unwrap()
+        {
+            return Err("invalid signature AST size".into());
+        }
+        let mut seen = BTreeSet::new();
+        let mut params = Vec::new();
+        let type_id = |i: usize| -> R<String> {
+            match self.tokens.get(self.pos + i).map(String::as_str) {
+                Some("Int") => Ok("type_int".into()),
+                Some("Bool") => Ok("type_bool".into()),
+                Some("Bytes") => Ok("type_bytes".into()),
+                _ => Err("invalid signature AST type".into()),
+            }
+        };
+        for pair in ast[1..ast.len()-1].chunks_exact(2) {
+            let n = usize::from(pair[0]);
+            let t = usize::from(pair[1]);
+            if !names[1..].contains(&n) || !types[..types.len()-1].contains(&t)
+                || !seen.insert(n) || !seen.insert(t) || t != n + 2
+            {
+                return Err("invalid signature AST parameter".into());
+            }
+            params.push((self.tokens[self.pos+n].clone(), type_id(t)?));
+        }
+        Ok(Some((encoded.len(), params, type_id(*types.last().unwrap())?)))
+    }
     fn function(&mut self) -> R<()> {
+        let signature_start = self.pos;
+        let signature = self.bina_signature()?;
         let public = self.peek() == "pub";
         if public {
             self.take()?;
@@ -205,8 +269,23 @@ impl Parser<'_> {
             }
             self.facts.push(format!("{id} export_role export_yes"));
         }
-        self.expect("(")?;
         let mut params = vec![];
+        let mut parsed_return = None;
+        if let Some((consumed, declared, ret)) = signature {
+            for (name, ty) in declared {
+                if self.bindings.iter().any(|(n, _)| n == &name) {
+                    return Err("duplicate parameter".into());
+                }
+                let n = format!("param{}", self.nodes.len());
+                self.nodes.push(format!("node {n} label \"parameter:{name}\""));
+                self.facts.push(format!("{n} type_role {ty}"));
+                self.bindings.push((name, n.clone()));
+                params.push(n);
+            }
+            self.pos = signature_start + consumed;
+            parsed_return = Some(ret);
+        } else {
+        self.expect("(")?;
         while self.peek() != ")" {
             if params.len() >= 32 {
                 return Err("parameter limit".into());
@@ -229,12 +308,15 @@ impl Parser<'_> {
             self.expect(",")?;
         }
         self.expect(")")?;
+        }
         if id == "main" && !params.is_empty() {
             return Err("main must have no parameters".into());
         }
         let list = self.list(params);
-        self.expect("->")?;
-        let ty = self.type_id()?;
+        let ty = if let Some(ty) = parsed_return { ty } else {
+            self.expect("->")?;
+            self.type_id()?
+        };
         if imported {
             self.expect(";")?;
             self.bindings.clear();

@@ -456,3 +456,72 @@ fn bina_let_production_preserves_lexical_scope() {
         assert!(source_to_graph_with_bina_expression(&text, &scanner, &malformed).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn bina_signature_production_preserves_parameter_types_and_order() {
+    use binary_grammar_exp::compiler::{
+        check_source_with_bina_expression, source_to_graph_with_bina_expression,
+    };
+    let without_main = |s: &'static str| s.rsplit_once("\nfn main(").unwrap().0;
+    let scanner = check_source(&format!(
+        "{}\n{}\n{}",
+        without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
+        without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
+        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+    )).unwrap();
+    let parser = check_source(include_str!("../../../examples/bootstrap/parser_expression.bina")).unwrap();
+    let restored = load_compiled_package(&compile_package(&parser).unwrap()).unwrap();
+    for parser in [&parser, &restored] {
+        for (tokens, expected) in [
+            (b"NV()RY".as_slice(), &[1,5][..]),
+            (b"PNV(V:Y)RY".as_slice(), &[2,4,6,9][..]),
+            (b"NV(V:Y,V:Y,)RY".as_slice(), &[1,3,5,7,9,13][..]),
+            (b"NV(V:Y V:Y)RY".as_slice(), &[][..]),
+            (b"NV(,)RY".as_slice(), &[][..]),
+            (b"NV(V:)RY".as_slice(), &[][..]),
+            (b"NV()R".as_slice(), &[][..]),
+            (b"NV()RYV".as_slice(), &[][..]),
+        ] {
+            let actual = parser.call_export("parse_signature", &[Val::Bytes(Bytes::new(tokens).unwrap())]).unwrap();
+            assert_eq!(actual, Val::Bytes(Bytes::new(expected).unwrap()), "{tokens:?}");
+        }
+        for text in [
+            "fn main() -> Int { 7 }",
+            "fn f(a: Int, b: Int) -> Int { a-b } fn main() -> Int { f(10,3) }",
+            "pub fn f(a: Bool, b: Int,) -> Int { if a { b } else { 0 } } fn main() -> Int { f(true,7) }",
+            "pub fn f(a: Bytes) -> Bytes { a } fn main() -> Int { byte_len(f(bytes(0x0102))) }",
+            "fn f(a:Int,b:Bool,c:Int,d:Int,e:Int,f:Int,g:Int,h:Int)->Int { a+h } fn main()->Int { f(1,true,3,4,5,6,7,8) }",
+            "fn f(a:Int,b:Int,c:Int,d:Int,e:Int,f:Int,g:Int,h:Int,i:Int)->Int { i } fn main()->Int { f(1,2,3,4,5,6,7,8,9) }",
+            "fn f(a: Int, a: Int) -> Int { a } fn main() -> Int { 0 }",
+            "fn main(a: Int) -> Int { a }",
+            "pub fn main() -> Int { 0 }",
+            "fn f(a: Nope) -> Int { 0 } fn main() -> Int { 0 }",
+            "fn f(a Int) -> Int { 0 } fn main() -> Int { 0 }",
+            "fn f(a: Int b: Int) -> Int { 0 } fn main() -> Int { 0 }",
+            "fn f(a: Int) -> Nope { 0 } fn main() -> Int { 0 }",
+            "fn f(a: Int) Int { 0 } fn main() -> Int { 0 }",
+            "fn f(a: Int) -> Int { a } fn f() -> Int { 0 } fn main() -> Int { 0 }",
+            "fn byte_len() -> Int { 0 } fn main() -> Int { 0 }",
+            "fn f() -> Bool { 0 } fn main() -> Int { 0 }",
+            "import math.f(a: Int) -> Int; fn main() -> Int { 0 }",
+        ] {
+            assert_eq!(source_to_graph(text), source_to_graph_with_bina_expression(text, &scanner, parser), "{text}");
+            match (check_source(text), check_source_with_bina_expression(text, &scanner, parser)) {
+                (Ok(a), Ok(b)) => {
+                    assert_eq!(compile_package(&a).unwrap(), compile_package(&b).unwrap(), "{text}");
+                    assert_eq!(a.run(), b.run(), "{text}");
+                }
+                (Err(a), Err(b)) => assert_eq!(a, b, "{text}"),
+                _ => panic!("compiler disagreement: {text}"),
+            }
+        }
+    }
+    let text = "fn f(a: Int, b: Int) -> Int { a-b } fn main() -> Int { f(10,3) }";
+    let alternate = check_source("pub fn parse_signature(t: Bytes) -> Bytes { if byte_len(t)==13 { bytes(0x01070903050c) } else { bytes(0x) } } pub fn parse_expression(t: Bytes) -> Bytes { bytes(0x) } fn main() -> Int { 0 }").unwrap();
+    assert_eq!(check_source(text).unwrap().run().unwrap(), Val::Int(7));
+    assert_eq!(check_source_with_bina_expression(text, &scanner, &alternate).unwrap().run().unwrap(), Val::Int(-7));
+    for bad in ["0x01", "0x01030503050c", "0x01030907050c", "0x01030507090b", "0x02030507090c"] {
+        let malformed = check_source(&format!("pub fn parse_signature(t: Bytes) -> Bytes {{ if byte_len(t)==13 {{ bytes({bad}) }} else {{ bytes(0x) }} }} pub fn parse_expression(t: Bytes) -> Bytes {{ bytes(0x) }} fn main() -> Int {{ 0 }}")).unwrap();
+        assert!(source_to_graph_with_bina_expression(text, &scanner, &malformed).is_err(), "{bad}");
+    }
+}

@@ -218,3 +218,42 @@ pub fn parse_expression(tokens: Bytes) -> Bytes {
     }
 }
 fn main() -> Bytes { parse_expression(bytes(0x4c2b4c2a4c)) }
+
+
+fn signature_params(tokens: Bytes, pos: Int, end: Int, count: Int) -> Bytes {
+    if pos >= end { bytes(0x) } else {
+        if byte_at(tokens, pos) == 41 {
+            if pos + 3 == end && byte_at(tokens, pos + 1) == 82 && byte_at(tokens, pos + 2) == 89 {
+                byte_push(bytes(0x), pos + 2)
+            } else { bytes(0x) }
+        } else {
+            if count >= 8 || pos + 3 >= end { bytes(0x) } else {
+                if byte_at(tokens, pos) != 86 || byte_at(tokens, pos + 1) != 58 || byte_at(tokens, pos + 2) != 89 {
+                    bytes(0x)
+                } else {
+                    let next: Int = if byte_at(tokens, pos + 3) == 44 { pos + 4 } else { pos + 3 };
+                    if byte_at(tokens, pos + 3) != 44 && byte_at(tokens, pos + 3) != 41 { bytes(0x) } else {
+                        let tail: Bytes = signature_params(tokens, next, end, count + 1);
+                        if byte_len(tail) == 0 { bytes(0x) } else {
+                            byte_concat(byte_push(byte_push(bytes(0x), pos), pos + 2), tail)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+pub fn parse_signature(tokens: Bytes) -> Bytes {
+    let end: Int = byte_len(tokens);
+    if end < 6 || end > 40 { bytes(0x) } else {
+        let start: Int = if byte_at(tokens, 0) == 80 { 1 } else { 0 };
+        if byte_at(tokens, start) != 78 || byte_at(tokens, start + 1) != 86 || byte_at(tokens, start + 2) != 40 {
+            bytes(0x)
+        } else {
+            let tail: Bytes = signature_params(tokens, start + 3, end, 0);
+            if byte_len(tail) == 0 { bytes(0x) } else {
+                byte_concat(byte_push(bytes(0x), start + 1), tail)
+            }
+        }
+    }
+}

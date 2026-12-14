@@ -247,3 +247,28 @@ reloaded parsers. They cover shadowing, outer initializer references,
 unbound names, type mismatches and malformed declarations. A trusted
 alternate AST changes x-3 to 3-x (-1 to 1); malformed scope markers
 are rejected. This is not complete parser self-hosting.
+
+
+### Function signature production
+
+The Bina parser now exports parse_signature, which parses ordinary
+function headers and optional pub, including zero to eight typed
+parameters, trailing commas and the return type. The token alphabet
+distinguishes keywords, names, types, punctuation and the return
+arrow. Its result lists the function name index, ordered parameter
+name/type index pairs and return type index. The host validates index
+coverage, token kinds and parameter/type pairing, then creates
+parameter graph nodes in the reported order without running the
+reference parameter grammar. Existing function identity, visibility,
+duplicate-name checks and body handling remain in the host.
+
+This optional production is discovered by export name, preserving
+compatibility with older Bina expression parsers. Imports, headers
+outside its 40-token/eight-parameter budget and unsupported syntax
+use the reference path; the existing 15-token expression budget
+is unchanged. The AST is trusted, not a security boundary. Tests
+compare canonical graphs, checked package bytes, execution and
+diagnostics with source and reloaded Bina parsers. A deliberately
+reordered signature changes f(10,3) from 7 to -7, establishing actual
+control of parameter ordering; invalid indexes and pairings fail.
+This is incremental bootstrap, not full compiler self-hosting.

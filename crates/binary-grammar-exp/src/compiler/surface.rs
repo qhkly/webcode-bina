@@ -13,11 +13,56 @@ struct Parser<'a> {
     bindings: Vec<(String, String)>,
     functions: BTreeSet<String>,
     calls: BTreeSet<String>,
+    call_sites: Vec<(usize, String, String)>,
     audit: Option<bool>,
     report: super::BootstrapFrontendReport,
     decline_reason: String,
 }
 impl Parser<'_> {
+    // Serialize names in table order; only Bina compares their bytes.
+    fn bina_name_index<'n>(
+        program: &super::Program, name: &str, names: impl Iterator<Item=&'n str>,
+    ) -> R<Option<usize>> {
+        use super::{Bytes, Val};
+        let mut table = Vec::new();
+        let mut offsets = Vec::new();
+        for n in names {
+            offsets.push(table.len());
+            let len = u16::try_from(n.len()).map_err(|_| "binding name limit")?;
+            table.extend_from_slice(n.as_bytes());
+            table.extend_from_slice(&len.to_be_bytes());
+        }
+        let result = program.call_export("resolve_binding", &[
+            Val::Bytes(Bytes::new(name.as_bytes())?),
+            Val::Bytes(Bytes::new(&table)?),
+        ])?;
+        let Val::Int(offset) = result else { return Err("invalid Bina binding result".into()); };
+        if offset == -1 { return Ok(None); }
+        let offset = usize::try_from(offset).map_err(|_| "invalid Bina binding offset")?;
+        Ok(Some(offsets.binary_search(&offset).map_err(|_| "invalid Bina binding offset")?))
+    }
+    fn resolve_local(&mut self, name: &str) -> R<Option<String>> {
+        if let Some((program, true)) = self.arithmetic {
+            if program.exports().iter().any(|f| f.name == "resolve_binding") {
+                let index = Self::bina_name_index(program, name, self.bindings.iter().map(|(n, _)| n.as_str()))?;
+                self.report.bina_binding_lookups += 1;
+                return Ok(index.map(|i| self.bindings[i].1.clone()));
+            }
+        }
+        if self.audit.is_some() { self.report.reference_binding_lookups += 1; }
+        Ok(self.bindings.iter().rev().find(|(n, _)| n == name).map(|(_, id)| id.clone()))
+    }
+    fn resolve_global(&mut self, name: &str) -> R<Option<String>> {
+        if let Some((program, true)) = self.arithmetic {
+            if program.exports().iter().any(|f| f.name == "resolve_binding") {
+                let index = Self::bina_name_index(program, name, self.functions.iter().map(String::as_str))?;
+                self.report.bina_function_lookups += 1;
+                return Ok(index.and_then(|i| self.functions.iter().nth(i).cloned()));
+            }
+        }
+        if self.audit.is_some() { self.report.reference_function_lookups += 1; }
+        Ok(self.functions.get(name).cloned())
+    }
     fn operator(&self) -> R<Option<(u8, &'static str)>> {
         let token = self.peek();
         if let Some(program) = self.operators {
@@ -138,6 +183,13 @@ impl Parser<'_> {
             tail = n;
         }
         tail
+    }
+    fn call_node(&mut self, name: String, args: String) -> String {
+        self.calls.insert(name.clone());
+        let fact = self.facts.len() + 1;
+        let node = self.node("call_op", &[("target_role", Self::target(&name)), ("args_role", args)]);
+        self.call_sites.push((fact, node.clone(), name));
+        node
     }
     fn target(name: &str) -> String {
         if let Some((alias, member)) = name.split_once('.') {
@@ -269,9 +321,12 @@ impl Parser<'_> {
             name.push_str(&self.name()?);
         }
 
-        if !self.functions.insert(name.clone()) {
+        if self.resolve_global(&name)?.is_some() {
             return Err(format!("duplicate function {name}"));
         }
+        // Keep a canonical table for diagnostics and serialization.
+        // This is not the semantic duplicate-name decision.
+        self.functions.insert(name.clone());
         let id = if name == "main" {
             "main".into()
         } else {
@@ -308,7 +363,7 @@ impl Parser<'_> {
         let mut parsed_return = None;
         if let Some((consumed, declared, ret)) = signature {
             for (name, ty) in declared {
-                if self.bindings.iter().any(|(n, _)| n == &name) {
+                if self.resolve_local(&name)?.is_some() {
                     return Err("duplicate parameter".into());
                 }
                 let n = format!("param{}", self.nodes.len());
@@ -326,7 +381,7 @@ impl Parser<'_> {
                 return Err("parameter limit".into());
             }
             let name = self.name()?;
-            if self.bindings.iter().any(|(n, _)| n == &name) {
+            if self.resolve_local(&name)?.is_some() {
                 return Err("duplicate parameter".into());
             }
             self.expect(":")?;
@@ -587,9 +642,8 @@ impl Parser<'_> {
                     stack.push(self.node("byte_slice_op", &[("left", value), ("slice_start", start), ("slice_end", end)]));
                     continue;
                 }
-                self.calls.insert(name.clone());
                 let args = self.list(stack.split_off(base));
-                stack.push(self.node("call_op", &[("target_role", Self::target(&name)), ("args_role", args)]));
+                stack.push(self.call_node(name, args));
                 continue;
             }
             if kind == 6 && byte_grammar {
@@ -671,9 +725,8 @@ impl Parser<'_> {
                     stack.push(self.literal(if code == b'T' { "true" } else { "false" }, "bool"));
                 }
                 b'V' if general => {
-                    let name = &self.tokens[self.pos + index];
-                    let binding = self.bindings.iter().rev()
-                        .find(|(n, _)| n == name).map(|(_, id)| id.clone())
+                    let name = self.tokens[self.pos + index].clone();
+                    let binding = self.resolve_local(&name)?
                         .ok_or_else(|| format!("unknown variable {name}"))?;
                     stack.push(self.node("refop", &[("binding_role", binding)]));
                 }
@@ -869,7 +922,7 @@ impl Parser<'_> {
                 if t == "main" {
                     return Err("main is not callable".into());
                 }
-                self.calls.insert(t.clone());
+
                 self.expect("(")?;
                 let mut args = vec![];
                 while self.peek() != ")" {
@@ -884,21 +937,13 @@ impl Parser<'_> {
                 }
                 self.expect(")")?;
                 let args = self.list(args);
-                self.node(
-                    "call_op",
-                    &[("target_role", Self::target(&t)), ("args_role", args)],
-                )
+                self.call_node(t, args)
             }
             _ => {
                 if let Ok(parsed) = t.parse::<i64>() {
                     self.literal(&parsed.to_string(), "int")
                 } else {
-                    let binding = self
-                        .bindings
-                        .iter()
-                        .rev()
-                        .find(|(name, _)| name == &t)
-                        .map(|(_, id)| id.clone())
+                    let binding = self.resolve_local(&t)?
                         .ok_or_else(|| format!("unknown variable {t}"))?;
                     self.node("refop", &[("binding_role", binding)])
                 }
@@ -1011,6 +1056,7 @@ pub(super) fn graph_from_tokens_audited(
         bindings: vec![],
         functions: BTreeSet::new(),
         calls: BTreeSet::new(),
+        call_sites: vec![],
         audit,
         report: super::BootstrapFrontendReport::default(),
         decline_reason: String::new(),
@@ -1018,11 +1064,17 @@ pub(super) fn graph_from_tokens_audited(
     while !p.peek().is_empty() {
         p.function()?;
     }
-    if !p.functions.contains("main") {
+    if p.resolve_global("main")?.is_none() {
         return Err("missing main".into());
     }
-    if let Some(name) = p.calls.difference(&p.functions).next() {
-        return Err(format!("unknown function {name}"));
+    let mut targets = std::collections::BTreeMap::new();
+    for name in p.calls.clone() {
+        let target = p.resolve_global(&name)?.ok_or_else(|| format!("unknown function {name}"))?;
+        if target == "main" { return Err("main is not callable".into()); }
+        targets.insert(name, Parser::target(&target));
+    }
+    for (fact, node, name) in &p.call_sites {
+        p.facts[*fact] = format!("{node} target_role {}", targets[name]);
     }
     let mut out = String::from("wml 0\n");
     for (id, label) in [

@@ -200,3 +200,16 @@ pub fn parse_signature(tokens: Bytes) -> Bytes {
         }
     }
 }
+
+pub fn resolve_binding(name: Bytes, table: Bytes) -> Int {
+    let cursor: Int = while pos: Int = byte_len(table); pos > 0 {
+        if pos < 2 { 0-1 } else {
+            let n: Int = byte_at(table,pos-2)*256+byte_at(table,pos-1);
+            if n == 0 || n > pos-2 { 0-1 } else {
+                let start: Int = pos-2-n;
+                if byte_slice(table,start,pos-2) == name { 0-start-2 } else { start }
+            }
+        }
+    };
+    if cursor < 0-1 { 0-cursor-2 } else { 0-1 }
+}

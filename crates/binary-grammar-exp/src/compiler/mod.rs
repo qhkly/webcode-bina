@@ -187,12 +187,20 @@ pub struct BootstrapFrontendReport {
     pub bina_expressions: usize,
     pub reference_signatures: usize,
     pub reference_expressions: usize,
+    pub bina_binding_lookups: usize,
+    pub reference_binding_lookups: usize,
+    pub bina_function_lookups: usize,
+    pub reference_function_lookups: usize,
     pub fallbacks: Vec<BootstrapFallback>,
 }
 
 impl BootstrapFrontendReport {
     pub fn no_reference_fallback(&self) -> bool {
         self.reference_signatures == 0 && self.reference_expressions == 0
+    }
+    /// Separate from grammar audit for compatibility with older parsers.
+    pub fn no_reference_name_lookup(&self) -> bool {
+        self.reference_binding_lookups == 0 && self.reference_function_lookups == 0
     }
 }
 
@@ -207,6 +215,21 @@ pub fn source_to_graph_with_bina_audit(
         Some((expression, true)),
         Some(strict),
     )
+}
+
+/// Strict grammar and name-resolution gate. Legacy grammar-only callers
+/// retain their previous contract; this path refuses a missing resolver.
+pub fn source_to_graph_with_bina_names_strict(
+    source: &str, scanner: &Program, expression: &Program,
+) -> R<(String, BootstrapFrontendReport)> {
+    if !expression.exports().iter().any(|f| f.name == "resolve_binding") {
+        return Err("Bina name resolver unavailable".into());
+    }
+    let (graph, report) = source_to_graph_with_bina_audit(source, scanner, expression, true)?;
+    if !report.no_reference_name_lookup() {
+        return Err("reference name resolution invoked".into());
+    }
+    Ok((graph, report))
 }
 
 /// Checked graph using the strict frontend. This is a production fallback

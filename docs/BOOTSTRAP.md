@@ -532,3 +532,33 @@ The continuation starts with mode (0 operand or 1 operator), frame count and a b
 On the same inputs the old mixed parser invoked Rust expression parsing 2 times for order rules, 33 for HTTP, 38 for the graph evaluator and 108 for the original parser. The new strict path uses zero reference signature or expression invocations for all four, for the scanner and for the resumable parser itself. The tests also compare full graphs and compiled packages with the original compiler. Three successive scanner and parser rebuilds reload the previous pair of packages, produce byte-identical packages, then parse the storefront.
 
 These tests cover grammar only. Rust still seeds the first pair, drives the scanner and continuation, prepares token codes, resolves names, emits and validates graphs, produces checked packages and provides the runtime. The normal CLI retains its previous default compiler. The checkout example opts in on a fresh import. Full independent self-compilation remains open.
+
+
+### Bina-owned name lookup and call targets
+
+The resumable parser exports resolve_binding(name, table). Names are
+serialized in lexical order as raw name bytes followed by a big-endian
+u16 length; the Bina loop searches backwards and returns the starting
+offset of the newest exact match or -1. Rust only maps validated offsets
+to existing node identities. Duplicate parameters and function
+declarations, lexical references, missing main and global call
+resolution use the same Bina lookup. Call edges are patched to the
+selected global identity after declarations have been collected, so
+forward calls work without a reference name search.
+
+source_to_graph_with_bina_names_strict requires the resolver export,
+rejects reference grammar productions and checks the independent
+reference binding/function counters. The previous grammar-only gate
+retains compatibility with old parsers. Shadowing, scope exit, duplicate
+names, forward references, malformed offsets and missing names are
+tested, including source and restored compiled parser packages.
+Deliberately changing Bina's selected lexical and global targets changes
+real compiled behavior; no reference lookup silently corrects the
+selection. The scanner, parser, order and HTTP source graphs match the
+seed compiler without reference name lookup.
+
+Rust still prepares token codes, maintains the active binding/declaration
+tables, validates AST records and emits graph structures, performs
+semantic type checks, lowering and package generation. This is not an
+independent self-hosting compiler. The raw byte table format is a bounded
+internal transport, not a second persistent graph model.

@@ -67,3 +67,27 @@ This is a reproducible partial bootstrap, not a self-hosted compiler.
 The scanner's bounded transitions are checked by the host; only trusted
 scanner programs should be used. Next: move a small parser production into
 Bina with a typed token interface, preserving diagnostic compatibility.
+
+
+## Bina operator production integrated into expression parsing
+
+The opt-in source_to_graph_with_bina_frontend/check_source_with_bina_frontend
+APIs combine the Bina UTF-8 scanner with parser_ops.bina. Its operator_rule
+returns 0 for a non-operator, or precedence * 16 + operation ID for the
+eleven binary operators. The host checks the integer, decodes only fixed
+graph operation IDs, and refuses a rule that would consume EOF. The
+original Rust compiler remains the reference path. Parser recursion,
+token consumption, graph construction, type checking and lowering are
+still hosted in Rust; this is a partial bootstrap, not a complete parser.
+
+Acceptance: all ASCII operator pairs, valid and invalid programs, canonical
+graphs, checked IR and runtime results agree; the combined scanner and
+operator production rebuild byte-identically across three generations.
+An intentionally altered trusted operator program changes 2+3*4 from
+14 to 20, demonstrating that the Bina rule controls actual parsing.
+Invalid rule codes and non-integer results fail closed. The opt-in
+programs must be trusted; this is not an arbitrary plugin sandbox.
+
+Next: implement an entire expression production in Bina, beginning with
+a bounded expression-only token stream and explicit AST representation.
+Keep the reference parser until full graph and diagnostic parity holds.

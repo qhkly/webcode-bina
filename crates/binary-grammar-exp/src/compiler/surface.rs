@@ -1,7 +1,8 @@
 //! Small human-facing syntax; emits WML facts, never executable Rust text.
 use std::collections::BTreeSet;
 type R<T> = Result<T, String>;
-struct Parser {
+struct Parser<'a> {
+    operators: Option<&'a super::Program>,
     tokens: Vec<String>,
     pos: usize,
     nodes: Vec<String>,
@@ -12,7 +13,61 @@ struct Parser {
     functions: BTreeSet<String>,
     calls: BTreeSet<String>,
 }
-impl Parser {
+impl Parser<'_> {
+    fn operator(&self) -> R<Option<(u8, &'static str)>> {
+        let token = self.peek();
+        if let Some(program) = self.operators {
+            use super::{Bytes, Val};
+            let code = match program.call_export(
+                "operator_rule",
+                &[Val::Bytes(Bytes::new(token.as_bytes())?)],
+            )? {
+                Val::Int(value) => value,
+                _ => return Err("operator rule must return Int".into()),
+            };
+            if code == 0 {
+                return Ok(None);
+            }
+            // Packed production: upper bits are precedence; low four
+            // select a fixed graph operation, never arbitrary graph text.
+            if !(17..=107).contains(&code) {
+                return Err("invalid operator rule".into());
+            }
+            let precedence = (code / 16) as u8;
+            let operation = match code % 16 {
+                1 => "or",
+                2 => "and",
+                3 => "eq",
+                4 => "ne",
+                5 => "lt",
+                6 => "le",
+                7 => "gt",
+                8 => "ge",
+                9 => "add",
+                10 => "sub",
+                11 => "mul",
+                _ => return Err("invalid operator code".into()),
+            };
+            if token.is_empty() {
+                return Err("operator rule cannot consume EOF".into());
+            }
+            return Ok(Some((precedence, operation)));
+        }
+        Ok(Some(match token {
+            "||" => (1, "or"),
+            "&&" => (2, "and"),
+            "==" => (3, "eq"),
+            "!=" => (3, "ne"),
+            "<" => (4, "lt"),
+            "<=" => (4, "le"),
+            ">" => (4, "gt"),
+            ">=" => (4, "ge"),
+            "+" => (5, "add"),
+            "-" => (5, "sub"),
+            "*" => (6, "mul"),
+            _ => return Ok(None),
+        }))
+    }
     fn peek(&self) -> &str {
         self.tokens.get(self.pos).map(String::as_str).unwrap_or("")
     }
@@ -346,19 +401,8 @@ impl Parser {
             }
         };
         loop {
-            let (prec, op) = match self.peek() {
-                "||" => (1, "or"),
-                "&&" => (2, "and"),
-                "==" => (3, "eq"),
-                "!=" => (3, "ne"),
-                "<" => (4, "lt"),
-                "<=" => (4, "le"),
-                ">" => (4, "gt"),
-                ">=" => (4, "ge"),
-                "+" => (5, "add"),
-                "-" => (5, "sub"),
-                "*" => (6, "mul"),
-                _ => break,
+            let Some((prec, op)) = self.operator()? else {
+                break;
             };
             if prec < min {
                 break;
@@ -426,10 +470,17 @@ pub(super) fn graph_with_predicates(
 }
 
 pub(super) fn graph_from_tokens(tokens: Vec<String>) -> R<String> {
+    graph_from_tokens_with_operators(tokens, None)
+}
+pub(super) fn graph_from_tokens_with_operators(
+    tokens: Vec<String>,
+    operators: Option<&super::Program>,
+) -> R<String> {
     if tokens.len() > 4096 {
         return Err("token budget exceeded".into());
     }
     let mut p = Parser {
+        operators,
         tokens,
         pos: 0,
         nodes: vec![],

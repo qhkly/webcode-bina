@@ -107,6 +107,28 @@ pub fn check_source_with_bina_scanner(source: &str, scanner: &Program) -> R<Prog
         source, scanner,
     )?)?)
 }
+/// Partial bootstrap: the trusted Bina scanner selects token spans,
+/// and the trusted Bina operator production selects precedence/graph op.
+/// The host still owns parser recursion, graph construction and checking.
+pub fn source_to_graph_with_bina_frontend(
+    source: &str,
+    scanner: &Program,
+    operators: &Program,
+) -> R<String> {
+    surface::graph_from_tokens_with_operators(
+        source_tokens_with_bina_lexer(source, scanner)?,
+        Some(operators),
+    )
+}
+pub fn check_source_with_bina_frontend(
+    source: &str,
+    scanner: &Program,
+    operators: &Program,
+) -> R<Program> {
+    check_world(&parse_graph(&source_to_graph_with_bina_frontend(
+        source, scanner, operators,
+    )?)?)
+}
 pub fn parse_graph(source: &str) -> R<World> {
     Ok(wml::compile(source).map_err(|e| format!("{e:?}"))?.world)
 }

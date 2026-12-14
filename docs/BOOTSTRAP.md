@@ -337,3 +337,34 @@ still checks function identity, names/types and emits graphs. It is
 not full compiler self-hosting. Next: implement Bina byte intrinsic
 and byte literal productions, then remeasure and address long and
 composed expression parsing.
+
+
+### Byte literal and intrinsic productions
+
+parse_expression_v3 extends the explicit AST records with kind 6 for
+a byte literal; the Bina grammar recognizes B(H), U(expression) and
+W(expression, expression). B denotes bytes, H denotes the raw hex
+payload, U denotes byte_len and W denotes byte_at, byte_concat or
+byte_push. The Bina parser chooses the structure, checks arity and
+emits the corresponding AST records. The host checks record coverage,
+literal shape and intrinsic operand arity, decodes hex, and emits
+existing graph operations. Byte runtime semantics remain primitives.
+The previous entry points remain available for older integrations.
+
+Strict tests cover byte values, nested operations, typed bindings,
+branches, calls and runtime errors without reference parsing.
+Malformed syntax, invalid hexadecimal values and invalid types
+preserve reference diagnostics. An alternate trusted AST reverses
+byte_concat operands and changes the result from 0102 to 0201.
+Malformed AST records are rejected.
+
+Audit of the expanded parser_expression.bina with a reloaded parser:
+24 Bina signatures, zero reference signatures, 241 Bina expression
+productions and 135 reference expression invocations. Remaining
+fallbacks: token budget 98, reference precedence recursion 7,
+unsupported if 2 and let 28. The previous 184 byte-related
+fallbacks are no longer present. The source changed, so these counts
+measure invocation counts on the respective revisions, not a fixed
+benchmark or a self-hosting completion percentage. First strict
+failure remains the token budget at token 10. The next target is
+long and composed expressions, with unchanged VM safety limits.

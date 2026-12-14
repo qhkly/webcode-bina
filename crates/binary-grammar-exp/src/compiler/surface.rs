@@ -388,7 +388,8 @@ impl Parser<'_> {
     fn arithmetic_expr(&mut self) -> R<Option<String>> {
         use super::{Bytes, Val};
         let Some((program, general)) = self.arithmetic else { return self.decline("expression production unavailable") };
-        let wide = general && program.exports().iter().any(|f| f.name == "parse_expression_v2");
+        let byte_grammar = general && program.exports().iter().any(|f| f.name == "parse_expression_v3");
+        let wide = byte_grammar || (general && program.exports().iter().any(|f| f.name == "parse_expression_v2"));
         let limit = if wide { 31 } else { 15 };
         if self.depth + limit >= 100 {
             return self.decline("syntax depth budget");
@@ -425,6 +426,11 @@ impl Parser<'_> {
                 "true" if general => b'T',
                 "false" if general => b'F',
                 "," if general && depth > 0 => b',',
+                "bytes" if byte_grammar && self.tokens.get(self.pos + offset + 1).is_some_and(|t| t == "(") => b'B',
+                "byte_len" if byte_grammar && self.tokens.get(self.pos + offset + 1).is_some_and(|t| t == "(") => b'U',
+                "byte_at" | "byte_concat" | "byte_push" if byte_grammar && self.tokens.get(self.pos + offset + 1).is_some_and(|t| t == "(") => b'W',
+                t if byte_grammar && offset >= 2 && self.tokens[self.pos + offset - 2] == "bytes"
+                    && self.tokens[self.pos + offset - 1] == "(" && t.starts_with("0x") => b'H',
                 t if general
                     && !matches!(t, "let" | "if" | "else" | "bytes" | "byte_len" | "byte_at" | "byte_concat" | "byte_push")
                     && t.as_bytes().first().is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
@@ -446,7 +452,7 @@ impl Parser<'_> {
         if encoded.is_empty() || depth != 0 || braces != 0 {
             return self.decline("empty or unbalanced expression window");
         }
-        let export = if wide { "parse_expression_v2" } else if general { "parse_expression" } else { "parse_arithmetic" };
+        let export = if byte_grammar { "parse_expression_v3" } else if wide { "parse_expression_v2" } else if general { "parse_expression" } else { "parse_arithmetic" };
         let raw = match program.call_export(export, &[Val::Bytes(Bytes::new(&encoded)?)]) {
             Ok(Val::Bytes(value)) => value.as_slice().to_vec(),
             Ok(_) => return Err("arithmetic production must return Bytes".into()),
@@ -486,8 +492,12 @@ impl Parser<'_> {
         let mut started = BTreeSet::new();
         let mut scopes: Vec<(usize, usize, String, String)> = Vec::new();
         let mut separator = None;
+        let mut byte_separator = None;
         for (kind, index) in ast {
-            if kind > 5 || index >= encoded.len() {
+            if byte_separator.is_some() && (kind != 0 || encoded.get(index) != Some(&b'W')) {
+                return Err("invalid byte intrinsic AST separator".into());
+            }
+            if kind > (if byte_grammar { 6 } else { 5 }) || index >= encoded.len() {
                 return Err("invalid expression AST record".into());
             }
             if kind == 3 && declaration {
@@ -545,6 +555,16 @@ impl Parser<'_> {
                 stack.push(self.node("call_op", &[("target_role", Self::target(&name)), ("args_role", args)]));
                 continue;
             }
+            if kind == 6 && byte_grammar {
+                if encoded.get(index..index+4) != Some(b"B(H)".as_slice())
+                    || !used.insert(index) || !used.insert(index+2) {
+                    return Err("invalid byte literal AST".into());
+                }
+                let hex = self.tokens[self.pos + index + 2].strip_prefix("0x").ok_or("expected hexadecimal byte literal")?.to_owned();
+                Bytes::from_hex(&hex)?;
+                stack.push(self.literal(&format!("hex_{hex}"), "bytes_lit"));
+                continue;
+            }
             let signed = kind == 5 && general;
             if kind != 0 && !signed { return Err("invalid expression AST kind".into()); }
             let Some(&code) = encoded.get(index) else {
@@ -564,6 +584,24 @@ impl Parser<'_> {
                 continue;
             }
             match code {
+                b',' if byte_grammar => { byte_separator = Some(index); }
+                b'U' if byte_grammar => {
+                    if frames.last().is_some_and(|(_, _, base)| stack.len() <= *base) {
+                        return Err("invalid byte intrinsic AST operand".into());
+                    }
+                    let value = stack.pop().ok_or("invalid byte intrinsic AST operand")?;
+                    stack.push(self.node("byte_len_op", &[("left", value)]));
+                }
+                b'W' if byte_grammar => {
+                    let sep = byte_separator.take().ok_or("missing byte intrinsic AST separator")?;
+                    if sep <= index+2 || frames.last().is_some_and(|(_, _, base)| stack.len() < base+2) {
+                        return Err("invalid byte intrinsic AST operand".into());
+                    }
+                    let right = stack.pop().ok_or("invalid byte intrinsic AST operand")?;
+                    let left = stack.pop().ok_or("invalid byte intrinsic AST operand")?;
+                    let op = format!("{}_op", self.tokens[self.pos + index]);
+                    stack.push(self.node(&op, &[("left", left), ("right", right)]));
+                }
                 b';' if declaration => { separator = Some(index); }
                 b'D' if declaration => {
                     let (i, base, binding, init) = scopes.pop().ok_or("missing let AST start")?;
@@ -618,7 +656,7 @@ impl Parser<'_> {
                 _ => return Err("invalid arithmetic AST token".into()),
             }
         }
-        if stack.len() != 1 || used.len() != expected || !frames.is_empty() || !scopes.is_empty() || separator.is_some() {
+        if stack.len() != 1 || used.len() != expected || !frames.is_empty() || !scopes.is_empty() || separator.is_some() || byte_separator.is_some() {
             return Err("invalid arithmetic AST root".into());
         }
         self.pos += encoded.len();

@@ -622,6 +622,7 @@ fn strict_bootstrap_audits_real_parser_source() {
             "fn main() -> Int { let x: Int = 2; x+3 }",
             "fn main() -> Int { if true { 7 } else { 3 } }",
             "fn f(x: Int) -> Int { x+1 } fn main() -> Int { f(6) }",
+            "fn main() -> Int { byte_len(bytes(0x01)) }",
         ] {
             let (graph, report) = source_to_graph_with_bina_audit(text, &scanner, p, true).unwrap();
             assert_eq!(graph, source_to_graph(text).unwrap());
@@ -631,7 +632,6 @@ fn strict_bootstrap_audits_real_parser_source() {
             assert_eq!(check_source_with_bina_strict(text, &scanner, p).unwrap().run(), check_source(text).unwrap().run());
         }
         for (text, production, reason) in [
-            ("fn main() -> Int { byte_len(bytes(0x01)) }", "expression", "unsupported expression token: byte_len"),
             ("import math.f(a: Int) -> Int; fn main() -> Int { 0 }", "signature", "unsupported signature token: import"),
             ("fn main()->Int{1+2+3+4+5+6+7+8+9+10+11+12+13+14+15+16+17}", "expression", "expression token budget"),
         ] {
@@ -658,4 +658,88 @@ fn strict_bootstrap_audits_real_parser_source() {
     let strict = source_to_graph_with_bina_audit(parser_source, &scanner, &restored, true).unwrap_err();
     println!("PARSER STRICT FIRST: {strict}");
     assert!(strict.contains(&report.fallbacks[0].reason));
+}
+
+#[test]
+fn bina_byte_production_strictly_parses_literals_and_intrinsics() {
+    use binary_grammar_exp::compiler::{
+        check_source_with_bina_strict, source_to_graph_with_bina_audit,
+        check_source_with_bina_expression, source_to_graph_with_bina_expression,
+    };
+    let without_main = |s: &'static str| s.rsplit_once("\nfn main(").unwrap().0;
+    let scanner = check_source(&format!(
+        "{}\n{}\n{}",
+        without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
+        without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
+        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+    )).unwrap();
+    let parser = check_source(include_str!("../../../examples/bootstrap/parser_expression.bina")).unwrap();
+    let restored = load_compiled_package(&compile_package(&parser).unwrap()).unwrap();
+    for p in [&parser, &restored] {
+        for (tokens, expected) in [
+            (b"B(H)".as_slice(), &[6,0][..]),
+            (b"U(B(H))".as_slice(), &[6,2,0,0][..]),
+            (b"W(B(H),L)".as_slice(), &[6,2,0,7,0,6,0,0][..]),
+            (b"B()".as_slice(), &[][..]),
+            (b"B(L)".as_slice(), &[][..]),
+            (b"B(H,H)".as_slice(), &[][..]),
+            (b"U()".as_slice(), &[][..]),
+            (b"U(L,)".as_slice(), &[][..]),
+            (b"U(L,L)".as_slice(), &[][..]),
+            (b"W(L)".as_slice(), &[][..]),
+            (b"W(L,L,)".as_slice(), &[][..]),
+            (b"W(L,L,L)".as_slice(), &[][..]),
+        ] {
+            let actual = p.call_export("parse_expression_v3", &[Val::Bytes(Bytes::new(tokens).unwrap())]).unwrap();
+            assert_eq!(actual, Val::Bytes(Bytes::new(expected).unwrap()), "{tokens:?}");
+        }
+        for text in [
+            "fn main()->Bytes{bytes(0x)}",
+            "fn main()->Bytes{bytes(0x00ff)}",
+            "fn main()->Int{byte_len(bytes(0x0102))}",
+            "fn main()->Int{byte_at(bytes(0xff00),0)}",
+            "fn main()->Bytes{byte_concat(bytes(0x01),bytes(0x02))}",
+            "fn main()->Bytes{byte_push(bytes(0x00),255)}",
+            "fn main()->Int{byte_at(byte_push(bytes(0x01),7),1)}",
+            "fn main()->Int{let b: Bytes=bytes(0x0102); byte_at(b,0)+byte_len(b)}",
+            "fn main()->Bytes{if true { bytes(0x01) } else { bytes(0x02) }}",
+            "fn f(x:Bytes)->Int{byte_len(x)} fn main()->Int{f(bytes(0x01))}",
+            "fn main()->Int{byte_len(bytes(0x01))+byte_at(bytes(0x02),0)}",
+            "fn main()->Int{byte_at(bytes(0x),0)}",
+            "fn main()->Bytes{byte_push(bytes(0x),256)}",
+        ] {
+            let (graph, report) = source_to_graph_with_bina_audit(text, &scanner, p, true).unwrap();
+            assert!(report.no_reference_fallback(), "{text}");
+            assert_eq!(graph, source_to_graph(text).unwrap(), "{text}");
+            let a = check_source(text).unwrap();
+            let b = check_source_with_bina_strict(text, &scanner, p).unwrap();
+            assert_eq!(compile_package(&a).unwrap(), compile_package(&b).unwrap(), "{text}");
+            assert_eq!(a.run(), b.run(), "{text}");
+        }
+        for text in [
+            "fn main()->Bytes{bytes(0x0)}",
+            "fn main()->Bytes{bytes(0xgg)}",
+            "fn main()->Bytes{bytes(1)}",
+            "fn main()->Int{byte_len()}",
+            "fn main()->Int{byte_len(bytes(0x),)}",
+            "fn main()->Int{byte_at(bytes(0x),0,1)}",
+            "fn main()->Int{byte_len(1)}",
+        ] {
+            assert_eq!(source_to_graph(text), source_to_graph_with_bina_expression(text, &scanner, p), "{text}");
+            match (check_source(text), check_source_with_bina_expression(text, &scanner, p)) {
+                (Err(a), Err(b)) => assert_eq!(a,b,"{text}"),
+                _ => panic!("expected both compilers to reject {text}"),
+            }
+        }
+    }
+    let text = "fn main()->Bytes{byte_concat(bytes(0x01),bytes(0x02))}";
+    let changed = check_source("pub fn parse_signature(t:Bytes)->Bytes{bytes(0x0105)} pub fn parse_expression_v3(t:Bytes)->Bytes{bytes(0x0607060200060000)} fn main()->Int{0}").unwrap();
+    let a = check_source(text).unwrap().run().unwrap();
+    let b = check_source_with_bina_strict(text, &scanner, &changed).unwrap().run().unwrap();
+    assert_eq!(a, Val::Bytes(Bytes::new(&[1,2]).unwrap()));
+    assert_eq!(b, Val::Bytes(Bytes::new(&[2,1]).unwrap()));
+    for bad in ["0603", "0602060200060000", "060206070000", "060206070006", "0700"] {
+        let malformed = check_source(&format!("pub fn parse_signature(t:Bytes)->Bytes{{bytes(0x0105)}} pub fn parse_expression_v3(t:Bytes)->Bytes{{bytes(0x{bad})}} fn main()->Int{{0}}")).unwrap();
+        assert!(source_to_graph_with_bina_audit(text, &scanner, &malformed, true).is_err(), "{bad}");
+    }
 }

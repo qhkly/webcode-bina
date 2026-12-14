@@ -226,3 +226,24 @@ behavior and diagnostics, including direct postfix checks and a
 deliberately swapped branch production (7 becomes 3), for both source
 and reloaded Bina parsers. Invalid postfix coverage and conditional
 operand arity are rejected.
+
+### Lexical binding expression production
+
+Bina parses a leading typed let declaration and its body, including
+chains of declarations. It validates the header (DV:Y=), finds the
+top-level semicolon, parses the initializer and body, then emits
+initializer, separator index, 48 + declaration index (scope start),
+body and declaration index (scope end). The host validates token
+coverage and scope stack boundaries, emits the binding only after
+the initializer, pushes the binding for body references and removes
+it at scope end. This preserves graph order, initializer visibility
+and lexical shadowing. Name resolution and type checking remain
+host responsibilities.
+
+The opt-in path retains the 15-token budget and reference fallback
+for unsupported windows. Tests compare direct postfix, canonical
+graphs, checked packages, execution and diagnostics for source and
+reloaded parsers. They cover shadowing, outer initializer references,
+unbound names, type mismatches and malformed declarations. A trusted
+alternate AST changes x-3 to 3-x (-1 to 1); malformed scope markers
+are rejected. This is not complete parser self-hosting.

@@ -276,7 +276,8 @@ impl Parser<'_> {
         }
         let mut encoded = Vec::new();
         let mut depth = 0usize;
-        let conditional = general && self.peek() == "if";
+        let declaration = general && self.peek() == "let";
+        let conditional = general && (self.peek() == "if" || declaration);
         let mut braces = 0usize;
         for (offset, token) in self.tokens[self.pos..].iter().enumerate() {
             let code = match token.as_str() {
@@ -285,6 +286,10 @@ impl Parser<'_> {
                 "{" if conditional => { braces += 1; b'{' }
                 "if" if conditional => b'I',
                 "else" if conditional => b'E',
+                "let" if declaration => b'D',
+                ":" | "=" | ";" if declaration => token.as_bytes()[0],
+                "Int" | "Bool" | "Bytes" if declaration
+                    && offset > 0 && self.tokens[self.pos + offset - 1] == ":" => b'Y',
                 "}" | "{" | ";" | "," if depth == 0 && braces == 0 => break,
                 "(" => { depth += 1; b'(' }
                 ")" if depth > 0 => { depth -= 1; b')' }
@@ -308,6 +313,9 @@ impl Parser<'_> {
                     && self.tokens.get(self.pos + offset + 1).is_some_and(|t| t == "(") => b'C',
                 t if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())
                     && (general || t.parse::<i64>().is_ok()) => b'L',
+                t if declaration && t.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                    && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    && !matches!(t, "fn" | "main" | "Int" | "Bool") => b'V',
                 t if general && self.bindings.iter().any(|(name, _)| name == t) => b'V',
                 _ => return Ok(None),
             };
@@ -337,7 +345,33 @@ impl Parser<'_> {
         // (callee token, base stack length, current argument base).
         let mut frames: Vec<(usize, usize, usize)> = Vec::new();
         let mut started = BTreeSet::new();
+        let mut scopes: Vec<(usize, usize, String, String)> = Vec::new();
+        let mut separator = None;
         for index in ast {
+            if declaration && (48..63).contains(&index) {
+                let i = usize::from(index - 48);
+                let sep = separator.take().ok_or("missing let AST separator")?;
+                if encoded.get(i..i+5) != Some(b"DV:Y=".as_slice())
+                    || sep <= i + 5 || !frames.is_empty() || !started.insert(i)
+                    || !(i+1..i+5).all(|j| used.insert(j))
+                    || stack.len() != scopes.last().map_or(0, |(_, base, _, _)| *base) + 1
+                {
+                    return Err("invalid let AST start".into());
+                }
+                let name = self.tokens[self.pos + i + 1].clone();
+                let ty = match self.tokens[self.pos + i + 3].as_str() {
+                    "Int" => "type_int", "Bool" => "type_bool", "Bytes" => "type_bytes",
+                    _ => return Err("unknown variable type".into()),
+                };
+                let init = stack.pop().ok_or("missing let AST initializer")?;
+                let binding = format!("binding{}", self.nodes.len());
+                self.nodes.push(format!("node {binding} label \"variable:{name}\""));
+                self.facts.push(format!("{binding} type_role {ty}"));
+                self.bindings.push((name, binding.clone()));
+                scopes.push((i, stack.len(), binding, init));
+                continue;
+            }
+            if separator.is_some() { return Err("invalid let AST separator".into()); }
             if general && (16..31).contains(&index) {
                 let i = usize::from(index - 16);
                 if encoded.get(i) != Some(&b'C') || encoded.get(i + 1) != Some(&b'(')
@@ -388,6 +422,16 @@ impl Parser<'_> {
                 continue;
             }
             match code {
+                b';' if declaration => { separator = Some(index); }
+                b'D' if declaration => {
+                    let (i, base, binding, init) = scopes.pop().ok_or("missing let AST start")?;
+                    if i != index || stack.len() != base + 1 || !frames.is_empty() {
+                        return Err("invalid let AST end".into());
+                    }
+                    self.bindings.pop();
+                    let body = stack.pop().ok_or("missing let AST body")?;
+                    stack.push(self.node("letop", &[("binding_role", binding), ("init_role", init), ("body", body)]));
+                }
                 // Else is a consumed syntax token; the conditional root
                 // consumes condition, then and else values in postfix order.
                 b'E' if conditional => {}
@@ -432,7 +476,7 @@ impl Parser<'_> {
                 _ => return Err("invalid arithmetic AST token".into()),
             }
         }
-        if stack.len() != 1 || used.len() != expected || !frames.is_empty() {
+        if stack.len() != 1 || used.len() != expected || !frames.is_empty() || !scopes.is_empty() || separator.is_some() {
             return Err("invalid arithmetic AST root".into());
         }
         self.pos += encoded.len();

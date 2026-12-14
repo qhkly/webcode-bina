@@ -386,3 +386,73 @@ fn bina_if_production_controls_branch_selection() {
         assert!(source_to_graph_with_bina_expression(&text, &scanner, &malformed).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn bina_let_production_preserves_lexical_scope() {
+    use binary_grammar_exp::compiler::{
+        check_source_with_bina_expression, source_to_graph_with_bina_expression,
+    };
+    let without_main = |s: &'static str| s.rsplit_once("\nfn main(").unwrap().0;
+    let scanner = check_source(&format!(
+        "{}\n{}\n{}",
+        without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
+        without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
+        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+    )).unwrap();
+    let parser = check_source(include_str!("../../../examples/bootstrap/parser_expression.bina")).unwrap();
+    let restored = load_compiled_package(&compile_package(&parser).unwrap()).unwrap();
+    for parser in [&parser, &restored] {
+        for (tokens, expected) in [
+            (b"DV:Y=L;V".as_slice(), &[5,6,48,7,0][..]),
+            (b"DV:Y=L;DV:Y=V;V".as_slice(), &[5,6,48,12,13,55,14,7,0][..]),
+            (b"DV:Y=L;V-L".as_slice(), &[5,6,48,7,9,8,0][..]),
+            (b"DV:Y=;V".as_slice(), &[][..]),
+            (b"DV:Y=L;".as_slice(), &[][..]),
+            (b"DV:Y=L".as_slice(), &[][..]),
+            (b"DV:L=L;V".as_slice(), &[][..]),
+            (b"DV:Y=L;;V".as_slice(), &[][..]),
+        ] {
+            let actual = parser.call_export("parse_expression", &[Val::Bytes(Bytes::new(tokens).unwrap())]).unwrap();
+            assert_eq!(actual, Val::Bytes(Bytes::new(expected).unwrap()), "{tokens:?}");
+        }
+        for expr in [
+            "let x: Int = 2; x", "let x: Int = 2; x-3",
+            "let x: Int = 2; let x: Int = x; x",
+            "let x: Int = 2; let y: Int = x; y",
+            "let x: Int = 2; let y: Int = x; x+y",
+            "let x: Int = 2; let x: Int = x+1; x",
+            "let x: Int = -2; x*x", "let x: Int = f(3); x+1",
+            "let x: Bool = true; if x { 7 } else { 3 }",
+            "let x: Int = if true { 7 } else { 3 }; x",
+            "let x: Int = x; x", "let x: Int = 2; y",
+            "let x: Int = true; x", "let x: Bool = 2; 1",
+            "let x: Int = ; x", "let x: Int = 2;",
+            "let x: Int = 2 x", "let x: Nope = 2; x",
+            "let main: Int = 2; 1", "let 1: Int = 2; 1",
+            "let x: Bytes = bytes(0x01); byte_len(x)",
+            "(let x: Int = 2; x)+3", "let x: Int = 2; (let x: Int = 3; x)+x",
+        ] {
+            let text = format!("fn f(x: Int) -> Int {{ x*2 }} fn main() -> Int {{ {expr} }}");
+            assert_eq!(source_to_graph(&text), source_to_graph_with_bina_expression(&text, &scanner, parser), "{text}");
+            match (check_source(&text), check_source_with_bina_expression(&text, &scanner, parser)) {
+                (Ok(a), Ok(b)) => {
+                    assert_eq!(compile_package(&a).unwrap(), compile_package(&b).unwrap(), "{text}");
+                    assert_eq!(a.run(), b.run(), "{text}");
+                }
+                (Err(a), Err(b)) => assert_eq!(a, b, "{text}"),
+                _ => panic!("compiler disagreement: {text}"),
+            }
+        }
+        let text = "fn f(x: Int) -> Int { let x: Int = x; x } fn main() -> Int { f(7) }";
+        assert_eq!(source_to_graph(text), source_to_graph_with_bina_expression(text, &scanner, parser));
+        assert_eq!(check_source_with_bina_expression(text, &scanner, parser).unwrap().run().unwrap(), Val::Int(7));
+    }
+    let text = source("let x: Int = 2; x-3");
+    let alternate = check_source("pub fn parse_expression(t: Bytes) -> Bytes { if byte_len(t)==10 && byte_at(t,0)==68 { bytes(0x05063009070800) } else { bytes(0x) } } fn main() -> Int { 0 }").unwrap();
+    assert_eq!(check_source(&text).unwrap().run().unwrap(), Val::Int(-1));
+    assert_eq!(check_source_with_bina_expression(&text, &scanner, &alternate).unwrap().run().unwrap(), Val::Int(1));
+    for bad in ["0x00", "0x053007090800", "0x050630070908", "0x05063107090800", "0x05063007090900", "0x0506300709083000"] {
+        let malformed = check_source(&format!("pub fn parse_expression(t: Bytes) -> Bytes {{ if byte_len(t)==10 && byte_at(t,0)==68 {{ bytes({bad}) }} else {{ bytes(0x) }} }} fn main() -> Int {{ 0 }}")).unwrap();
+        assert!(source_to_graph_with_bina_expression(&text, &scanner, &malformed).is_err(), "{bad}");
+    }
+}

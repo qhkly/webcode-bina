@@ -276,7 +276,7 @@ impl Parser<'_> {
         }
         let mut encoded = Vec::new();
         let mut depth = 0usize;
-        for token in &self.tokens[self.pos..] {
+        for (offset, token) in self.tokens[self.pos..].iter().enumerate() {
             let code = match token.as_str() {
                 ")" if depth == 0 => break,
                 "}" | "{" | ";" | "," if depth == 0 => break,
@@ -293,6 +293,12 @@ impl Parser<'_> {
                 ">=" if general => b'h',
                 "true" if general => b'T',
                 "false" if general => b'F',
+                "," if general && depth > 0 => b',',
+                t if general
+                    && !matches!(t, "let" | "if" | "else" | "bytes" | "byte_len" | "byte_at" | "byte_concat" | "byte_push")
+                    && t.as_bytes().first().is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+                    && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    && self.tokens.get(self.pos + offset + 1).is_some_and(|t| t == "(") => b'C',
                 t if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())
                     && (general || t.parse::<i64>().is_ok()) => b'L',
                 t if general && self.bindings.iter().any(|(name, _)| name == t) => b'V',
@@ -315,12 +321,47 @@ impl Parser<'_> {
             return Ok(None);
         }
         let expected = encoded.iter().filter(|&&c| c != b'(' && c != b')').count();
-        if ast.len() > expected || (!general && ast.len() != expected) {
+        let calls = encoded.iter().filter(|&&c| c == b'C').count();
+        if ast.len() > expected + calls || (!general && ast.len() != expected) {
             return Err("invalid arithmetic AST size".into());
         }
         let mut used = BTreeSet::new();
         let mut stack = Vec::new();
+        // (callee token, base stack length, current argument base).
+        let mut frames: Vec<(usize, usize, usize)> = Vec::new();
+        let mut started = BTreeSet::new();
         for index in ast {
+            if general && (16..31).contains(&index) {
+                let i = usize::from(index - 16);
+                if encoded.get(i) != Some(&b'C') || encoded.get(i + 1) != Some(&b'(')
+                    || !started.insert(i) {
+                    return Err("invalid call AST start".into());
+                }
+                frames.push((i, stack.len(), stack.len()));
+                continue;
+            }
+            if general && (32..47).contains(&index) {
+                let i = usize::from(index - 32);
+                let (_, _, arg_base) = frames.last_mut().ok_or("separator outside call AST")?;
+                if encoded.get(i) != Some(&b',') || !used.insert(i) || stack.len() != *arg_base + 1 {
+                    return Err("invalid call AST separator".into());
+                }
+                *arg_base = stack.len();
+                continue;
+            }
+            if general && (64..79).contains(&index) {
+                let i = usize::from(index - 64);
+                let (callee, base, arg_base) = frames.pop().ok_or("missing call AST start")?;
+                if i != callee || !used.insert(i) || !(arg_base..=arg_base + 1).contains(&stack.len()) {
+                    return Err("invalid call AST end".into());
+                }
+                let name = self.tokens[self.pos + i].clone();
+                if name == "main" { return Err("main is not callable".into()); }
+                self.calls.insert(name.clone());
+                let args = self.list(stack.split_off(base));
+                stack.push(self.node("call_op", &[("target_role", Self::target(&name)), ("args_role", args)]));
+                continue;
+            }
             let signed = general && index >= 128;
             let index = usize::from(if signed { index - 128 } else { index });
             let Some(&code) = encoded.get(index) else {
@@ -356,6 +397,9 @@ impl Parser<'_> {
                     stack.push(self.literal(&literal, "int"));
                 }
                 b'+' | b'-' | b'*' | b'o' | b'a' | b'e' | b'n' | b'l' | b'q' | b'g' | b'h' => {
+                    if frames.last().is_some_and(|(_, _, base)| stack.len() < base + 2) {
+                        return Err("invalid call AST operand".into());
+                    }
                     let right = stack.pop().ok_or("invalid arithmetic AST stack")?;
                     let left = stack.pop().ok_or("invalid arithmetic AST stack")?;
                     let op = match code {
@@ -369,7 +413,7 @@ impl Parser<'_> {
                 _ => return Err("invalid arithmetic AST token".into()),
             }
         }
-        if stack.len() != 1 || used.len() != expected {
+        if stack.len() != 1 || used.len() != expected || !frames.is_empty() {
             return Err("invalid arithmetic AST root".into());
         }
         self.pos += encoded.len();

@@ -252,3 +252,65 @@ fn bina_expression_production_handles_typed_atoms_and_all_binary_operators() {
         }
     }
 }
+
+#[test]
+fn bina_call_production_drives_argument_order() {
+    use binary_grammar_exp::compiler::{
+        check_source_with_bina_expression, source_to_graph_with_bina_expression,
+    };
+    let without_main = |s: &'static str| s.rsplit_once("\nfn main(").unwrap().0;
+    let scanner = check_source(&format!(
+        "{}\n{}\n{}",
+        without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
+        without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
+        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+    )).unwrap();
+    let parser = check_source(include_str!("../../../examples/bootstrap/parser_expression.bina")).unwrap();
+    let restored = load_compiled_package(&compile_package(&parser).unwrap()).unwrap();
+    let prefix = "fn f(x: Int, y: Int) -> Int { x-y } fn g(x: Int) -> Int { x*2 } fn z() -> Int { 5 } ";
+    for parser in [&parser, &restored] {
+        for (tokens, expected) in [
+            (b"C()".as_slice(), &[16,64][..]),
+            (b"C(L,L)".as_slice(), &[16,2,35,4,64][..]),
+            (b"C(C(L),L)".as_slice(), &[16,18,4,66,38,7,64][..]),
+            (b"C(L,)".as_slice(), &[16,2,35,64][..]),
+            (b"C(,L)".as_slice(), &[][..]),
+            (b"C(L,,L)".as_slice(), &[][..]),
+            (b"C(L)(L)".as_slice(), &[][..]),
+            (b"C(L".as_slice(), &[][..]),
+            (b"C".as_slice(), &[][..]),
+        ] {
+            let actual = parser.call_export("parse_expression", &[Val::Bytes(Bytes::new(tokens).unwrap())]).unwrap();
+            assert_eq!(actual, Val::Bytes(Bytes::new(expected).unwrap()), "{tokens:?}");
+        }
+        for expr in [
+            "z()", "f(10,3)", "f(10,3,)", "f(g(3),z())", "f(-2,g(3))",
+            "f(g(z()),2)", "f(1+2,3*4)", "g(1)+z()*2", "(g(2)+z())*3",
+            "f(1,f(2,3))", "f(1,2,3)", "f()", "g(1,)",
+            "f(1,,2)", "f(,2)", "f(1 2)", "f(1,2", "f(1)(2)",
+            "missing(1)", "main()", "f(true,2)", "f(1+2+3+4+5+6+7,8)",
+            "byte_len(bytes(0x0102))", "f(1,byte_at(bytes(0x03),0))",
+        ] {
+            let text = format!("{prefix}fn main() -> Int {{ {expr} }}");
+            assert_eq!(source_to_graph(&text), source_to_graph_with_bina_expression(&text, &scanner, parser), "{text}");
+            match (check_source(&text), check_source_with_bina_expression(&text, &scanner, parser)) {
+                (Ok(a), Ok(b)) => {
+                    assert_eq!(compile_package(&a).unwrap(), compile_package(&b).unwrap(), "{text}");
+                    assert_eq!(a.run(), b.run(), "{text}");
+                }
+                (Err(a), Err(b)) => assert_eq!(a, b, "{text}"),
+                _ => panic!("compiler disagreement: {text}"),
+            }
+        }
+    }
+    // Bina controls argument order: the trusted alternate production
+    // deliberately reverses f(10,3), yielding -7 rather than 7.
+    let alternate = check_source("pub fn parse_expression(t: Bytes) -> Bytes { if byte_len(t)==6 && byte_at(t,0)==67 { bytes(0x1004230240) } else { bytes(0x) } } fn main() -> Int { 0 }").unwrap();
+    let text = format!("{prefix}fn main() -> Int {{ f(10,3) }}");
+    assert_eq!(check_source(&text).unwrap().run().unwrap(), Val::Int(7));
+    assert_eq!(check_source_with_bina_expression(&text, &scanner, &alternate).unwrap().run().unwrap(), Val::Int(-7));
+    for bad in ["0x40", "0x10022304", "0x1002230340", "0x1002230441", "0x1002232340", "0x10020440", "0x100223044010"] {
+        let malformed = check_source(&format!("pub fn parse_expression(t: Bytes) -> Bytes {{ if byte_len(t)==6 && byte_at(t,0)==67 {{ bytes({bad}) }} else {{ bytes(0x) }} }} fn main() -> Int {{ 0 }}")).unwrap();
+        assert!(source_to_graph_with_bina_expression(&text, &scanner, &malformed).is_err(), "{bad}");
+    }
+}

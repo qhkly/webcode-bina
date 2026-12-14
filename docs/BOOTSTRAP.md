@@ -173,3 +173,31 @@ types and syntax, using source-compiled and reloaded Bina parsers.
 Direct postfix expectations and an intentionally changed Boolean tree
 demonstrate that the Bina production is active. Invalid signed-literal
 markers are rejected.
+
+
+### Function call expression production
+
+The Bina expression production now also parses unqualified user
+function calls, including zero arguments, ordered argument lists,
+trailing commas, nested calls and calls used as operator operands.
+It distinguishes commas within nested parentheses from separators at
+the current call depth. Its postfix format adds a start marker
+(16 + callee index), argument separator (32 + comma index) and end
+marker (64 + callee index); signed literals retain their previous
+encoding. The host validates balanced call frames, argument stack
+boundaries, marker kinds and complete non-parenthesis token coverage.
+It emits argument lists and call nodes directly without reparsing the
+accepted expression. Function lookup and type checking remain in the
+host compiler.
+
+The opt-in API and 15-token limit are unchanged. Qualified calls,
+built-in intrinsics, control flow and declarations remain with stage
+zero; unsupported or syntactically invalid windows retain the
+reference fallback. The parser is trusted, not a security boundary.
+Tests cover direct postfix expectations, full graph and checked-package
+equality, execution and error diagnostics, for both source and
+reloaded Bina programs. An alternate trusted production reverses the
+arguments to f(10,3) and changes the result from 7 to -7, proving
+argument ordering comes from Bina. Malformed call markers are rejected.
+
+Independent acceptance, 2026-12-14: `git diff --check` and `cargo test --workspace --quiet` exited 0 (94 tests). Reference: Robert Nystrom, Crafting Interpreters, chapter 24, https://github.com/munificent/craftinginterpreters/blob/master/book/calls-and-functions.md (master, accessed 2026-12-14). The separate argument-list production and explicit arity bound motivate checking nested call boundaries and ordered arguments. Existing differential and malformed-marker tests exercise this mechanism; no upstream code imported or upstream benchmark reproduced. Bina retains its own trailing-comma semantics and 15-token budget. The alternate-production test demonstrates real graph emission, not full self-hosting. Next: migrate bounded if/else productions with direct graph/diagnostic comparison, retaining the reference fallback. No change to Node + directed Link storage or Memory security gates.

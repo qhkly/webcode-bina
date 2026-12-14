@@ -276,12 +276,19 @@ impl Parser<'_> {
         }
         let mut encoded = Vec::new();
         let mut depth = 0usize;
+        let conditional = general && self.peek() == "if";
+        let mut braces = 0usize;
         for (offset, token) in self.tokens[self.pos..].iter().enumerate() {
             let code = match token.as_str() {
-                ")" if depth == 0 => break,
-                "}" | "{" | ";" | "," if depth == 0 => break,
+                ")" if depth == 0 && braces == 0 => break,
+                "}" if conditional && braces > 0 => { braces -= 1; b'}' }
+                "{" if conditional => { braces += 1; b'{' }
+                "if" if conditional => b'I',
+                "else" if conditional => b'E',
+                "}" | "{" | ";" | "," if depth == 0 && braces == 0 => break,
                 "(" => { depth += 1; b'(' }
-                ")" => { depth -= 1; b')' }
+                ")" if depth > 0 => { depth -= 1; b')' }
+                ")" => return Ok(None),
                 "+" | "-" | "*" => token.as_bytes()[0],
                 "||" if general => b'o',
                 "&&" if general => b'a',
@@ -309,7 +316,7 @@ impl Parser<'_> {
                 return Ok(None);
             }
         }
-        if encoded.is_empty() || depth != 0 {
+        if encoded.is_empty() || depth != 0 || braces != 0 {
             return Ok(None);
         }
         let ast = match program.call_export(if general { "parse_expression" } else { "parse_arithmetic" }, &[Val::Bytes(Bytes::new(&encoded)?)])? {
@@ -320,7 +327,7 @@ impl Parser<'_> {
         if ast.is_empty() {
             return Ok(None);
         }
-        let expected = encoded.iter().filter(|&&c| c != b'(' && c != b')').count();
+        let expected = encoded.iter().filter(|&&c| !matches!(c, b'(' | b')' | b'{' | b'}')).count();
         let calls = encoded.iter().filter(|&&c| c == b'C').count();
         if ast.len() > expected + calls || (!general && ast.len() != expected) {
             return Err("invalid arithmetic AST size".into());
@@ -381,6 +388,18 @@ impl Parser<'_> {
                 continue;
             }
             match code {
+                // Else is a consumed syntax token; the conditional root
+                // consumes condition, then and else values in postfix order.
+                b'E' if conditional => {}
+                b'I' if conditional => {
+                    if frames.last().is_some_and(|(_, _, base)| stack.len() < base + 3) {
+                        return Err("invalid conditional AST operand".into());
+                    }
+                    let no = stack.pop().ok_or("invalid conditional AST stack")?;
+                    let yes = stack.pop().ok_or("invalid conditional AST stack")?;
+                    let cond = stack.pop().ok_or("invalid conditional AST stack")?;
+                    stack.push(self.node("ifop", &[("condition", cond), ("then_role", yes), ("else_role", no)]));
+                }
                 b'T' | b'F' if general => {
                     stack.push(self.literal(if code == b'T' { "true" } else { "false" }, "bool"));
                 }

@@ -201,3 +201,28 @@ arguments to f(10,3) and changes the result from 7 to -7, proving
 argument ordering comes from Bina. Malformed call markers are rejected.
 
 Independent acceptance, 2026-12-14: `git diff --check` and `cargo test --workspace --quiet` exited 0 (94 tests). Reference: Robert Nystrom, Crafting Interpreters, chapter 24, https://github.com/munificent/craftinginterpreters/blob/master/book/calls-and-functions.md (master, accessed 2026-12-14). The separate argument-list production and explicit arity bound motivate checking nested call boundaries and ordered arguments. Existing differential and malformed-marker tests exercise this mechanism; no upstream code imported or upstream benchmark reproduced. Bina retains its own trailing-comma semantics and 15-token budget. The alternate-production test demonstrates real graph emission, not full self-hosting. Next: migrate bounded if/else productions with direct graph/diagnostic comparison, retaining the reference fallback. No change to Node + directed Link storage or Memory security gates.
+
+
+### Conditional expression production
+
+The bounded expression parser now accepts a complete if/else expression
+at an eligible expression boundary. Bina finds the condition and the
+two brace-delimited branches, verifies the else keyword and closing
+boundary, parses each subexpression and emits postfix condition, then,
+else-marker, else-value and conditional-root indexes. The host consumes
+the else token, checks token coverage and operand stack arity, and
+directly emits the existing ifop graph with condition, then_role and
+else_role edges. Runtime short circuiting and type checking remain
+unchanged. The producer is trusted; structural validation does not
+establish equivalence to the reference grammar.
+
+The opt-in API retains its 15-token limit. Larger, compound or nested
+conditional windows outside that subset and malformed syntax retain
+stage-zero fallback. In particular, conditional operands embedded in
+larger expressions may still be parsed by the host. This does not
+implement let bindings or complete function declarations in Bina.
+Tests compare canonical graphs, checked package bytes, runtime
+behavior and diagnostics, including direct postfix checks and a
+deliberately swapped branch production (7 becomes 3), for both source
+and reloaded Bina parsers. Invalid postfix coverage and conditional
+operand arity are rejected.

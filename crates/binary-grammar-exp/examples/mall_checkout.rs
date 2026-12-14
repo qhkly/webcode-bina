@@ -1,0 +1,564 @@
+//! Local, single-product checkout experiment. Bina owns all business choices.
+//! The host adapts integers to a small, inspectable graph and commits one batch.
+//! Use a private test directory. No real customer, shipment or payment service.
+use binary_core::{Graph, NodeId};
+use binary_grammar_exp::{
+    compiler::{self, Bytes, Program, Val},
+    persist,
+};
+use binary_storage::{ChangeSetBuilder, Store};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
+
+type ResultOf<T> = Result<T, Box<dyn std::error::Error>>;
+const RULES: &str = include_str!("../../../examples/order-system/order.bina");
+
+// The basis is a chain of 63 self-linked nodes in bit order. Every record is
+// a chain of cells. A cell links to each set bit and optionally its successor.
+// No labels, node numbers, serialized objects or extra database are needed.
+#[derive(Clone, Copy)]
+struct Cell {
+    id: NodeId,
+    value: i64,
+}
+struct Records {
+    bits: Vec<NodeId>,
+    rows: BTreeMap<i64, Vec<Cell>>,
+}
+
+fn set_cell(b: &mut ChangeSetBuilder, bits: &[NodeId], cell: Cell, value: i64) -> ResultOf<()> {
+    if value < 0 {
+        return Err("negative unsigned cell".into());
+    }
+    for (index, &bit) in bits.iter().enumerate() {
+        let mask = 1_i64 << index;
+        if (cell.value ^ value) & mask != 0 {
+            if value & mask != 0 {
+                b.connect(cell.id, bit);
+            } else {
+                b.disconnect(cell.id, bit);
+            }
+        }
+    }
+    Ok(())
+}
+fn append(b: &mut ChangeSetBuilder, bits: &[NodeId], values: &[i64]) -> ResultOf<()> {
+    let mut last = None;
+    for &value in values {
+        let id = b.create_node();
+        if let Some(n) = last {
+            b.connect(n, id);
+        }
+        set_cell(b, bits, Cell { id, value: 0 }, value)?;
+        last = Some(id);
+    }
+    Ok(())
+}
+fn initialize(store: &mut Store, initial: i64) -> ResultOf<()> {
+    let mut b = store.builder();
+    let bits: Vec<_> = (0..63).map(|_| b.create_node()).collect();
+    for &id in &bits {
+        b.connect(id, id);
+    }
+    for w in bits.windows(2) {
+        b.connect(w[0], w[1]);
+    }
+    append(&mut b, &bits, &[0, initial])?;
+    store.commit(&b.build())?;
+    Ok(())
+}
+impl Records {
+    fn read(g: &Graph) -> ResultOf<Self> {
+        let marked = |n: NodeId| g.exists(n, n);
+        let starts: Vec<_> = g
+            .nodes()
+            .filter(|&n| marked(n) && !g.incoming(n).iter().any(|&v| v != n && marked(v)))
+            .collect();
+        let [head] = starts.as_slice() else {
+            return Err("missing or ambiguous basis".into());
+        };
+        let mut bits = Vec::new();
+        let mut index = BTreeMap::new();
+        let mut n = *head;
+        loop {
+            if bits.len() >= 63 || !marked(n) || index.insert(n, bits.len()).is_some() {
+                return Err("bad basis".into());
+            }
+            bits.push(n);
+            let next: Vec<_> = g.outgoing(n).into_iter().filter(|&v| v != n).collect();
+            match next.as_slice() {
+                [] => break,
+                [child] => n = *child,
+                _ => return Err("forked basis".into()),
+            }
+        }
+        if bits.len() != 63 {
+            return Err("incomplete basis".into());
+        }
+        let mut rows = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        for root in g.nodes().filter(|&id| g.in_degree(id) == 0) {
+            let mut id = root;
+            let mut cells = vec![];
+            loop {
+                if !seen.insert(id) || marked(id) {
+                    return Err("shared or cyclic row".into());
+                }
+                let mut value = 0;
+                let mut next = None;
+                for v in g.outgoing(id) {
+                    if let Some(&bit) = index.get(&v) {
+                        value |= 1_i64 << bit;
+                    } else if next.replace(v).is_some() {
+                        return Err("forked row".into());
+                    }
+                }
+                cells.push(Cell { id, value });
+                match next {
+                    Some(child) => id = child,
+                    None => break,
+                }
+            }
+            if rows.insert(cells[0].value, cells).is_some() {
+                return Err("duplicate key".into());
+            }
+        }
+        if seen.len() + bits.len() != g.node_count() {
+            return Err("unreachable cells".into());
+        }
+        Ok(Self { bits, rows })
+    }
+    fn put(&self, b: &mut ChangeSetBuilder, key: i64, values: &[i64]) -> ResultOf<()> {
+        if let Some(row) = self.rows.get(&key) {
+            if row.len() != values.len() + 1 {
+                return Err("incompatible record".into());
+            }
+            for (&cell, &v) in row[1..].iter().zip(values) {
+                set_cell(b, &self.bits, cell, v)?;
+            }
+        } else {
+            let all: Vec<_> = std::iter::once(key).chain(values.iter().copied()).collect();
+            append(b, &self.bits, &all)?;
+        }
+        Ok(())
+    }
+}
+
+fn number(p: &Program, name: &str, values: &[i64]) -> ResultOf<i64> {
+    let args: Vec<_> = values.iter().copied().map(Val::Int).collect();
+    match p.call_export(name, &args)? {
+        Val::Int(n) => Ok(n),
+        _ => Err("expected integer".into()),
+    }
+}
+
+// Only the two frontend programs are seeded with the Rust parser. Orders
+// and HTTP must pass the Bina grammar without a reference production.
+fn strict_graph(source: &str) -> ResultOf<String> {
+    use std::sync::OnceLock;
+    static FRONTEND: OnceLock<Result<(Program, Program), String>> = OnceLock::new();
+    let (lexer, parser) = FRONTEND
+        .get_or_init(|| {
+            let defs = |src: &'static str| src.rsplit_once("\nfn main(").expect("lexer entry").0;
+            let scanner = format!(
+                "{}\n{}\n{}",
+                defs(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
+                defs(include_str!("../../../examples/bootstrap/utf8.bina")),
+                include_str!("../../../examples/bootstrap/lexer_tokens.bina")
+            );
+            Ok((
+                compiler::check_source(&scanner)?,
+                compiler::check_source(include_str!(
+                    "../../../examples/bootstrap/parser_stream.bina"
+                ))?,
+            ))
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
+    let (wml, _) = compiler::source_to_graph_with_bina_audit(source, lexer, parser, true)?;
+    Ok(wml)
+}
+
+// Source seeds the rule graph once. Retain the graph next to the mutable
+// business store, never inside an inventory/order transaction.
+fn rules(dir: &Path) -> ResultOf<Program> {
+    load_program(&dir.join("rules.bnet"), RULES)
+}
+fn load_program(path: &Path, source: &str) -> ResultOf<Program> {
+    if !path.try_exists()? {
+        let world = compiler::parse_graph(&strict_graph(source)?)?;
+        compiler::check_world(&world)?;
+        let mut s = Store::in_memory();
+        persist::install(&mut s, &world)?;
+        s.save_final_state_if_unchanged(path, None)?;
+    }
+    let s = Store::open_final_state(path)?;
+    Ok(compiler::check_world(&persist::load(&s)?)?)
+}
+
+struct Reply {
+    code: i64,
+    stock: i64,
+    state: i64,
+    quantity: i64,
+    total: i64,
+    revision: u64,
+}
+fn perform(s: &mut Store, p: &Program, id: i64, event: i64, input: i64) -> ResultOf<Reply> {
+    if s.graph().node_count() == 0 {
+        initialize(s, number(p, "opening_stock", &[])?)?;
+    }
+    if s.stats().symbols != 0 {
+        return Err("unexpected labelled data".into());
+    }
+    let view = Records::read(s.graph())?;
+    let stock = match view.rows.get(&0).map(Vec::as_slice) {
+        Some([_, value]) => value.value,
+        _ => return Err("invalid shared state".into()),
+    };
+    let (state, qty, total) = match view.rows.get(&id).map(Vec::as_slice) {
+        None => (0, 0, 0),
+        Some([_, a, b, c]) => (a.value, b.value, c.value),
+        _ => return Err("invalid item record".into()),
+    };
+    let mut fields = [stock, state, qty, total];
+    let mut code = 0;
+    if event != 0 {
+        code = number(p, "decide", &[event, id, input, stock, state, qty, total])?;
+        if code == 0 {
+            for (i, v) in fields.iter_mut().enumerate() {
+                *v = number(p, "project", &[i as i64, event, input, stock, qty, total])?;
+            }
+            let mut b = s.builder();
+            view.put(&mut b, 0, &fields[..1])?;
+            view.put(&mut b, id, &fields[1..])?;
+            s.commit(&b.build())?;
+        }
+    }
+    let [stock, state, quantity, total] = fields;
+    Ok(Reply {
+        code,
+        stock,
+        state,
+        quantity,
+        total,
+        revision: s.commits(),
+    })
+}
+
+const WIRE: &str = include_str!("../../../examples/mall/http.bina");
+const HOME: &[u8] = include_bytes!("../../../examples/mall/index.html");
+
+fn bytes(v: Val) -> ResultOf<Bytes> {
+    match v {
+        Val::Bytes(b) => Ok(b),
+        _ => Err("expected bytes".into()),
+    }
+}
+fn receive(wire: &Program, raw: &[u8]) -> ResultOf<(Val, i64)> {
+    let data = Val::Bytes(Bytes::new(raw)?);
+    let Val::Int(kind) = wire.call_export("receive", std::slice::from_ref(&data))? else {
+        return Err("expected frame status".into());
+    };
+    Ok((data, kind))
+}
+fn dispatch(
+    wire: &Program,
+    p: &Program,
+    store: &mut Store,
+    raw: Val,
+    kind: i64,
+) -> ResultOf<Bytes> {
+    match kind {
+        1 => bytes(wire.call_export("homepage", &[Val::Bytes(Bytes::new(HOME)?)])?),
+        2 => {
+            let part = |i| -> ResultOf<i64> {
+                match wire.call_export("command", &[raw.clone(), Val::Int(i)])? {
+                    Val::Int(n) => Ok(n),
+                    _ => Err("expected command argument".into()),
+                }
+            };
+            let r = perform(store, p, part(1)?, part(0)?, part(2)?)?;
+            let unit = number(p, "unit_price", &[])?;
+            bytes(wire.call_export(
+                "receipt",
+                &[
+                    raw,
+                    Val::Int(r.code),
+                    Val::Int(r.stock),
+                    Val::Int(r.state),
+                    Val::Int(r.quantity),
+                    Val::Int(unit),
+                    Val::Int(r.total),
+                ],
+            )?)
+        }
+        _ => bytes(wire.call_export("failure", &[Val::Int(kind)])?),
+    }
+}
+fn serve(dir: &Path, port: u16) -> ResultOf<()> {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        time::{Duration, Instant},
+    };
+    let mut store = Store::open(dir.join("orders"))?;
+    let p = rules(dir)?;
+    let wire = load_program(&dir.join("http.bnet"), WIRE)?;
+    let listener = TcpListener::bind(("127.0.0.1", port))?;
+    println!("http://{}/", listener.local_addr()?);
+    std::io::stdout().flush()?;
+    for stream in listener.incoming() {
+        let mut stream = stream?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut buf = [0u8; 2048];
+        let mut used = 0;
+        let mut reads = 0;
+        loop {
+            let Some(wait) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if wait.is_zero() {
+                break;
+            }
+            stream.set_read_timeout(Some(wait))?;
+            match stream.read(&mut buf[used..]) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => used += n,
+            }
+            reads += 1;
+            let (raw, kind) = match receive(&wire, &buf[..used]) {
+                Ok((_, 0)) if used < buf.len() && reads < 32 => continue,
+                Ok(pair) => pair,
+                Err(_) => (Val::Int(0), -1),
+            };
+            let reply = dispatch(&wire, &p, &mut store, raw, kind)?;
+            stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+            // An interrupted reply never repeats an acknowledged transition.
+            let _ = stream.write_all(reply.as_slice());
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn main() -> ResultOf<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [dir, action, port] = args.as_slice() {
+        if action == "serve" {
+            return serve(Path::new(dir), port.parse()?);
+        }
+    }
+    let [dir, action, key, tail @ ..] = args.as_slice() else {
+        return Err("usage: mall_checkout DATA_DIR get|place|pay|cancel|ship ID [VALUE]".into());
+    };
+    let id = key.parse::<i64>()?;
+    if id <= 0 {
+        return Err("positive order id required".into());
+    }
+    let (event, input) = match (action.as_str(), tail) {
+        ("get", []) => (0, 0),
+        ("place", [n]) => (1, n.parse()?),
+        ("pay", [n]) => (2, n.parse()?),
+        ("cancel", []) => (3, 0),
+        ("ship", []) => (4, 0),
+        _ => return Err("unknown command or wrong argument count".into()),
+    };
+    let dir = Path::new(dir);
+    let mut store = Store::open(dir.join("orders"))?;
+    let p = rules(dir)?;
+    let unit = number(&p, "unit_price", &[])?;
+    let r = perform(&mut store, &p, id, event, input)?;
+    println!("{{\"id\":{},\"code\":{},\"unit\":{},\"stock\":{},\"state\":{},\"quantity\":{},\"total\":{},\"revision\":{}}}",id,r.code,unit,r.stock,r.state,r.quantity,r.total,r.revision);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    #[test]
+    fn storefront_loads_with_no_reference_productions() -> ResultOf<()> {
+        for src in [RULES, WIRE] {
+            assert_eq!(strict_graph(src)?, compiler::source_to_graph(src)?);
+        }
+        // An unsupported input cannot succeed via the seed parser.
+        let external = "import plugin.read()->Int; fn main()->Int{plugin.read()}";
+        assert!(compiler::source_to_graph(external).is_ok());
+        assert!(strict_graph(external)
+            .unwrap_err()
+            .to_string()
+            .contains("strict bootstrap"));
+        Ok(())
+    }
+    const HEADER: &str = "POST /checkout HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/octet-stream\r\nContent-Length: 8\r\n\r\n";
+    const PLACE: [u8; 8] = [1, 1, 0, 255, 13, 10, 0, 3];
+
+    #[test]
+    fn incomplete_requests_wait_and_replay_cannot_charge_twice() -> ResultOf<()> {
+        let wire = compiler::check_source(WIRE)?;
+        let rules = compiler::check_source(RULES)?;
+        let mut store = Store::in_memory();
+        let request = [HEADER.as_bytes(), &PLACE].concat();
+        for i in 0..request.len() {
+            assert_eq!(receive(&wire, &request[..i])?.1, 0, "prefix {i}");
+        }
+        for code in [0, 1] {
+            let (raw, kind) = receive(&wire, &request)?;
+            assert_eq!(kind, 2);
+            let response = dispatch(&wire, &rules, &mut store, raw, kind)?;
+            assert!(response.as_slice().starts_with(b"HTTP/1.0 200 OK\r\n"));
+            assert!(response
+                .as_slice()
+                .ends_with(&[1, code, 1, 7, 3, 7, 207, 23, 109, 0, 255, 13, 10]));
+            assert_eq!(store.commits(), 2, "initialization and one order only");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_requests_never_open_an_order() -> ResultOf<()> {
+        let wire = compiler::check_source(WIRE)?;
+        let rules = compiler::check_source(RULES)?;
+        let mut store = Store::in_memory();
+        let mut invalid = Vec::new();
+        for h in [
+            HEADER.replace("Length: 8", "Length: 9"),
+            HEADER.replace("Length: 8", "Length: 8\r\ncontent-length: 8"),
+            HEADER.replace("Length: 8", "Length: 8\r\nTransfer-Encoding: chunked"),
+            HEADER.replace("application/octet-stream", "text/plain"),
+            HEADER.replace("Content-Length: 8\r\n", ""),
+            HEADER.replace("Content-Type:", "Content-Type :"),
+        ] {
+            invalid.push([h.as_bytes(), &PLACE].concat());
+        }
+        for body in [
+            &[2, 1, 0, 0, 0, 1, 0, 1][..],
+            &[1, 1, 0, 0, 0, 0, 0, 1],
+            &[1, 5, 0, 0, 0, 1, 0, 1],
+            &[1, 1, 0, 0, 0, 1, 0, 1, 0],
+        ] {
+            invalid.push([HEADER.as_bytes(), body].concat());
+        }
+        invalid.push(vec![0; 2049]);
+        for (i, request) in invalid.iter().enumerate() {
+            let (raw, kind) = receive(&wire, request)?;
+            assert_eq!(kind, -1, "case {i}");
+            let response = dispatch(&wire, &rules, &mut store, raw, kind)?;
+            assert!(response.as_slice().starts_with(b"HTTP/1.0 400 "));
+            assert_eq!(store.commits(), 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unsigned_wire_values_match_native_bytes_at_boundaries() -> ResultOf<()> {
+        let wire = compiler::check_source(WIRE)?;
+        for n in [0_u16, 1, 255, 256, 5997, 32768, 65535] {
+            let encoded = wire.call_export("write_u16", &[Val::Int(n.into())])?;
+            assert_eq!(bytes(encoded.clone())?.as_slice(), n.to_be_bytes());
+            assert_eq!(
+                wire.call_export("read_u16", &[encoded, Val::Int(0)])?,
+                Val::Int(n.into())
+            );
+        }
+        for n in [-1, 65536] {
+            let result = wire.call_export("write_u16", &[Val::Int(n)])?;
+            assert!(bytes(result)?.as_slice().is_empty());
+        }
+        for id in [1_u32, 0xff0d0a, 0x80000000, u32::MAX] {
+            let mut msg = PLACE;
+            msg[2..6].copy_from_slice(&id.to_be_bytes());
+            let (raw, kind) = receive(&wire, &[HEADER.as_bytes(), &msg].concat())?;
+            assert_eq!(kind, 2);
+            assert_eq!(
+                wire.call_export("command", &[raw, Val::Int(1)])?,
+                Val::Int(id.into())
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn checkout_survives_restart_and_retries() -> ResultOf<()> {
+        let path = std::env::temp_dir().join(format!(
+            "bina-cart-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        ));
+        std::fs::create_dir(&path)?;
+        let mut previous = 0;
+        for (id, event, input, code, stock, state, qty, total) in [
+            (1, 1, 3, 0, 7, 1, 3, 5997),
+            (1, 1, 3, 1, 7, 1, 3, 5997),
+            (1, 1, 1, 5, 7, 1, 3, 5997),
+            (1, 2, 5996, 7, 7, 1, 3, 5997),
+            (1, 4, 0, 8, 7, 1, 3, 5997),
+            (1, 2, 5997, 0, 7, 2, 3, 5997),
+            (1, 2, 5997, 1, 7, 2, 3, 5997),
+            (1, 3, 0, 8, 7, 2, 3, 5997),
+            (1, 4, 0, 0, 7, 4, 3, 5997),
+            (1, 4, 0, 1, 7, 4, 3, 5997),
+            (2, 1, i64::MAX, 4, 7, 0, 0, 0),
+            (2, 1, 0, 3, 7, 0, 0, 0),
+            (2, 1, 7, 0, 0, 1, 7, 13993),
+            (3, 1, 1, 4, 0, 0, 0, 0),
+            (2, 3, 0, 0, 7, 3, 7, 13993),
+            (2, 3, 0, 1, 7, 3, 7, 13993),
+            (2, 2, 13993, 8, 7, 3, 7, 13993),
+            (1, 0, 0, 0, 7, 4, 3, 5997),
+        ] {
+            let mut s = Store::open(path.join("orders"))?;
+            assert!(Store::open(path.join("orders")).is_err());
+            let p = rules(&path)?;
+            let r = perform(&mut s, &p, id, event, input)?;
+            assert_eq!(
+                (r.code, r.stock, r.state, r.quantity, r.total),
+                (code, stock, state, qty, total)
+            );
+            if previous > 0 {
+                assert_eq!(r.revision, previous + u64::from(code == 0 && event != 0));
+            }
+            previous = r.revision;
+            assert_eq!(s.stats().symbols, 0);
+        }
+        std::fs::remove_dir_all(path)?;
+        Ok(())
+    }
+    #[test]
+    fn same_graph_survives_repricing_without_changing_old_orders() -> ResultOf<()> {
+        let mut s = Store::in_memory();
+        let original = compiler::check_source(RULES)?;
+        let change = RULES.replace(
+            "fn unit_price() -> Int { 1999 }",
+            "fn unit_price() -> Int { 2099 }",
+        );
+        let updated = compiler::check_source(&change)?;
+        assert_eq!(perform(&mut s, &original, 1, 1, 1)?.total, 1999);
+        let mut reloaded = Store::from_checkpoint(&s.export_checkpoint()?)?;
+        assert_eq!(perform(&mut reloaded, &updated, 2, 1, 1)?.total, 2099);
+        let paid = perform(&mut reloaded, &updated, 1, 2, 1999)?;
+        assert_eq!(
+            (paid.code, paid.total, paid.state, paid.stock),
+            (0, 1999, 2, 8)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn failed_write_does_not_partially_update_inventory() -> ResultOf<()> {
+        let mut s = Store::in_memory();
+        let p = compiler::check_source(RULES)?;
+        perform(&mut s, &p, 17, 1, 1)?;
+        let before = s.export_checkpoint()?;
+        let view = Records::read(s.graph())?;
+        let mut b = s.builder();
+        view.put(&mut b, 0, &[0])?;
+        assert!(view.put(&mut b, 17, &[1, 0, -1]).is_err());
+        drop(b);
+        assert_eq!(s.export_checkpoint()?, before);
+        Ok(())
+    }
+}

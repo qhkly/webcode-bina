@@ -5,6 +5,7 @@ mod compiled;
 mod ir;
 mod lower;
 mod surface;
+mod stream;
 use crate::{grammar::World, wml};
 pub use bootstrap_lexer::source_tokens_with_bina_lexer;
 pub use ir::{

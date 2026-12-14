@@ -1,0 +1,202 @@
+fn read16(b: Bytes, i: Int) -> Int {
+    byte_at(b,i)*256+byte_at(b,i+1)
+}
+
+fn word(n: Int) -> Bytes {
+    let h: Int = while i: Int = 0; (i+1)*256 <= n { i+1 };
+    byte_push(byte_push(bytes(0x),h),n-h*256)
+}
+
+fn mark(k: Int, i: Int) -> Bytes {
+    byte_concat(byte_push(bytes(0x),k),word(i))
+}
+
+fn frame(k: Int, i: Int) -> Bytes {
+    byte_concat(mark(k,i),bytes(0x0000))
+}
+
+fn update(s: Bytes, p: Int, mode: Int, delta: Int, add: Bytes, out: Bytes) -> Bytes {
+    let n: Int = byte_at(s,1);
+    let d: Int = n+delta;
+    if d < 0 || d >= 100 { bytes(0x) } else {
+        let head: Bytes = byte_concat(byte_push(byte_push(bytes(0x),mode),d),word(p));
+        let kept: Bytes = byte_slice(s,4,4+d*5-byte_len(add));
+        let old: Bytes = byte_slice(s,4+n*5,byte_len(s));
+        byte_concat(byte_concat(head,byte_concat(kept,add)),byte_concat(old,out))
+    }
+}
+
+fn push(s: Bytes, p: Int, k: Int, next: Int) -> Bytes {
+    update(s,next,0,1,frame(k,p),bytes(0x))
+}
+
+fn pop(s: Bytes, p: Int, out: Bytes) -> Bytes {
+    update(s,p,1,-1,bytes(0x),out)
+}
+
+fn atom(s: Bytes, p: Int, k: Int, width: Int) -> Bytes {
+    update(s,p+width,1,0,bytes(0x),mark(k,p))
+}
+
+fn at(t: Bytes, p: Int) -> Int {
+    if p < byte_len(t) { byte_at(t,p) } else { 0 }
+}
+
+fn starts(t: Bytes, p: Int, what: Bytes) -> Bool {
+    let e: Int = p+byte_len(what);
+    e <= byte_len(t) && byte_slice(t,p,e) == what
+}
+
+fn call_start(t: Bytes, s: Bytes, p: Int, c: Int) -> Bytes {
+    if at(t,p+1) != 40 { bytes(0x) } else {
+        if c == 67 {
+            if at(t,p+2) == 41 {
+                update(s,p+3,1,0,bytes(0x),byte_concat(mark(1,p),mark(4,p)))
+            } else {
+                update(s,p+2,0,1,frame(c,p),mark(1,p))
+            }
+        } else { push(s,p,c,p+2) }
+    }
+}
+
+fn operand(t: Bytes, s: Bytes, p: Int, c: Int) -> Bytes {
+    if c == 76 || c == 84 || c == 70 || c == 86 { atom(s,p,0,1) } else {
+        if c == 45 && at(t,p+1) == 76 { atom(s,p,5,2) } else {
+            if c == 66 && starts(t,p+1,bytes(0x284829)) { atom(s,p,6,4) } else {
+                if c == 40 || c == 73 { push(s,p,c,p+1) } else {
+                    if (c == 68 || c == 74) && starts(t,p+1,bytes(0x563a593d)) {
+                        push(s,p,c,p+5)
+                    } else {
+                        if c == 67 || c == 85 || c == 87 { call_start(t,s,p,c) }
+                        else { bytes(0x) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn rank(c: Int) -> Int {
+    if c == 111 { 1 } else {
+        if c == 97 { 2 } else {
+            if c == 101 || c == 110 { 3 } else {
+                if c == 108 || c == 113 || c == 103 || c == 104 { 4 } else {
+                    if c == 43 || c == 45 { 5 } else { if c == 42 { 6 } else { 0 } }
+                }
+            }
+        }
+    }
+}
+
+fn call_end(t: Bytes, s: Bytes, p: Int, c: Int, k: Int, pos: Int) -> Bytes {
+    if c == 44 && k == 67 {
+        if at(t,p+1) == 41 {
+            pop(s,p+2,byte_concat(mark(2,p),mark(4,pos)))
+        } else { update(s,p+1,0,0,bytes(0x),mark(2,p)) }
+    } else {
+        if c == 44 && k == 87 {
+            update(s,p+1,0,0,byte_concat(mark(119,pos),word(p)),bytes(0x))
+        } else {
+            if c != 41 { bytes(0x) } else {
+                if k == 40 { pop(s,p+1,bytes(0x)) } else {
+                    if k == 67 { pop(s,p+1,mark(4,pos)) } else {
+                        if k == 85 { pop(s,p+1,mark(0,pos)) } else {
+                            if k == 119 {
+                                let sep: Int = read16(s,2+byte_at(s,1)*5);
+                                pop(s,p+1,byte_concat(mark(0,sep),mark(0,pos)))
+                            } else { bytes(0x) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn boundary(t: Bytes, s: Bytes, p: Int, c: Int, k: Int, pos: Int) -> Bytes {
+    if (k == 68 || k == 74) && c == 59 {
+        update(s,p+1,0,0,frame(k+32,pos),byte_concat(mark(0,p),mark(3,pos)))
+    } else {
+        if c == 123 && (k == 73 || k == 106) {
+            update(s,p+1,0,0,frame(if k == 73 { 105 } else { 107 },pos),bytes(0x))
+        } else {
+            if k == 105 && starts(t,p,bytes(0x7d457b)) {
+                update(s,p+3,0,0,frame(101,pos),mark(0,p+1))
+            } else {
+                if c == 125 && (k == 101 || k == 107) { pop(s,p+1,mark(0,pos)) }
+                else { call_end(t,s,p,c,k,pos) }
+            }
+        }
+    }
+}
+
+fn reduce(t: Bytes, s: Bytes, p: Int, c: Int, r: Int) -> Bytes {
+    let depth: Int = byte_at(s,1);
+    if depth == 0 {
+        if p == byte_len(t) { byte_concat(bytes(0x02),byte_slice(s,4,byte_len(s))) } else {
+            if r > 0 { push(s,p,r,p+1) } else { bytes(0x) }
+        }
+    } else {
+        let top: Int = 5*depth-1;
+        let k: Int = byte_at(s,top);
+        let pos: Int = read16(s,top+1);
+        if r > 0 && (k > 6 || r > k) { push(s,p,r,p+1) } else {
+            if k <= 6 || k == 100 { pop(s,p,mark(0,pos)) }
+            else { boundary(t,s,p,c,k,pos) }
+        }
+    }
+}
+
+fn step(t: Bytes, s: Bytes) -> Bytes {
+    let p: Int = read16(s,2);
+    let c: Int = at(t,p);
+    if byte_at(s,0) == 0 { operand(t,s,p,c) } else { reduce(t,s,p,c,rank(c)) }
+}
+
+pub fn parse_expression_v6(t: Bytes, state: Bytes) -> Bytes {
+    let s: Bytes = if byte_len(state) == 0 { bytes(0x00000000) } else { state };
+    if byte_len(t) > 4096 || byte_len(s) < 4 || byte_at(s,0) > 1 || 4+5*byte_at(s,1) > byte_len(s) { bytes(0x) } else {
+        let stop: Int = read16(s,2)+24;
+        while a: Bytes = s; byte_len(a) != 0 && byte_at(a,0) != 2 && read16(a,2) < stop { step(t,a) }
+    }
+}
+
+fn main() -> Bytes { parse_expression_v6(bytes(0x4c2b4c2a4c),bytes(0x)) }
+
+fn signature_params(tokens: Bytes, pos: Int, end: Int, count: Int) -> Bytes {
+    if pos >= end { bytes(0x) } else {
+        if byte_at(tokens, pos) == 41 {
+            if pos + 3 == end && byte_at(tokens, pos + 1) == 82 && byte_at(tokens, pos + 2) == 89 {
+                byte_push(bytes(0x), pos + 2)
+            } else { bytes(0x) }
+        } else {
+            if count >= 24 || pos + 3 >= end { bytes(0x) } else {
+                if byte_at(tokens, pos) != 86 || byte_at(tokens, pos + 1) != 58 || byte_at(tokens, pos + 2) != 89 {
+                    bytes(0x)
+                } else {
+                    let next: Int = if byte_at(tokens, pos + 3) == 44 { pos + 4 } else { pos + 3 };
+                    if byte_at(tokens, pos + 3) != 44 && byte_at(tokens, pos + 3) != 41 { bytes(0x) } else {
+                        let tail: Bytes = signature_params(tokens, next, end, count + 1);
+                        if byte_len(tail) == 0 { bytes(0x) } else {
+                            byte_concat(byte_push(byte_push(bytes(0x), pos), pos + 2), tail)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+pub fn parse_signature(tokens: Bytes) -> Bytes {
+    let end: Int = byte_len(tokens);
+    if end < 6 || end > 104 { bytes(0x) } else {
+        let start: Int = if byte_at(tokens, 0) == 80 { 1 } else { 0 };
+        if byte_at(tokens, start) != 78 || byte_at(tokens, start + 1) != 86 || byte_at(tokens, start + 2) != 40 {
+            bytes(0x)
+        } else {
+            let tail: Bytes = signature_params(tokens, start + 3, end, 0);
+            if byte_len(tail) == 0 { bytes(0x) } else {
+                byte_concat(byte_push(bytes(0x), start + 1), tail)
+            }
+        }
+    }
+}

@@ -520,3 +520,15 @@ of expressions. Rust still coordinates parsing, validates records,
 builds the graph and checks and compiles it. Long compound bodies
 remain a separate goal. Test them directly without splitting the input
 source or relaxing the existing v5 contract.
+
+## Resumable expression grammar and strict checkout
+
+Run `cargo test --offline --locked -p binary-grammar-exp --test bootstrap_stream --example mall_checkout -- --nocapture`.
+
+The Bina scanner and `examples/bootstrap/parser_stream.bina` handle whole function bodies. The experimental v6 export accepts encoded tokens and the previous continuation, starting with an empty byte sequence. Bina chooses precedence, calls, grouping, nested declaration scopes, conditions, loops and byte operations. Each round advances about 24 tokens, finishing the current token group before yielding. The old v5 contract stays at 63 tokens. The source limit of 4,096 tokens, maximum syntax depth of 100 and VM limits per call are unchanged. The host bounds the number of resumptions and requires forward progress.
+
+The continuation starts with mode (0 operand or 1 operator), frame count and a big-endian 16-bit position. A five-byte frame holds the production or precedence, its origin and a second position for a deferred comma. Modes 40, 67, 85 and 87 represent grouping, calls and unary and binary byte operations. Tags 68/74 and 100/106/107 track declaration and loop phases. Tags 73/105/101 track conditional phases. Tag 119 stores the second byte argument. Three-byte output records carry the existing AST kind and a 16-bit position. A reply beginning with 2 holds completed records. Empty replies decline the production. Strict mode rejects declines.
+
+On the same inputs the old mixed parser invoked Rust expression parsing 2 times for order rules, 33 for HTTP, 38 for the graph evaluator and 108 for the original parser. The new strict path uses zero reference signature or expression invocations for all four, for the scanner and for the resumable parser itself. The tests also compare full graphs and compiled packages with the original compiler. Three successive scanner and parser rebuilds reload the previous pair of packages, produce byte-identical packages, then parse the storefront.
+
+These tests cover grammar only. Rust still seeds the first pair, drives the scanner and continuation, prepares token codes, resolves names, emits and validates graphs, produces checked packages and provides the runtime. The normal CLI retains its previous default compiler. The checkout example opts in on a fresh import. Full independent self-compilation remains open.

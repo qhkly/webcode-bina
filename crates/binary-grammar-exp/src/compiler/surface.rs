@@ -389,14 +389,20 @@ impl Parser<'_> {
         use super::{Bytes, Val};
         let Some((program, general)) = self.arithmetic else { return self.decline("expression production unavailable") };
         let exports = program.exports();
-        let loop_grammar = general && exports.iter().any(|f| f.name == "parse_expression_v5");
+        let stream_grammar = general && exports.iter().any(|f| f.name == "parse_expression_v6");
+        // v6 owns one whole outer expression. Its explicit frame depth is
+        // bounded independently of the total number of tokens.
+        if stream_grammar && self.depth != 1 {
+            return self.decline("stream parser needs an outer expression");
+        }
+        let loop_grammar = stream_grammar || (general && exports.iter().any(|f| f.name == "parse_expression_v5"));
         let long_grammar = loop_grammar || (general && exports.iter().any(|f| f.name == "parse_expression_v4"));
         let byte_grammar = long_grammar || (general && exports.iter().any(|f| f.name == "parse_expression_v3"));
         let wide = byte_grammar || (general && exports.iter().any(|f| f.name == "parse_expression_v2"));
-        let limit = if long_grammar { 63 } else if wide { 31 } else { 15 };
+        let limit = if stream_grammar { 4096 } else if long_grammar { 63 } else if wide { 31 } else { 15 };
         let mut encoded = Vec::new();
         let mut depth = 0usize;
-        let declaration = general && (self.peek() == "let" || (loop_grammar && self.peek() == "while"
+        let declaration = stream_grammar || general && (self.peek() == "let" || (loop_grammar && self.peek() == "while"
             && self.tokens.get(self.pos+2).is_some_and(|t| t == ":")));
         let conditional = general && (self.peek() == "if" || declaration);
         let mut braces = 0usize;
@@ -456,32 +462,36 @@ impl Parser<'_> {
         if encoded.is_empty() || depth != 0 || braces != 0 {
             return self.decline("empty or unbalanced expression window");
         }
-        if self.depth + encoded.len() >= 100 {
+        if !stream_grammar && self.depth + encoded.len() >= 100 {
             return self.decline("syntax depth budget");
         }
-        let export = if loop_grammar { "parse_expression_v5" } else if long_grammar { "parse_expression_v4" } else if byte_grammar { "parse_expression_v3" } else if wide { "parse_expression_v2" } else if general { "parse_expression" } else { "parse_arithmetic" };
-        let raw = match program.call_export(export, &[Val::Bytes(Bytes::new(&encoded)?)]) {
-            Ok(Val::Bytes(value)) => value.as_slice().to_vec(),
-            Ok(_) => return Err("arithmetic production must return Bytes".into()),
-            // The VM's unchanged limits can still reject a complex window.
-            // Preserve reference behavior for this explicitly bounded case.
-            Err(e) if wide && e == "call budget exceeded" => return self.decline("VM call budget"),
-            Err(e) => return Err(e),
-        };
-        let ast: Vec<(u8, usize)> = if wide {
-            if raw.len() % 2 != 0 { return Err("invalid expression AST record width".into()); }
-            raw.chunks_exact(2).map(|r| (r[0], usize::from(r[1]))).collect()
+        let ast = if stream_grammar {
+            super::stream::parse(program, &encoded)?
         } else {
-            raw.into_iter().map(|i| {
-                let (kind, offset) = if general {
-                    match i {
-                        16..=30 => (1, 16), 32..=46 => (2, 32),
-                        48..=62 => (3, 48), 64..=78 => (4, 64),
-                        128..=255 => (5, 128), _ => (0, 0),
-                    }
-                } else { (0, 0) };
-                (kind, usize::from(i-offset))
-            }).collect()
+            let export = if loop_grammar { "parse_expression_v5" } else if long_grammar { "parse_expression_v4" } else if byte_grammar { "parse_expression_v3" } else if wide { "parse_expression_v2" } else if general { "parse_expression" } else { "parse_arithmetic" };
+            let raw = match program.call_export(export, &[Val::Bytes(Bytes::new(&encoded)?)]) {
+                Ok(Val::Bytes(value)) => value.as_slice().to_vec(),
+                Ok(_) => return Err("arithmetic production must return Bytes".into()),
+                // The VM's unchanged limits can still reject a complex window.
+                // Preserve reference behavior for this explicitly bounded case.
+                Err(e) if wide && e == "call budget exceeded" => return self.decline("VM call budget"),
+                Err(e) => return Err(e),
+            };
+            if wide {
+                if raw.len() % 2 != 0 { return Err("invalid expression AST record width".into()); }
+                raw.chunks_exact(2).map(|r| (r[0], usize::from(r[1]))).collect()
+            } else {
+                raw.into_iter().map(|i| {
+                    let (kind, offset) = if general {
+                        match i {
+                            16..=30 => (1, 16), 32..=46 => (2, 32),
+                            48..=62 => (3, 48), 64..=78 => (4, 64),
+                            128..=255 => (5, 128), _ => (0, 0),
+                        }
+                    } else { (0, 0) };
+                    (kind, usize::from(i-offset))
+                }).collect()
+            }
         };
         // Empty means unsupported/invalid; preserve stage-zero diagnostics.
         if ast.is_empty() {
@@ -497,7 +507,7 @@ impl Parser<'_> {
         // (callee token, base stack length, current argument base).
         let mut frames: Vec<(usize, usize, usize)> = Vec::new();
         let mut started = BTreeSet::new();
-        let mut scopes: Vec<(usize, usize, String, String)> = Vec::new();
+        let mut scopes: Vec<(usize, usize, String, String, usize)> = Vec::new();
         let mut separator = None;
         let mut byte_separator = None;
         for (kind, index) in ast {
@@ -512,9 +522,10 @@ impl Parser<'_> {
                 let sep = separator.take().ok_or("missing let AST separator")?;
                 if !(encoded.get(i..i+5) == Some(b"DV:Y=".as_slice())
                     || (loop_grammar && encoded.get(i..i+5) == Some(b"JV:Y=".as_slice())))
-                    || sep <= i + 5 || !frames.is_empty() || !started.insert(i)
+                    || sep <= i + 5 || (!stream_grammar && !frames.is_empty()) || !started.insert(i)
                     || !(i+1..i+5).all(|j| used.insert(j))
-                    || stack.len() < scopes.last().map_or(0, |(_, base, _, _)| *base) + 1
+                    || stack.len() <= scopes.last().map_or(0, |scope| scope.1)
+                    || stack.len() <= frames.last().map_or(0, |frame| frame.2)
                 {
                     return Err("invalid let AST start".into());
                 }
@@ -528,7 +539,7 @@ impl Parser<'_> {
                 self.nodes.push(format!("node {binding} label \"variable:{name}\""));
                 self.facts.push(format!("{binding} type_role {ty}"));
                 self.bindings.push((name, binding.clone()));
-                scopes.push((i, stack.len(), binding, init));
+                scopes.push((i, stack.len(), binding, init, frames.len()));
                 continue;
             }
             if separator.is_some() { return Err("invalid let AST separator".into()); }
@@ -552,7 +563,13 @@ impl Parser<'_> {
             }
             if kind == 4 && general {
                 let i = index;
+                if scopes.last().is_some_and(|scope| scope.4 >= frames.len()) {
+                    return Err("call ends inside binding AST".into());
+                }
                 let (callee, base, arg_base) = frames.pop().ok_or("missing call AST start")?;
+                if stack.len().saturating_sub(base) > 32 {
+                    return Err("argument limit".into());
+                }
                 if i != callee || !used.insert(i) || !(arg_base..=arg_base + 1).contains(&stack.len()) {
                     return Err("invalid call AST end".into());
                 }
@@ -624,9 +641,9 @@ impl Parser<'_> {
                 }
                 b';' if declaration => { separator = Some(index); }
                 b'D' | b'J' if declaration => {
-                    let (i, base, binding, init) = scopes.pop().ok_or("missing let AST start")?;
+                    let (i, base, binding, init, calls_at_entry) = scopes.pop().ok_or("missing let AST start")?;
                     let arity = if code == b'J' && loop_grammar { 2 } else { 1 };
-                    if i != index || stack.len() != base + arity || !frames.is_empty() {
+                    if i != index || stack.len() != base + arity || frames.len() != calls_at_entry {
                         return Err("invalid binding AST end".into());
                     }
                     self.bindings.pop();

@@ -1,0 +1,114 @@
+fn lower(c: Int) -> Int {
+    if c >= 65 && c <= 90 { c+32 } else { c }
+}
+
+fn matches(data: Bytes, start: Int, end: Int, text: Bytes) -> Bool {
+    if end-start != byte_len(text) { false } else {
+        let size: Int = while i: Int = 0;
+            i < byte_len(text) && lower(byte_at(data,start+i)) == byte_at(text,i) { i+1 };
+        size == byte_len(text)
+    }
+}
+
+fn line_end(d: Bytes, start: Int) -> Int {
+    while i: Int = start;
+        i+1 < byte_len(d) && (byte_at(d,i) != 13 || byte_at(d,i+1) != 10) { i+1 }
+}
+
+fn whitespace(c: Int) -> Bool { c == 32 || c == 9 }
+
+fn headers(d: Bytes, start: Int, has_size: Bool, binary: Bool, limit: Int) -> Int {
+    if start+1 >= byte_len(d) { 0 } else {
+        let end: Int = line_end(d,start);
+        if end+1 >= byte_len(d) { 0 } else {
+            if end == start {
+                if has_size && binary { end+2 } else { -1 }
+            } else {
+                if limit == 0 { -1 } else {
+                    let sep: Int = while i: Int = start; i < end && byte_at(d,i) != 58 { i+1 };
+                    if sep == start || sep == end || whitespace(byte_at(d,start)) || whitespace(byte_at(d,sep-1)) { -1 } else {
+                        let val: Int = while i: Int = sep+1; i < end && whitespace(byte_at(d,i)) { i+1 };
+                        let stop: Int = while i: Int = end; i > val && whitespace(byte_at(d,i-1)) { i-1 };
+                        let cl: Bool = matches(d,start,sep,bytes(0x636f6e74656e742d6c656e677468));
+                        let ct: Bool = matches(d,start,sep,bytes(0x636f6e74656e742d74797065));
+                        if (cl && (has_size || matches(d,val,stop,bytes(0x38)) == false)) ||
+                           (ct && (binary || matches(d,val,stop,bytes(0x6170706c69636174696f6e2f6f637465742d73747265616d)) == false)) ||
+                           matches(d,start,sep,bytes(0x7472616e736665722d656e636f64696e67)) ||
+                           matches(d,start,sep,bytes(0x657870656374)) { -1 } else {
+                            headers(d,end+2,has_size || cl,binary || ct,limit-1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn read_u16(d: Bytes, pos: Int) -> Int { byte_at(d,pos)*256+byte_at(d,pos+1) }
+
+pub fn write_u16(n: Int) -> Bytes {
+    if n < 0 || n > 65535 { bytes(0x) } else {
+        let hi: Int = while i: Int = 0; (i+1)*256 <= n { i+1 };
+        byte_push(byte_push(bytes(0x),hi),n-hi*256)
+    }
+}
+
+pub fn command(d: Bytes, part: Int) -> Int {
+    let pos: Int = byte_len(d)-8;
+    if part == 0 { byte_at(d,pos+1) } else {
+        if part == 1 { read_u16(d,pos+2)*65536+read_u16(d,pos+4) } else {
+            read_u16(d,pos+6)
+        }
+    }
+}
+
+fn check_message(d: Bytes, pos: Int) -> Int {
+    if pos <= 0 { pos } else {
+        if byte_len(d) < pos+8 { 0 } else {
+            if byte_len(d) != pos+8 || byte_at(d,pos) != 1 || command(d,0) > 4 || command(d,1) == 0 { -1 }
+            else { 2 }
+        }
+    }
+}
+
+pub fn receive(d: Bytes) -> Int {
+    if byte_len(d) > 2048 { -1 } else {
+        let end: Int = line_end(d,0);
+        if end+1 >= byte_len(d) { 0 } else {
+            let route: Bytes = byte_slice(d,0,end);
+            if route == bytes(0x474554202f20485454502f312e31) {
+                let i: Int = while j: Int = end; j+4 <= byte_len(d) && byte_slice(d,j,j+4) != bytes(0x0d0a0d0a) { j+1 };
+                if i+4 > byte_len(d) { 0 } else { if i+4 == byte_len(d) { 1 } else { -1 } }
+            } else {
+                if route == bytes(0x504f5354202f636865636b6f757420485454502f312e31) { check_message(d,headers(d,end+2,false,false,22)) }
+                else { -2 }
+            }
+        }
+    }
+}
+
+fn ok_header() -> Bytes { byte_concat(bytes(0x485454502f312e3020323030204f4b0d0a436f6e74656e742d547970),bytes(0x653a20)) }
+fn close_header() -> Bytes { byte_concat(byte_concat(bytes(0x0d0a436f6e6e656374696f6e3a20636c6f73650d0a43616368652d43),bytes(0x6f6e74726f6c3a206e6f2d73746f72650d0a582d436f6e74656e742d)),bytes(0x547970652d4f7074696f6e733a206e6f736e6966660d0a0d0a)) }
+pub fn homepage(html: Bytes) -> Bytes {
+    let mime: Bytes = bytes(0x746578742f68746d6c3b20636861727365743d7574662d38);
+    byte_concat(byte_concat(ok_header(),mime),byte_concat(close_header(),html))
+}
+
+pub fn failure(code: Int) -> Bytes {
+    if code == -2 { byte_concat(byte_concat(bytes(0x485454502f312e3020343034204e6f7420466f756e640d0a436f6e6e),bytes(0x656374696f6e3a20636c6f73650d0a436f6e74656e742d4c656e6774)),bytes(0x683a20300d0a0d0a)) }
+    else { byte_concat(byte_concat(bytes(0x485454502f312e30203430302042616420526571756573740d0a436f),bytes(0x6e6e656374696f6e3a20636c6f73650d0a436f6e74656e742d4c656e)),bytes(0x6774683a20300d0a0d0a)) }
+}
+
+pub fn receipt(d: Bytes, code: Int, stock: Int, state: Int, qty: Int, unit: Int, total: Int) -> Bytes {
+    if stock < 0 || stock > 255 || qty < 0 || qty > 255 || unit < 0 || unit > 65535 || total < 0 || total > 65535 {
+        failure(-1)
+    } else {
+        let head: Bytes = byte_concat(ok_header(),byte_concat(bytes(0x6170706c69636174696f6e2f6f637465742d73747265616d),close_header()));
+        let row: Bytes = byte_push(byte_push(byte_push(byte_push(bytes(0x01),code),state),stock),qty);
+        let amounts: Bytes = byte_concat(write_u16(unit),write_u16(total));
+        let id: Bytes = byte_slice(d,byte_len(d)-6,byte_len(d)-2);
+        byte_concat(head,byte_concat(row,byte_concat(amounts,id)))
+    }
+}
+
+fn main() -> Int { receive(bytes(0x474554202f20485454502f312e310d0a0d0a)) }

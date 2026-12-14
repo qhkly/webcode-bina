@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bina 小店 · 点阵手帐</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f5f2;--panel:#fff;--ink:#201f20;--sub:#68676a;--line:#dedcd9;--accent:#e60000;--stage:#e9e6df}
+@media(prefers-color-scheme:dark){:root{--bg:#131315;--panel:#1d1d20;--ink:#fff;--sub:#c8c6ca;--line:#414144;--stage:#303032}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,sans-serif}
+header,main,footer{width:min(920px,92%);margin:auto}header,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{padding:26px 0 22px}.brand{font-size:22px;letter-spacing:-.5px}.brand b{color:var(--accent);font:bold 28px/1.2 Arial}
+small,footer,p{color:var(--sub);font-size:14px}p{margin:7px 0}main{display:grid;grid-template-columns:1fr 1.03fr;border-radius:20px;overflow:hidden;background:var(--panel);box-shadow:0 8px 32px #14060007}
+.art{display:grid;place-items:center;background:var(--stage);min-height:430px;overflow:hidden}
+.book{position:relative;width:47%;max-width:230px;aspect-ratio:.728;transform:rotate(-11deg);background:linear-gradient(100deg,#b90611,#ec1617 70%,#d31117);color:#fff5e6;border-radius:6px 15px 14px 4px;box-shadow:1px 4px #f7efdc,1px 7px #d7cdb7,1px 10px #a90714,5px 19px 28px #20070454}
+.book:before{content:"";position:absolute;inset:0 10% 0 auto;width:5%;background:#940511;box-shadow:1px 0 3px #4a000048,inset 1px 0 2px #df1212}
+.book:after{content:"";position:absolute;inset:0 auto 0 6%;width:2px;background:#82080c55;box-shadow:2px 1px #ff676641}
+.book strong{position:absolute;top:8%;left:16%;font:bold clamp(21px,4vw,44px) Arial;letter-spacing:-2px}
+.grid{position:absolute;bottom:9%;left:17%;width:55%;height:40%;background:radial-gradient(circle,#fff6dcbf 11%,transparent 14%) 0 0 / 13px 13px}
+section{padding:clamp(22px,4vw,42px)}h1{font-size:29px;margin:0;letter-spacing:-1px}#price{font-size:26px;letter-spacing:-.5px}
+hr{margin:20px 0;border:0;border-top:1px solid var(--line)}
+button,select{font:inherit;color:var(--ink);background:var(--panel);cursor:pointer;border:1px solid var(--line);padding:9px 12px;border-radius:10px}
+button{font-weight:600}button:disabled{opacity:.48;cursor:default}.qty{display:flex;align-items:center;gap:14px}.qty button{width:38px;padding:5px}.qty span{min-width:24px;text-align:center}
+#total{font-size:22px}.primary{display:block;width:100%;background:var(--accent);border:0;color:white;margin-top:16px;padding:13px}.secondary{margin-top:10px;width:100%}
+[hidden]{display:none!important}#message{min-height:22px;margin-top:12px}footer{padding:18px 0;flex-wrap:wrap}select{font-size:14px;max-width:210px}
+@media(max-width:690px){main{grid-template-columns:1fr}.art{min-height:202px}.book{width:95px}.grid{background-size:8px 8px}header{padding:16px 0}header small{font-size:12px}section{padding:22px}h1{font-size:24px}hr{margin:14px 0}}
+</style>
+</head>
+<body>
+<header><div class="brand"><b>Bina</b> 小店</div><small>本地演示 · 不会扣款或寄送商品</small></header>
+<main>
+<div class="art" role="img" aria-label="朱红色 Bina 点阵手帐，带弹力绑带"><div class="book"><strong>Bina</strong><i class="grid"></i></div></div>
+<section>
+<h1>点阵手帐</h1><p>朱红色封面 · A5 · 160 页</p>
+<div class="row"><strong id="price">—</strong><small id="stock"></small></div>
+<hr>
+<div class="row"><span>数量</span><div class="qty"><button id="less" aria-label="减少数量">−</button><span id="qty">1</span><button id="more" aria-label="增加数量">+</button></div></div>
+<hr>
+<div class="row"><span id="state">合计</span><strong id="total">—</strong></div>
+<p id="order"></p>
+<button id="action" class="primary" disabled>加载中</button>
+<button id="cancel" class="secondary" hidden>取消订单</button>
+<p role="status" aria-live="polite" id="message"></p>
+</section>
+</main>
+<footer><label>我的订单　<select id="history"><option value="">新订单</option></select></label><button id="reload">刷新状态</button></footer>
+<script>
+const el=id=>document.getElementById(id)
+const money=cents=>'¥'+(cents/100).toFixed(2)
+const label=['合计','待付款','已付款','已取消','已发货']
+const actions=['提交订单','模拟付款','模拟发货','再买一单','再买一单']
+const errors=['','已处理过这次请求，库存未重复扣减。','订单号无效','数量无效','库存不足，请调整数量。','该订单已存在，请查看订单。','未找到订单','金额不符，请刷新。','订单状态已变化，请刷新。','不支持的操作']
+const key='bina-mall-demo-v1'
+const createId=()=>crypto.getRandomValues(new Uint32Array(1))[0]||1
+let ids=JSON.parse(localStorage.getItem(key)||'[]')
+const pendingKey=key+'-pending'
+let id=Number(sessionStorage.getItem(pendingKey))||ids[0]||createId(),count=1,busy=false,item=null
+const draw=()=>{
+  if(!item)return
+  const {state,qty,total,unit,stock}=item
+  const placed=state!==0
+  el('price').textContent=money(unit)
+  el('stock').textContent='当前库存 '+stock+' 件'
+  el('qty').textContent=placed?qty:count
+  el('less').disabled=busy||placed||count<=1
+  el('more').disabled=busy||placed||count>=stock
+  el('total').textContent=money(placed?total:unit*count)
+  el('state').textContent=label[state]
+  el('order').textContent=placed?'订单号 '+id:''
+  el('action').textContent=busy?'处理中…':!placed&&!stock?'已售罄':actions[state]
+  el('action').disabled=busy||(!placed&&count>stock)
+  el('cancel').hidden=state!==1
+  el('cancel').disabled=busy
+  el('history').replaceChildren(new Option('新订单',''),...ids.map(n=>new Option('#'+n,String(n))))
+  el('history').value=placed?String(id):''
+  el('history').disabled=busy
+  el('reload').disabled=busy
+}
+const send=async(event=0,value=0)=>{
+  if(busy)return
+  busy=true;draw()
+  el('message').textContent=''
+  try{
+    const body=new DataView(new ArrayBuffer(8))
+    body.setUint8(0,1);body.setUint8(1,event);body.setUint32(2,id);body.setUint16(6,value)
+    // A lost reply must leave this tab able to look up the original order.
+    if(event===1)sessionStorage.setItem(pendingKey,String(id))
+    const res=await fetch('/checkout',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:body.buffer})
+    if(!res.ok)throw Error('请求未完成，请刷新状态。')
+    const r=new DataView(await res.arrayBuffer())
+    if(r.byteLength!==13||r.getUint8(0)!==1||r.getUint32(9)!==id)throw Error('响应异常，请刷新状态。')
+    item={state:r.getUint8(2),stock:r.getUint8(3),qty:r.getUint8(4),unit:r.getUint16(5),total:r.getUint16(7)}
+    if(item.state){
+      ids=JSON.parse(localStorage.getItem(key)||'[]')
+      if(!ids.includes(id)){ids.unshift(id);localStorage.setItem(key,JSON.stringify(ids))}
+    }
+    if((item.state||event===1)&&sessionStorage.getItem(pendingKey)===String(id))sessionStorage.removeItem(pendingKey)
+    if(!item.state)count=Math.max(1,Math.min(count,item.stock))
+    el('message').textContent=errors[r.getUint8(1)]||['','库存已预留，请模拟付款。','模拟付款成功。','订单已取消，库存已恢复。','模拟发货成功。'][event]
+  }catch(e){el('message').textContent='请求失败，请刷新状态后重试。'}
+  finally{busy=false;draw()}
+}
+const choose=n=>{if(busy)return;id=n||createId();count=1;item=null;el('action').disabled=true;el('cancel').hidden=true;el('history').disabled=true;send()}
+el('less').onclick=()=>{count--;draw()}
+el('more').onclick=()=>{count++;draw()}
+el('action').onclick=()=>{
+  if(!item||busy)return
+  if(item.state===0)return send(1,count)
+  if(item.state===1)return send(2,item.total)
+  if(item.state===2)return send(4)
+  choose()
+}
+el('cancel').onclick=()=>send(3)
+el('reload').onclick=()=>send()
+el('history').onchange=e=>choose(Number(e.target.value))
+el('less').disabled=el('more').disabled=true
+send()
+</script>
+</body>
+</html>

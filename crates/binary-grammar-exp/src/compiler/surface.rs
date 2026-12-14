@@ -389,13 +389,15 @@ impl Parser<'_> {
         use super::{Bytes, Val};
         let Some((program, general)) = self.arithmetic else { return self.decline("expression production unavailable") };
         let exports = program.exports();
-        let long_grammar = general && exports.iter().any(|f| f.name == "parse_expression_v4");
+        let loop_grammar = general && exports.iter().any(|f| f.name == "parse_expression_v5");
+        let long_grammar = loop_grammar || (general && exports.iter().any(|f| f.name == "parse_expression_v4"));
         let byte_grammar = long_grammar || (general && exports.iter().any(|f| f.name == "parse_expression_v3"));
         let wide = byte_grammar || (general && exports.iter().any(|f| f.name == "parse_expression_v2"));
         let limit = if long_grammar { 63 } else if wide { 31 } else { 15 };
         let mut encoded = Vec::new();
         let mut depth = 0usize;
-        let declaration = general && self.peek() == "let";
+        let declaration = general && (self.peek() == "let" || (loop_grammar && self.peek() == "while"
+            && self.tokens.get(self.pos+2).is_some_and(|t| t == ":")));
         let conditional = general && (self.peek() == "if" || declaration);
         let mut braces = 0usize;
         for (offset, token) in self.tokens[self.pos..].iter().enumerate() {
@@ -406,6 +408,8 @@ impl Parser<'_> {
                 "if" if conditional => b'I',
                 "else" if conditional => b'E',
                 "let" if declaration => b'D',
+                "while" if loop_grammar && declaration
+                    && self.tokens.get(self.pos+offset+2).is_some_and(|t| t == ":") => b'J',
                 ":" | "=" | ";" if declaration => token.as_bytes()[0],
                 "Int" | "Bool" | "Bytes" if declaration
                     && offset > 0 && self.tokens[self.pos + offset - 1] == ":" => b'Y',
@@ -454,7 +458,7 @@ impl Parser<'_> {
         if self.depth + encoded.len() >= 100 {
             return self.decline("syntax depth budget");
         }
-        let export = if long_grammar { "parse_expression_v4" } else if byte_grammar { "parse_expression_v3" } else if wide { "parse_expression_v2" } else if general { "parse_expression" } else { "parse_arithmetic" };
+        let export = if loop_grammar { "parse_expression_v5" } else if long_grammar { "parse_expression_v4" } else if byte_grammar { "parse_expression_v3" } else if wide { "parse_expression_v2" } else if general { "parse_expression" } else { "parse_arithmetic" };
         let raw = match program.call_export(export, &[Val::Bytes(Bytes::new(&encoded)?)]) {
             Ok(Val::Bytes(value)) => value.as_slice().to_vec(),
             Ok(_) => return Err("arithmetic production must return Bytes".into()),
@@ -505,10 +509,11 @@ impl Parser<'_> {
             if kind == 3 && declaration {
                 let i = index;
                 let sep = separator.take().ok_or("missing let AST separator")?;
-                if encoded.get(i..i+5) != Some(b"DV:Y=".as_slice())
+                if !(encoded.get(i..i+5) == Some(b"DV:Y=".as_slice())
+                    || (loop_grammar && encoded.get(i..i+5) == Some(b"JV:Y=".as_slice())))
                     || sep <= i + 5 || !frames.is_empty() || !started.insert(i)
                     || !(i+1..i+5).all(|j| used.insert(j))
-                    || stack.len() != scopes.last().map_or(0, |(_, base, _, _)| *base) + 1
+                    || stack.len() < scopes.last().map_or(0, |(_, base, _, _)| *base) + 1
                 {
                     return Err("invalid let AST start".into());
                 }
@@ -605,14 +610,20 @@ impl Parser<'_> {
                     stack.push(self.node(&op, &[("left", left), ("right", right)]));
                 }
                 b';' if declaration => { separator = Some(index); }
-                b'D' if declaration => {
+                b'D' | b'J' if declaration => {
                     let (i, base, binding, init) = scopes.pop().ok_or("missing let AST start")?;
-                    if i != index || stack.len() != base + 1 || !frames.is_empty() {
-                        return Err("invalid let AST end".into());
+                    let arity = if code == b'J' && loop_grammar { 2 } else { 1 };
+                    if i != index || stack.len() != base + arity || !frames.is_empty() {
+                        return Err("invalid binding AST end".into());
                     }
                     self.bindings.pop();
-                    let body = stack.pop().ok_or("missing let AST body")?;
-                    stack.push(self.node("letop", &[("binding_role", binding), ("init_role", init), ("body", body)]));
+                    let body = stack.pop().ok_or("missing binding AST body")?;
+                    if code == b'J' {
+                        let condition = stack.pop().ok_or("missing loop AST condition")?;
+                        stack.push(self.node("whileop", &[("binding_role", binding), ("init_role", init), ("condition", condition), ("body", body)]));
+                    } else {
+                        stack.push(self.node("letop", &[("binding_role", binding), ("init_role", init), ("body", body)]));
+                    }
                 }
                 // Else is a consumed syntax token; the conditional root
                 // consumes condition, then and else values in postfix order.

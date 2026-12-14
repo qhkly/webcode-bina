@@ -466,3 +466,39 @@ let, 2 unsupported if, 2 unsupported while). These invocation counts
 are not a fixed benchmark; no complete self-hosting is claimed.
 Next: support while in the Bina parser and design explicit parser
 stack traversal; measure depth and fuel on representative long inputs.
+
+
+### Self-hosted local state loop production
+
+parse_expression_v5 recognizes the typed local state while expression.
+It shares the let binding header and initializer production, activates
+the lexical binding after the initializer, emits the condition and step,
+then closes the binding scope. The host directly emits whileop with
+the existing graph roles; the condition and step remain subject to
+the checked IR's type and execution fuel checks. The spelling while
+remains usable as an ordinary function or variable name when not
+followed by a binding header.
+
+A loop body can contain a nested binding without consuming the
+already-emitted loop condition. The scope stack retains its operand
+base and verifies the expected arity on exit. A leading while
+initializer is scanned past its own condition separator and closing
+brace before locating the enclosing declaration separator.
+The shared binding production keeps the parser source within the
+unchanged 4096-token source limit; VM limits and 63-token expression
+window are unchanged. More general composed expressions still require
+a parser traversal redesign; this is not a generalized scope-stack
+or complete self-hosting implementation.
+
+Strict tests cover Int, Bool and Bytes loop state, zero iterations,
+budget exhaustion, nested loops and declarations, shadowing, a loop
+initializer, conditionals, ordinary while identifiers, graph and
+checked package parity, changed AST behavior and malformed records.
+Source and reloaded Bina parsers pass. Full workspace: 106 tests.
+Current parser source audit: 30 Bina signatures, zero reference
+signatures, 203 Bina expression productions and 108 reference
+expression invocations (59 token budget, 47 let, 2 if, zero while).
+The source differs from the previous revision; these invocation
+counts are not a fixed benchmark. Strict first failure remains
+token 10, expression token budget. Next: explicit parser stack and
+composed expression grammar, without raising VM safeguards.

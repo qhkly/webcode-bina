@@ -803,3 +803,142 @@ fn bina_long_production_strictly_parses_balanced_windows() {
         }
     }
 }
+
+#[test]
+fn bina_while_production_strictly_parses_local_state() {
+    use binary_grammar_exp::compiler::{
+        check_source_with_bina_strict, source_to_graph_with_bina_audit,
+        check_source_with_bina_expression, source_to_graph_with_bina_expression,
+    };
+    let without_main = |s: &'static str| s.rsplit_once("\nfn main(").unwrap().0;
+    let scanner = check_source(&format!(
+        "{}\n{}\n{}",
+        without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
+        without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
+        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+    )).unwrap();
+    let parser = check_source(include_str!("../../../examples/bootstrap/parser_expression.bina")).unwrap();
+    let restored = load_compiled_package(&compile_package(&parser).unwrap()).unwrap();
+    for p in [&parser, &restored] {
+        for (tokens, expected) in [
+            (b"JV:Y=L;T{V}".as_slice(), &[0,5,0,6,3,0,0,7,0,9,0,0][..]),
+            (b"JV:Y=L;VlL{V+L}".as_slice(), &[0,5,0,6,3,0,0,7,0,9,0,8,0,11,0,13,0,12,0,0][..]),
+            (b"JV:Y=;T{V}".as_slice(), &[][..]),
+            (b"JV:Y=L;{V}".as_slice(), &[][..]),
+            (b"JV:Y=L;T{}".as_slice(), &[][..]),
+            (b"JV:Y=L;T{V".as_slice(), &[][..]),
+        ] {
+            let actual = p.call_export("parse_expression_v5", &[Val::Bytes(Bytes::new(tokens).unwrap())]).unwrap();
+            assert_eq!(actual, Val::Bytes(Bytes::new(expected).unwrap()), "{tokens:?}");
+        }
+        for text in [
+            "fn main()->Int{while x:Int=0;x<1000{x+1}}",
+            "fn main()->Int{while x:Int=7;false{x+1}}",
+            "fn main()->Bool{while x:Bool=false;x==false{true}}",
+            "fn main()->Bytes{while b:Bytes=bytes(0x);byte_len(b)<3{byte_push(b,255)}}",
+            "fn main()->Int{let x:Int=5;while x:Int=x;x<8{x+1}}",
+            "fn main()->Int{let result:Int=while x:Int=0;x<3{x+1};result+2}",
+            "fn main()->Int{while x:Int=0;x<3{while y:Int=x;y<x+1{y+1}}}",
+            "fn main()->Int{while x:Int=0;x<3{let y:Int=x+1;y}}",
+            "fn main()->Int{while x:Int=0;x<3{if true{x+1}else{x}}}",
+            "fn main()->Int{while x:Int=0;true{x}}",
+            "fn while(x:Int)->Int{x+1} fn main()->Int{while(5)}",
+            "fn main()->Int{let while:Int=3;while+1}",
+        ] {
+            let (graph, report) = source_to_graph_with_bina_audit(text, &scanner, p, true).unwrap_or_else(|e| panic!("{text}: {e}"));
+            assert!(report.no_reference_fallback(), "{text}");
+            assert_eq!(graph, source_to_graph(text).unwrap(), "{text}");
+            let a = check_source(text).unwrap();
+            let b = check_source_with_bina_strict(text, &scanner, p).unwrap();
+            assert_eq!(compile_package(&a).unwrap(), compile_package(&b).unwrap(), "{text}");
+            assert_eq!(a.run(), b.run(), "{text}");
+        }
+        for text in [
+            "fn main()->Int{while x:Int=x;x<3{x+1}}",
+            "fn main()->Int{while x:Int=true;x<3{x+1}}",
+            "fn main()->Int{while x:Int=0;1{x+1}}",
+            "fn main()->Int{while x:Int=0;x<3{false}}",
+            "fn main()->Int{while x:Int=0;false{}}",
+        ] {
+            assert_eq!(source_to_graph(text), source_to_graph_with_bina_expression(text, &scanner, p), "{text}");
+            match (check_source(text), check_source_with_bina_expression(text, &scanner, p)) {
+                (Err(a), Err(b)) => assert_eq!(a,b,"{text}"),
+                _ => panic!("expected both compilers to reject {text}"),
+            }
+        }
+    }
+    // Deliberately reverse a condition's operands, proving the AST is
+    // consumed by the actual compiler rather than reparsed by stage zero.
+    let alt = check_source("pub fn parse_signature(t:Bytes)->Bytes{bytes(0x0105)} pub fn parse_expression_v5(t:Bytes)->Bytes{bytes(0x000500060300000900070008000b000d000c0000)} fn main()->Int{0}").unwrap();
+    let text = "fn main()->Int{while x:Int=0;x<3{x+1}}";
+    assert_eq!(check_source(text).unwrap().run().unwrap(), Val::Int(3));
+    assert_eq!(check_source_with_bina_strict(text, &scanner, &alt).unwrap().run().unwrap(), Val::Int(0));
+    for bad in ["0000", "00050006030000070000", "000500060300000700090008000b000d000c", "000500060300000700090008000b000d000c00000000"] {
+        let malformed = check_source(&format!("pub fn parse_signature(t:Bytes)->Bytes{{bytes(0x0105)}} pub fn parse_expression_v5(t:Bytes)->Bytes{{bytes(0x{bad})}} fn main()->Int{{0}}")).unwrap();
+        assert!(source_to_graph_with_bina_audit(text, &scanner, &malformed, true).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn bina_while_production_strictly_compiles_state_loops() {
+    use binary_grammar_exp::compiler::{
+        check_source_with_bina_strict, source_to_graph_with_bina_audit,
+        source_to_graph_with_bina_expression,
+    };
+    let without_main = |s: &'static str| s.rsplit_once("\nfn main(").unwrap().0;
+    let scanner = check_source(&format!(
+        "{}\n{}\n{}",
+        without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
+        without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
+        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+    )).unwrap();
+    let parser = check_source(include_str!("../../../examples/bootstrap/parser_expression.bina")).unwrap();
+    let restored = load_compiled_package(&compile_package(&parser).unwrap()).unwrap();
+    for p in [&parser, &restored] {
+        for (tokens, expected) in [
+            (b"JV:Y=L;VlL{V+L}".as_slice(), &[0,5,0,6,3,0,0,7,0,9,0,8,0,11,0,13,0,12,0,0][..]),
+            (b"JV:Y=L;F{V}".as_slice(), &[0,5,0,6,3,0,0,7,0,9,0,0][..]),
+            (b"JV:Y=;F{V}".as_slice(), &[][..]),
+            (b"JV:Y=L;{V}".as_slice(), &[][..]),
+            (b"JV:Y=L;F{}".as_slice(), &[][..]),
+            (b"JV:Y=L;F{V".as_slice(), &[][..]),
+        ] {
+            let actual = p.call_export("parse_expression_v5", &[Val::Bytes(Bytes::new(tokens).unwrap())]).unwrap();
+            assert_eq!(actual, Val::Bytes(Bytes::new(expected).unwrap()), "{tokens:?}");
+        }
+        for text in [
+            "fn main()->Int{while n:Int=0;n<1000{n+1}}",
+            "fn main()->Int{while n:Int=7;false{n+1}}",
+            "fn main()->Int{let n:Int=2;while n:Int=n;n<5{n+1}}",
+            "fn main()->Bool{while b:Bool=true;b{false}}",
+            "fn main()->Bytes{while b:Bytes=bytes(0x);byte_len(b)<8{byte_push(b,1)}}",
+            "fn main()->Int{while n:Int=0;true{n}}",
+            "fn main()->Int{while n:Int=0;n<5{let x:Int=n+1;x}}",
+        ] {
+            let (graph, report) = source_to_graph_with_bina_audit(text, &scanner, p, true).unwrap();
+            assert!(report.no_reference_fallback(), "{text}");
+            assert_eq!(graph, source_to_graph(text).unwrap(), "{text}");
+            let a = check_source(text).unwrap();
+            let b = check_source_with_bina_strict(text, &scanner, p).unwrap();
+            assert_eq!(compile_package(&a).unwrap(), compile_package(&b).unwrap(), "{text}");
+            assert_eq!(a.run(), b.run(), "{text}");
+        }
+        for text in [
+            "fn main()->Int{while n:Int=0;1{n+1}}",
+            "fn main()->Int{while n:Int=0;true{false}}",
+            "fn main()->Int{while n:Int=n;false{n}}",
+            "fn main()->Int{while n:Int=0;true{}}",
+            "fn main()->Int{while n:Int=0;{n}}",
+        ] {
+            assert_eq!(source_to_graph(text), source_to_graph_with_bina_expression(text, &scanner, p), "{text}");
+        }
+    }
+    let text = "fn main()->Int{while n:Int=0;n<5{n+1}}";
+    let changed = check_source("pub fn parse_signature(t:Bytes)->Bytes{bytes(0x0105)} pub fn parse_expression_v5(t:Bytes)->Bytes{bytes(0x000500060300000900070008000b000d000c0000)} fn main()->Int{0}").unwrap();
+    assert_eq!(check_source(text).unwrap().run().unwrap(), Val::Int(5));
+    assert_eq!(check_source_with_bina_strict(text, &scanner, &changed).unwrap().run().unwrap(), Val::Int(0));
+    for bad in ["0000", "0005000603000007000900080000", "000500060304000700090008000b000d000c0000", "000500060300000700090008000b000d000c00000000"] {
+        let malformed = check_source(&format!("pub fn parse_signature(t:Bytes)->Bytes{{bytes(0x0105)}} pub fn parse_expression_v5(t:Bytes)->Bytes{{bytes(0x{bad})}} fn main()->Int{{0}}")).unwrap();
+        assert!(source_to_graph_with_bina_audit(text, &scanner, &malformed, true).is_err(), "{bad}");
+    }
+}

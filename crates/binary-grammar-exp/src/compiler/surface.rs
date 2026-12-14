@@ -165,7 +165,7 @@ impl Parser<'_> {
                 _ => return Ok(None),
             };
             encoded.push(c);
-            if encoded.len() > 40 { return Ok(None); }
+            if encoded.len() > 104 { return Ok(None); }
         }
         if encoded.is_empty() || self.tokens.get(self.pos + encoded.len()).map(String::as_str) != Some("{") {
             return Ok(None);
@@ -178,7 +178,7 @@ impl Parser<'_> {
         let names: Vec<_> = encoded.iter().enumerate().filter_map(|(i, &c)| (c == b'V').then_some(i)).collect();
         let types: Vec<_> = encoded.iter().enumerate().filter_map(|(i, &c)| (c == b'Y').then_some(i)).collect();
         if names.is_empty() || names.len() != types.len() || ast.len() != 2 * names.len()
-            || names.len() > 9 || usize::from(ast[0]) != names[0]
+            || names.len() > 25 || usize::from(ast[0]) != names[0]
             || usize::from(*ast.last().unwrap()) != *types.last().unwrap()
         {
             return Err("invalid signature AST size".into());
@@ -353,7 +353,9 @@ impl Parser<'_> {
     fn arithmetic_expr(&mut self) -> R<Option<String>> {
         use super::{Bytes, Val};
         let Some((program, general)) = self.arithmetic else { return Ok(None) };
-        if self.depth + 15 >= 100 {
+        let wide = general && program.exports().iter().any(|f| f.name == "parse_expression_v2");
+        let limit = if wide { 31 } else { 15 };
+        if self.depth + limit >= 100 {
             return Ok(None);
         }
         let mut encoded = Vec::new();
@@ -402,16 +404,36 @@ impl Parser<'_> {
                 _ => return Ok(None),
             };
             encoded.push(code);
-            if encoded.len() > 15 {
+            if encoded.len() > limit {
                 return Ok(None);
             }
         }
         if encoded.is_empty() || depth != 0 || braces != 0 {
             return Ok(None);
         }
-        let ast = match program.call_export(if general { "parse_expression" } else { "parse_arithmetic" }, &[Val::Bytes(Bytes::new(&encoded)?)])? {
-            Val::Bytes(value) => value.as_slice().to_vec(),
-            _ => return Err("arithmetic production must return Bytes".into()),
+        let export = if wide { "parse_expression_v2" } else if general { "parse_expression" } else { "parse_arithmetic" };
+        let raw = match program.call_export(export, &[Val::Bytes(Bytes::new(&encoded)?)]) {
+            Ok(Val::Bytes(value)) => value.as_slice().to_vec(),
+            Ok(_) => return Err("arithmetic production must return Bytes".into()),
+            // The VM's unchanged limits can still reject a complex window.
+            // Preserve reference behavior for this explicitly bounded case.
+            Err(e) if wide && e == "call budget exceeded" => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let ast: Vec<(u8, usize)> = if wide {
+            if raw.len() % 2 != 0 { return Err("invalid expression AST record width".into()); }
+            raw.chunks_exact(2).map(|r| (r[0], usize::from(r[1]))).collect()
+        } else {
+            raw.into_iter().map(|i| {
+                let (kind, offset) = if general {
+                    match i {
+                        16..=30 => (1, 16), 32..=46 => (2, 32),
+                        48..=62 => (3, 48), 64..=78 => (4, 64),
+                        128..=255 => (5, 128), _ => (0, 0),
+                    }
+                } else { (0, 0) };
+                (kind, usize::from(i-offset))
+            }).collect()
         };
         // Empty means unsupported/invalid; preserve stage-zero diagnostics.
         if ast.is_empty() {
@@ -429,9 +451,12 @@ impl Parser<'_> {
         let mut started = BTreeSet::new();
         let mut scopes: Vec<(usize, usize, String, String)> = Vec::new();
         let mut separator = None;
-        for index in ast {
-            if declaration && (48..63).contains(&index) {
-                let i = usize::from(index - 48);
+        for (kind, index) in ast {
+            if kind > 5 || index >= encoded.len() {
+                return Err("invalid expression AST record".into());
+            }
+            if kind == 3 && declaration {
+                let i = index;
                 let sep = separator.take().ok_or("missing let AST separator")?;
                 if encoded.get(i..i+5) != Some(b"DV:Y=".as_slice())
                     || sep <= i + 5 || !frames.is_empty() || !started.insert(i)
@@ -454,8 +479,8 @@ impl Parser<'_> {
                 continue;
             }
             if separator.is_some() { return Err("invalid let AST separator".into()); }
-            if general && (16..31).contains(&index) {
-                let i = usize::from(index - 16);
+            if kind == 1 && general {
+                let i = index;
                 if encoded.get(i) != Some(&b'C') || encoded.get(i + 1) != Some(&b'(')
                     || !started.insert(i) {
                     return Err("invalid call AST start".into());
@@ -463,8 +488,8 @@ impl Parser<'_> {
                 frames.push((i, stack.len(), stack.len()));
                 continue;
             }
-            if general && (32..47).contains(&index) {
-                let i = usize::from(index - 32);
+            if kind == 2 && general {
+                let i = index;
                 let (_, _, arg_base) = frames.last_mut().ok_or("separator outside call AST")?;
                 if encoded.get(i) != Some(&b',') || !used.insert(i) || stack.len() != *arg_base + 1 {
                     return Err("invalid call AST separator".into());
@@ -472,8 +497,8 @@ impl Parser<'_> {
                 *arg_base = stack.len();
                 continue;
             }
-            if general && (64..79).contains(&index) {
-                let i = usize::from(index - 64);
+            if kind == 4 && general {
+                let i = index;
                 let (callee, base, arg_base) = frames.pop().ok_or("missing call AST start")?;
                 if i != callee || !used.insert(i) || !(arg_base..=arg_base + 1).contains(&stack.len()) {
                     return Err("invalid call AST end".into());
@@ -485,8 +510,8 @@ impl Parser<'_> {
                 stack.push(self.node("call_op", &[("target_role", Self::target(&name)), ("args_role", args)]));
                 continue;
             }
-            let signed = general && index >= 128;
-            let index = usize::from(if signed { index - 128 } else { index });
+            let signed = kind == 5 && general;
+            if kind != 0 && !signed { return Err("invalid expression AST kind".into()); }
             let Some(&code) = encoded.get(index) else {
                 return Err("invalid arithmetic AST index".into());
             };

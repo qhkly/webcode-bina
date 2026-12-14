@@ -272,3 +272,33 @@ diagnostics with source and reloaded Bina parsers. A deliberately
 reordered signature changes f(10,3) from 7 to -7, establishing actual
 control of parameter ordering; invalid indexes and pairings fail.
 This is incremental bootstrap, not full compiler self-hosting.
+
+
+### Wider expression AST and signature budget
+
+parse_expression_v2 emits explicit two-byte records (kind, token
+index), with kinds 0 ordinary, 1 call start, 2 argument separator,
+3 scope activation, 4 call end and 5 signed literal. Unlike the legacy
+packed byte, the index no longer overlaps the marker bits. The compiler
+detects the v2 export, checks record width, kind, range, coverage and
+the existing operand/scope/call stack invariants, and retains support
+for earlier parsers. The old parse_expression export preserves its
+15-token contract via conversion of v2 records.
+
+The v2 window increases to 31 tokens. Split scanning processes four
+state transitions per recursive step; the state stores position,
+parenthesis depth, best index, rank and operand expectation. The
+existing VM call-depth and fuel safeguards remain unchanged. Explicit
+call-budget exhaustion, unsupported syntax or larger windows still
+use the reference parser. The signature production now accepts up
+to 24 parameters and 104 tokens (previously eight and 40). These are
+incremental bounded capacities, not removal of all limits.
+
+Tests exercise direct 31-token postfix output, 24 typed parameters,
+legacy compatibility, longer source graph/package/runtime parity,
+bad record widths/kinds/indexes and a deliberately changed long AST
+whose execution differs from the reference. The actual parser source
+is recompiled twice through the mixed frontend with identical graph
+and checked package bytes. This is not full self-hosting: fallback,
+host graph construction, name resolution and type checking remain.
+The VM resource limits were not increased.

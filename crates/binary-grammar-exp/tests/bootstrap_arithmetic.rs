@@ -525,3 +525,78 @@ fn bina_signature_production_preserves_parameter_types_and_order() {
         assert!(source_to_graph_with_bina_expression(text, &scanner, &malformed).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn bina_wide_ast_and_signature_exceed_legacy_limits() {
+    use binary_grammar_exp::compiler::{
+        check_source_with_bina_expression, source_to_graph_with_bina_expression,
+    };
+    let without_main = |s: &'static str| s.rsplit_once("\nfn main(").unwrap().0;
+    let scanner = check_source(&format!(
+        "{}\n{}\n{}",
+        without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
+        without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
+        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+    )).unwrap();
+    let parser = check_source(include_str!("../../../examples/bootstrap/parser_expression.bina")).unwrap();
+    let restored = load_compiled_package(&compile_package(&parser).unwrap()).unwrap();
+    let long_expr = (1..=16).map(|i| i.to_string()).collect::<Vec<_>>().join("+");
+    let long_tokens = std::iter::repeat("L").take(16).collect::<Vec<_>>().join("+");
+    let mut postfix = vec![0,0];
+    for i in 1..=15u8 {
+        postfix.extend([0,2*i,0,2*i-1]);
+    }
+    let long_source = source(&long_expr);
+    let params = (0..24).map(|i| format!("p{i}: Int")).collect::<Vec<_>>().join(",");
+    let signature = format!("NV({})RY", std::iter::repeat("V:Y").take(24).collect::<Vec<_>>().join(","));
+    let mut expected_signature = vec![1];
+    for i in 0..24u8 { expected_signature.extend([3+4*i,5+4*i]); }
+    expected_signature.push((signature.len()-1) as u8);
+    let arguments = (0..24).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+    let long_function = format!("fn f({params}) -> Int {{ p0+p23 }} fn main() -> Int {{ f({arguments}) }}");
+    let nested = "fn f(x: Int) -> Int { x*2 } fn main() -> Int { f(1+2+3+4+5+6+7+8)+9 }";
+    for p in [&parser, &restored] {
+        let call = |name: &str, tokens: &[u8]| p.call_export(name, &[Val::Bytes(Bytes::new(tokens).unwrap())]).unwrap();
+        assert_eq!(call("parse_expression_v2", long_tokens.as_bytes()), Val::Bytes(Bytes::new(&postfix).unwrap()));
+        assert_eq!(call("parse_expression", long_tokens.as_bytes()), Val::Bytes(Bytes::new(&[]).unwrap()));
+        assert_eq!(call("parse_expression_v2", b"L+L+L+L+L+L+L+L+L+L+L+L+L+L+L+L+L"), Val::Bytes(Bytes::new(&[]).unwrap()));
+        assert_eq!(call("parse_signature", signature.as_bytes()), Val::Bytes(Bytes::new(&expected_signature).unwrap()));
+        assert_eq!(call("parse_expression_v2", b"C(L,L)"), Val::Bytes(Bytes::new(&[1,0,0,2,2,3,0,4,4,0]).unwrap()));
+        assert_eq!(call("parse_expression_v2", b"DV:Y=L;V"), Val::Bytes(Bytes::new(&[0,5,0,6,3,0,0,7,0,0]).unwrap()));
+        for text in [long_source.as_str(), long_function.as_str(), nested, "fn main()->Int{1+2+3+4+5+6+7+8+9+10+11+12+13+14+15+16+17}"] {
+            assert_eq!(source_to_graph(text), source_to_graph_with_bina_expression(text, &scanner, p), "{text}");
+            let a = check_source(text).unwrap();
+            let b = check_source_with_bina_expression(text, &scanner, p).unwrap();
+            assert_eq!(compile_package(&a).unwrap(), compile_package(&b).unwrap(), "{text}");
+            assert_eq!(a.run(), b.run(), "{text}");
+        }
+    }
+    // Recompile the actual Bina parser source through the extended
+    // frontend twice; this is a mixed frontend, not full self-hosting.
+    let parser_source = include_str!("../../../examples/bootstrap/parser_expression.bina");
+    let baseline = compile_package(&parser).unwrap();
+    let mut generation = restored;
+    for _ in 0..2 {
+        assert_eq!(source_to_graph(parser_source), source_to_graph_with_bina_expression(parser_source, &scanner, &generation));
+        let rebuilt = check_source_with_bina_expression(parser_source, &scanner, &generation).unwrap();
+        let bytes = compile_package(&rebuilt).unwrap();
+        assert_eq!(bytes, baseline);
+        generation = load_compiled_package(&bytes).unwrap();
+    }
+    // An actual long input must use the wide export, not the legacy
+    // parser or a silent stage-zero fallback: reverse the first subtraction.
+    let mut changed = postfix.clone();
+    changed.swap(1,3);
+    let literal = changed.chunks(24).map(|chunk| {
+        let hex = chunk.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        format!("bytes(0x{hex})")
+    }).reduce(|a,b| format!("byte_concat({a},{b})")).unwrap();
+    let alt = check_source(&format!("pub fn parse_expression_v2(t: Bytes)->Bytes{{ if byte_len(t)==31 {{ {literal} }} else {{bytes(0x)}} }} pub fn parse_expression(t: Bytes)->Bytes{{bytes(0x)}} fn main()->Int{{0}}")).unwrap();
+    let subtraction = source(&format!("1-2+{}", (3..=16).map(|i| i.to_string()).collect::<Vec<_>>().join("+")));
+    assert_eq!(check_source(&subtraction).unwrap().run().unwrap(), Val::Int(132));
+    assert_eq!(check_source_with_bina_expression(&subtraction, &scanner, &alt).unwrap().run().unwrap(), Val::Int(134));
+    for bad in ["00", "ff00", "0020", "00000000", "0500"] {
+        let malformed = check_source(&format!("pub fn parse_expression_v2(t: Bytes)->Bytes{{ if byte_len(t)==31 {{bytes(0x{bad})}} else {{bytes(0x)}} }} pub fn parse_expression(t: Bytes)->Bytes{{bytes(0x)}} fn main()->Int{{0}}")).unwrap();
+        assert!(source_to_graph_with_bina_expression(&long_source, &scanner, &malformed).is_err(), "{bad}");
+    }
+}

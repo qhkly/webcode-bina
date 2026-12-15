@@ -85,3 +85,10 @@ both transition and cell_plan exports are required. Existing business
 graph data need not migrate. Host authorization, structural allocation,
 storage durability and socket operations remain part of the trusted
 runtime.
+
+The HTTP module now decides whether to wait for another fragment or reject
+an incomplete request at the 2048-byte or 32-read limit. The host still
+enforces socket deadlines and buffer capacity, and sends replies after
+business transactions commit. Rebuild old HTTP artifacts to provide
+`receive_step`; the host validates the required exports before serving.
+Existing order data is unaffected.

@@ -87,6 +87,11 @@ pub fn receive(d: Bytes) -> Int {
     }
 }
 
+pub fn receive_step(d: Bytes, reads: Int) -> Int {
+    let kind: Int = receive(d);
+    if kind == 0 && (byte_len(d) >= 2048 || reads >= 32) { -1 } else { kind }
+}
+
 fn ok_header() -> Bytes { byte_concat(bytes(0x485454502f312e3020323030204f4b0d0a436f6e74656e742d547970),bytes(0x653a20)) }
 fn close_header() -> Bytes { byte_concat(byte_concat(bytes(0x0d0a436f6e6e656374696f6e3a20636c6f73650d0a43616368652d43),bytes(0x6f6e74726f6c3a206e6f2d73746f72650d0a582d436f6e74656e742d)),bytes(0x547970652d4f7074696f6e733a206e6f736e6966660d0a0d0a)) }
 pub fn homepage(html: Bytes) -> Bytes {

@@ -272,11 +272,27 @@ fn runtime_rules(dir: &Path, artifacts: Option<&Path>) -> ResultOf<Program> {
         None => rules(dir),
     }
 }
-fn runtime_wire(dir: &Path, artifacts: Option<&Path>) -> ResultOf<Program> {
-    match artifacts {
-        Some(root) => load_checked_artifact(&root.join("http.bpk")),
-        None => load_program(&dir.join("http.bnet"), WIRE),
+fn validate_wire(p: Program) -> ResultOf<Program> {
+    use compiler::Ty;
+    let exports = p.exports();
+    for (name, parameters, returns) in [
+        ("receive_step", vec![Ty::Bytes, Ty::Int], Ty::Int),
+        ("command", vec![Ty::Bytes, Ty::Int], Ty::Int),
+        ("homepage", vec![Ty::Bytes], Ty::Bytes),
+        ("failure", vec![Ty::Int], Ty::Bytes),
+        ("receipt", vec![Ty::Bytes, Ty::Int, Ty::Int, Ty::Int, Ty::Int, Ty::Int, Ty::Int], Ty::Bytes),
+    ] {
+        if !exports.iter().any(|f| f.name == name && f.parameters == parameters && f.returns == returns) {
+            return Err(format!("incompatible HTTP protocol: missing or wrong signature for {name}; rebuild HTTP artifact, preserve orders").into());
+        }
     }
+    Ok(p)
+}
+fn runtime_wire(dir: &Path, artifacts: Option<&Path>) -> ResultOf<Program> {
+    validate_wire(match artifacts {
+        Some(root) => load_checked_artifact(&root.join("http.bpk"))?,
+        None => load_program(&dir.join("http.bnet"), WIRE)?,
+    })
 }
 
 struct Reply {
@@ -364,6 +380,13 @@ fn receive(wire: &Program, raw: &[u8]) -> ResultOf<(Val, i64)> {
     };
     Ok((data, kind))
 }
+fn receive_step(wire: &Program, raw: &[u8], reads: i64) -> ResultOf<(Val, i64)> {
+    let data = Val::Bytes(Bytes::new(raw)?);
+    let Val::Int(kind) = wire.call_export("receive_step", &[data.clone(), Val::Int(reads)])? else {
+        return Err("expected frame status".into());
+    };
+    Ok((data, kind))
+}
 fn dispatch(
     wire: &Program,
     p: &Program,
@@ -434,8 +457,8 @@ fn serve(dir: &Path, port: u16, artifacts: Option<&Path>) -> ResultOf<()> {
                 Ok(n) => used += n,
             }
             reads += 1;
-            let (raw, kind) = match receive(&wire, &buf[..used]) {
-                Ok((_, 0)) if used < buf.len() && reads < 32 => continue,
+            let (raw, kind) = match receive_step(&wire, &buf[..used], reads) {
+                Ok((_, 0)) => continue,
                 Ok(pair) => pair,
                 Err(_) => (Val::Int(0), -1),
             };
@@ -630,6 +653,19 @@ mod tests {
                 .ends_with(&[1, code, 1, 7, 3, 7, 207, 23, 109, 0, 255, 13, 10]));
             assert_eq!(store.commits(), 2, "initialization and one order only");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn framing_budget_is_owned_by_bina() -> ResultOf<()> {
+        let wire = validate_wire(compiler::check_source(WIRE)?)?;
+        assert!(validate_wire(compiler::check_source("fn main()->Int{0}")?).is_err());
+        assert_eq!(receive_step(&wire, b"GET /", 31)?.1, 0);
+        assert_eq!(receive_step(&wire, b"GET /", 32)?.1, -1);
+        assert_eq!(receive_step(&wire, &vec![b'x'; 2048], 1)?.1, -1);
+        assert_eq!(receive_step(&wire, b"GET / HTTP/1.1\r\n\r\n", 32)?.1, 1);
+        let request = [HEADER.as_bytes(), &PLACE].concat();
+        assert_eq!(receive_step(&wire, &request, 32)?.1, 2);
         Ok(())
     }
 

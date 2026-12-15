@@ -191,6 +191,8 @@ pub struct BootstrapFrontendReport {
     pub reference_binding_lookups: usize,
     pub bina_function_lookups: usize,
     pub reference_function_lookups: usize,
+    /// Populated by strict type lowering, not grammar-only audits.
+    pub bina_result_types: usize,
     pub fallbacks: Vec<BootstrapFallback>,
 }
 
@@ -250,11 +252,12 @@ pub fn parse_graph(source: &str) -> R<World> {
 pub fn check_source_with_bina_types_strict(
     source: &str, scanner: &Program, expression: &Program, types: &Program,
 ) -> R<(Program, BootstrapFrontendReport, usize)> {
-    let (graph, report) = source_to_graph_with_bina_names_strict(source, scanner, expression)?;
+    let (graph, mut report) = source_to_graph_with_bina_names_strict(source, scanner, expression)?;
     let world = parse_graph(&graph)?;
     let mut lower = lower::Lower::new(&world)?;
     lower.use_type_policy(types)?;
     let program = Program(lower.program()?);
+    report.bina_result_types = lower.result_types;
     Ok((program, report, lower.type_checks))
 }
 

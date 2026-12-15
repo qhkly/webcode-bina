@@ -9,10 +9,20 @@ use crate::{
 };
 use binary_core::NodeId;
 use std::collections::{BTreeMap, BTreeSet};
+// During lowering, the result type accompanies the expression. A strict
+// policy computes it once, and its parents use that value directly.
+struct TypedExpr {
+    expr: Expr,
+    ty: Ty,
+}
+impl TypedExpr {
+    fn ty(&self) -> Ty { self.ty }
+}
 pub(super) struct Lower<'a> {
     world: &'a World,
     type_policy: Option<&'a super::Program>,
     pub(super) type_checks: usize,
+    pub(super) result_types: usize,
     fields: BTreeMap<(NodeId, NodeId), Vec<Option<NodeId>>>,
     active: BTreeSet<NodeId>,
     bindings: BTreeMap<NodeId, Ty>,
@@ -50,6 +60,7 @@ impl<'a> Lower<'a> {
             world,
             type_policy: None,
             type_checks: 0,
+            result_types: 0,
             fields,
             active: BTreeSet::new(),
             bindings: BTreeMap::new(),
@@ -62,22 +73,40 @@ impl<'a> Lower<'a> {
         if !policy.exports().iter().any(|f| f.name == "type_rule") {
             return Err("Bina type rule unavailable".into());
         }
+        if !policy.exports().iter().any(|f| f.name == "result_type") {
+            return Err("Bina result type unavailable".into());
+        }
         self.type_policy = Some(policy);
         Ok(())
     }
+    fn encode_types(types: &[Ty]) -> R<super::Bytes> {
+        super::Bytes::new(&types.iter().map(|t| match t {
+            Ty::Int => 0, Ty::Bool => 1, Ty::Bytes => 2,
+        }).collect::<Vec<_>>())
+    }
     fn type_rule(&mut self, rule: i64, actual: &[Ty], expected: &[Ty], reference: impl FnOnce() -> bool) -> R<bool> {
         let Some(policy) = self.type_policy else { return Ok(reference()); };
-        let encode = |types: &[Ty]| -> R<super::Bytes> {
-            super::Bytes::new(&types.iter().map(|t| match t {
-                Ty::Int => 0, Ty::Bool => 1, Ty::Bytes => 2,
-            }).collect::<Vec<_>>())
-        };
         match policy.call_export("type_rule", &[
-            Val::Int(rule), Val::Bytes(encode(actual)?), Val::Bytes(encode(expected)?),
+            Val::Int(rule), Val::Bytes(Self::encode_types(actual)?), Val::Bytes(Self::encode_types(expected)?),
         ])? {
             Val::Bool(value) => { self.type_checks += 1; Ok(value) }
             _ => Err("invalid Bina type rule result".into()),
         }
+    }
+    fn typed(&mut self, expr: Expr, rule: i64, actual: &[Ty], expected: &[Ty]) -> R<TypedExpr> {
+        let ty = if let Some(policy) = self.type_policy {
+            let result = policy.call_export("result_type", &[
+                Val::Int(rule), Val::Bytes(Self::encode_types(actual)?), Val::Bytes(Self::encode_types(expected)?),
+            ])?;
+            self.result_types += 1;
+            match result {
+                Val::Int(0) => Ty::Int,
+                Val::Int(1) => Ty::Bool,
+                Val::Int(2) => Ty::Bytes,
+                _ => return Err("invalid Bina result type".into()),
+            }
+        } else { expr.ty() };
+        Ok(TypedExpr { expr, ty })
     }
     fn resolve(&self, s: &str) -> R<NodeId> {
         match self.world.resolve(s) {
@@ -100,11 +129,11 @@ impl<'a> Lower<'a> {
             )),
         }
     }
-    fn sub(&mut self, n: NodeId, p: &str, depth: usize) -> R<Expr> {
+    fn sub(&mut self, n: NodeId, p: &str, depth: usize) -> R<TypedExpr> {
         let v = self.get(n, p)?;
         self.lower(v, depth + 1)
     }
-    fn lower(&mut self, n: NodeId, depth: usize) -> R<Expr> {
+    fn lower(&mut self, n: NodeId, depth: usize) -> R<TypedExpr> {
         if self.budget == 0 || depth >= 128 {
             return Err("graph compilation budget".into());
         }
@@ -114,7 +143,7 @@ impl<'a> Lower<'a> {
         }
         let result = self
             .inner(n, depth)
-            .map(|expr| Expr::Located(n, Box::new(expr)));
+            .map(|v| TypedExpr { expr: Expr::Located(n, Box::new(v.expr)), ty: v.ty });
         self.active.remove(&n);
         result
     }
@@ -173,9 +202,9 @@ impl<'a> Lower<'a> {
         if !self.type_rule(0, &[body.ty()], &[ret], || body.ty() == ret)? {
             return Err("type error: function return type".into());
         }
-        Ok(Function { params, body })
+        Ok(Function { params, body: body.expr })
     }
-    fn inner(&mut self, n: NodeId, depth: usize) -> R<Expr> {
+    fn inner(&mut self, n: NodeId, depth: usize) -> R<TypedExpr> {
         let op = self.label(self.get(n, "op")?)?;
         match op.as_str() {
             "bytes" => {
@@ -183,14 +212,15 @@ impl<'a> Lower<'a> {
                 let hex = label
                     .strip_prefix("hex_")
                     .ok_or("invalid byte literal label")?;
-                Ok(Expr::Lit(Val::Bytes(super::Bytes::from_hex(hex)?)))
+                self.typed(Expr::Lit(Val::Bytes(super::Bytes::from_hex(hex)?)), 22, &[], &[])
             }
             "byte_length" => {
                 let a = self.sub(n, "left", depth)?;
                 if !self.type_rule(3, &[a.ty()], &[], || a.ty() == Ty::Bytes)? {
                     return Err("type error: byte_len expects Bytes".into());
                 }
-                Ok(Expr::ByteLen(Box::new(a)))
+                let actual = [a.ty()];
+                self.typed(Expr::ByteLen(Box::new(a.expr)), 3, &actual, &[])
             }
             "byte_slice" => {
                 let a = self.sub(n, "left", depth)?;
@@ -199,20 +229,21 @@ impl<'a> Lower<'a> {
                 if !self.type_rule(4, &[a.ty(), b.ty(), c.ty()], &[], || a.ty() == Ty::Bytes && b.ty() == Ty::Int && c.ty() == Ty::Int)? {
                     return Err("type error: byte_slice expects Bytes, Int, Int".into());
                 }
-                Ok(Expr::ByteSlice(Box::new(a), Box::new(b), Box::new(c)))
+                let actual = [a.ty(), b.ty(), c.ty()];
+                self.typed(Expr::ByteSlice(Box::new(a.expr), Box::new(b.expr), Box::new(c.expr)), 4, &actual, &[])
             }
-            "int" => Ok(Expr::Lit(Val::Int(
+            "int" => self.typed(Expr::Lit(Val::Int(
                 self.label(self.get(n, "value")?)?
                     .parse()
                     .map_err(|_| "invalid i64 literal")?,
-            ))),
-            "bool" => Ok(Expr::Lit(Val::Bool(
+            )), 20, &[], &[]),
+            "bool" => self.typed(Expr::Lit(Val::Bool(
                 match self.label(self.get(n, "value")?)?.as_str() {
                     "true" => true,
                     "false" => false,
                     _ => return Err("invalid Bool literal".into()),
                 },
-            ))),
+            )), 21, &[], &[]),
             "ref" => {
                 let id = self.get(n, "binding")?;
                 let ty = self
@@ -220,7 +251,7 @@ impl<'a> Lower<'a> {
                     .get(&id)
                     .copied()
                     .ok_or("reference outside lexical scope")?;
-                Ok(Expr::Ref(id, ty))
+                self.typed(Expr::Ref(id, ty), 23, &[], &[ty])
             }
             "let" => {
                 let id = self.get(n, "binding")?;
@@ -240,7 +271,9 @@ impl<'a> Lower<'a> {
                 self.bindings.insert(id, ty);
                 let body = self.sub(n, "body", depth);
                 self.bindings.remove(&id);
-                Ok(Expr::Let(id, Box::new(init), Box::new(body?)))
+                let body = body?;
+                let actual = [body.ty()];
+                self.typed(Expr::Let(id, Box::new(init.expr), Box::new(body.expr)), 24, &actual, &[])
             }
             "while" => {
                 let id = self.get(n, "binding")?;
@@ -258,7 +291,7 @@ impl<'a> Lower<'a> {
                     return Err("duplicate active binding identity".into());
                 }
                 self.bindings.insert(id, ty);
-                let parts = (|| -> R<(Expr, Expr)> {
+                let parts = (|| -> R<(TypedExpr, TypedExpr)> {
                     let condition = self.sub(n, "condition", depth)?;
                     let step = self.sub(n, "body", depth)?;
                     if !self.type_rule(2, &[condition.ty(), step.ty()], &[ty], || condition.ty() == Ty::Bool && step.ty() == ty)? {
@@ -268,7 +301,8 @@ impl<'a> Lower<'a> {
                 })();
                 self.bindings.remove(&id);
                 let (condition, step) = parts?;
-                Ok(Expr::While(id, Box::new(init), Box::new(condition), Box::new(step)))
+                let actual = [condition.ty(), step.ty()];
+                self.typed(Expr::While(id, Box::new(init.expr), Box::new(condition.expr), Box::new(step.expr)), 2, &actual, &[ty])
             }
             "call" => {
                 let id = self.get(n, "target")?;
@@ -280,7 +314,7 @@ impl<'a> Lower<'a> {
                     args.push(self.lower(arg, depth + 1)?)
                 }
                 let (params, ret) = self.signatures.get(&id).cloned().ok_or("unknown function target")?;
-                let actual: Vec<_> = args.iter().map(Expr::ty).collect();
+                let actual: Vec<_> = args.iter().map(TypedExpr::ty).collect();
                 let expected: Vec<_> = params.iter().map(|(_, ty)| *ty).collect();
                 if !self.type_rule(19, &actual, &expected, || actual.len() == expected.len())? {
                     return Err("function arity mismatch".into());
@@ -288,7 +322,7 @@ impl<'a> Lower<'a> {
                 if !self.type_rule(0, &actual, &expected, || actual == expected)? {
                     return Err("type error: function argument".into());
                 }
-                Ok(Expr::Call(id, ret, args))
+                self.typed(Expr::Call(id, ret, args.into_iter().map(|a| a.expr).collect()), 25, &[], &[ret])
             }
             "if" => {
                 let c = self.sub(n, "condition", depth)?;
@@ -297,7 +331,8 @@ impl<'a> Lower<'a> {
                 if !self.type_rule(1, &[c.ty(), a.ty(), b.ty()], &[], || c.ty() == Ty::Bool && a.ty() == b.ty())? {
                     return Err(format!("type error: invalid if at {n:?}"));
                 }
-                Ok(Expr::If(Box::new(c), Box::new(a), Box::new(b)))
+                let actual = [c.ty(), a.ty(), b.ty()];
+                self.typed(Expr::If(Box::new(c.expr), Box::new(a.expr), Box::new(b.expr)), 1, &actual, &[])
             }
             "add" | "sub" | "mul" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "and" | "or"
             | "byte_at" | "byte_concat" | "byte_push" => {
@@ -337,7 +372,8 @@ impl<'a> Lower<'a> {
                 if !valid {
                     return Err(format!("type error: {op} at {n:?}"));
                 }
-                Ok(Expr::Bin(k, Box::new(a), Box::new(b)))
+                let actual = [a.ty(), b.ty()];
+                self.typed(Expr::Bin(k, Box::new(a.expr), Box::new(b.expr)), rule, &actual, &[])
             }
             _ => Err(format!("unknown operation: {op}")),
         }
@@ -476,7 +512,7 @@ impl<'a> Lower<'a> {
             }
         }
         Ok(Executable {
-            main: expr,
+            main: expr.expr,
             functions: BTreeMap::new(),
             exports: BTreeMap::new(),
             imports: BTreeMap::new(),

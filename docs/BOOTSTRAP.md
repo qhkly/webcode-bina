@@ -592,3 +592,32 @@ addition. Three generations rebuild scanner, parser and type policy
 packages through the strict path and compare package bytes, then
 execute the order and HTTP examples. This is a stronger mixed-compiler
 bootstrap checkpoint, not independent compiler self-hosting.
+
+
+### Bina-owned expression result types
+
+The strict type policy also exports result_type(rule, actual, expected).
+Rules 1 through 18 compute the result of validated operators and
+control expressions; rules 20 through 25 cover literals, references,
+let bodies and calls. The result is a type byte (0 Int, 1 Bool, 2
+Bytes); other results are rejected. Each lowered expression carries
+its inferred type separately from the host IR, and parents consume
+that type directly. The strict path requires the result_type export
+and never calls Expr::ty to infer a child's result. The grammar
+report includes bina_result_types; the legacy reference compiler is
+unchanged in behavior. Type policy code is trusted, not a user-provided
+sandbox.
+
+The strict policy now supplies both semantic predicates and expression
+result types. Rust still decodes graph identities and annotations,
+manages lexical bindings, traverses graphs, constructs the executable
+IR and implements runtime/compiled-package structural validation and
+code generation. Expr::ty remains in these latter host components.
+
+Tests compare every binary rule's result and legality, other result
+rules and invalid codes, all previous real source/diagnostic/package
+comparisons, and three generations of the mixed frontend and policy.
+A deliberately altered addition result (Bool instead of Int) causes
+the parent let initializer check to reject the program. A missing
+export and malformed result are rejected. This does not yet establish
+independent Bina compiler self-hosting.

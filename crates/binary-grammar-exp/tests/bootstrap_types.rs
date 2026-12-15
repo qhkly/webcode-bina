@@ -22,8 +22,22 @@ fn test_binary_matrix(policy: &Program) -> Result<(), String> {
                     _ => a == 0 && b == 0,
                 };
                 assert_eq!(policy.call_export("type_rule", &[Val::Int(op), bytes(&[a,b]), bytes(&[])])?, Val::Bool(expected), "rule={op} a={a} b={b}");
+                let result = if !expected { -1 } else if (8..=15).contains(&op) { 1 } else if op == 17 || op == 18 { 2 } else { 0 };
+                assert_eq!(policy.call_export("result_type", &[Val::Int(op), bytes(&[a,b]), bytes(&[])])?, Val::Int(result), "result rule={op} a={a} b={b}");
             }
         }
+    }
+    for (rule, actual, expected, result) in [
+        (1, &[1,0,0][..], &[][..], 0), (1, &[1,2,2], &[], 2),
+        (1, &[1,1,1], &[], 1), (1, &[1,0,2], &[], -1),
+        (2, &[1,0], &[0], 0), (2, &[1,2], &[2], 2), (2, &[0,1], &[1], -1),
+        (3, &[2], &[], 0), (4, &[2,0,0], &[], 2),
+        (20, &[], &[], 0), (21, &[], &[], 1), (22, &[], &[], 2),
+        (23, &[], &[2], 2), (24, &[1], &[], 1), (25, &[], &[0], 0),
+        (23, &[], &[], -1), (24, &[3], &[], -1), (25, &[], &[0,1], -1),
+        (26, &[], &[], -1),
+    ] {
+        assert_eq!(policy.call_export("result_type", &[Val::Int(rule), bytes(actual), bytes(expected)])?, Val::Int(result));
     }
     for rule in -1..=20 {
         for invalid in [&[3][..], &[255][..]] {
@@ -56,6 +70,7 @@ fn bina_type_policy_checks_real_source_and_roundtrips() -> Result<(), String> {
             assert!(report.no_reference_fallback());
             assert!(report.no_reference_name_lookup());
             assert!(checks > 0);
+            assert!(report.bina_result_types > 0);
             let reference = compiler::check_source(source)?;
             assert_eq!(compiler::compile_package(&checked)?, compiler::compile_package(&reference)?);
         }
@@ -85,6 +100,16 @@ fn bina_type_policy_checks_real_source_and_roundtrips() -> Result<(), String> {
     assert!(compiler::check_source(source).is_ok());
     assert!(compiler::check_source_with_bina_types_strict(source,&scanner,&parser,&changed).is_err());
     assert!(compiler::check_source_with_bina_types_strict(source,&scanner,&parser,&parser).is_err());
+    let prefix = TYPES.split("pub fn result_type(").next().unwrap();
+    let legacy = compiler::check_source(prefix)?;
+    assert_eq!(compiler::check_source_with_bina_types_strict(source,&scanner,&parser,&legacy).err().unwrap(), "Bina result type unavailable");
+    let altered = format!("{prefix}pub fn result_type(rule:Int,actual:Bytes,expected:Bytes)->Int{{if rule == 5 {{1}} else {{if rule == 20 {{0}} else {{0-1}}}}}}");
+    let changed = compiler::check_source(&altered)?;
+    let source = "fn main()->Int{let x:Int=40+2;x}";
+    assert_eq!(compiler::check_source_with_bina_types_strict(source,&scanner,&parser,&changed).err().unwrap(), "type error: variable initializer");
+    let malformed = format!("{prefix}pub fn result_type(rule:Int,actual:Bytes,expected:Bytes)->Int{{255}}");
+    let malformed = compiler::check_source(&malformed)?;
+    assert_eq!(compiler::check_source_with_bina_types_strict(source,&scanner,&parser,&malformed).err().unwrap(), "invalid Bina result type");
     Ok(())
 }
 
@@ -100,6 +125,7 @@ fn three_generations_with_type_policy() -> Result<(), String> {
             let (checked, report, checks) = compiler::check_source_with_bina_types_strict(source, &scanner, &parser, &policy)?;
             assert!(report.no_reference_fallback() && report.no_reference_name_lookup());
             assert!(checks > 0);
+            assert!(report.bina_result_types > 0);
             compiler::compile_package(&checked)
         };
         let next = (rebuild(&scan)?, rebuild(STREAM)?, rebuild(TYPES)?);
@@ -117,6 +143,7 @@ fn three_generations_with_type_policy() -> Result<(), String> {
         let (program, report, checks) = compiler::check_source_with_bina_types_strict(source, &scanner, &parser, &policy)?;
         assert!(report.no_reference_fallback() && report.no_reference_name_lookup());
         assert!(checks > 0);
+            assert!(report.bina_result_types > 0);
         assert_eq!(program.run()?, expected);
     }
     Ok(())

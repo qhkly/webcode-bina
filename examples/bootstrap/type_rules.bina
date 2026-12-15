@@ -35,3 +35,23 @@ pub fn type_rule(rule: Int, actual: Bytes, expected: Bytes) -> Bool {
     } else { false }
 }
 fn main() -> Bool { type_rule(0,bytes(0x00),bytes(0x00)) }
+
+pub fn result_type(rule: Int, actual: Bytes, expected: Bytes) -> Int {
+    if valid_types(actual) && valid_types(expected) {
+        if rule >= 1 && rule <= 18 && type_rule(rule,actual,expected) {
+            if rule == 1 { byte_at(actual,1) } else {
+                if rule == 2 { byte_at(expected,0) } else {
+                    if rule == 4 || rule == 17 || rule == 18 { 2 } else {
+                        if rule >= 8 && rule <= 15 { 1 } else { 0 }
+                    }
+                }
+            }
+        } else {
+            if rule >= 20 && rule <= 22 && byte_len(actual) == 0 && byte_len(expected) == 0 { rule-20 } else {
+                if (rule == 23 || rule == 25) && byte_len(expected) == 1 && byte_len(actual) == 0 { byte_at(expected,0) } else {
+                    if rule == 24 && byte_len(actual) == 1 && byte_len(expected) == 0 { byte_at(actual,0) } else { 0-1 }
+                }
+            }
+        }
+    } else { 0-1 }
+}

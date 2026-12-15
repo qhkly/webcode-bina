@@ -171,22 +171,36 @@ pub fn verify_arm64(
         ("fn f(a:Bytes)->Int{byte_at(a,1)} fn main()->Int{f(bytes(0x01))}",None),
         ("fn main()->Int{while i:Int=0;i<4096{let b:Bytes=byte_push(bytes(0x),1);i+byte_len(b)}}",Some(4096)),
 
+        ("fn main()->Int{byte_len(while a:Bytes=bytes(0x);byte_len(a)<400{byte_push(a,42)})}",Some(400)),
+        ("fn main()->Int{let n:Int=while i:Int=0;i<4096{let b:Bytes=byte_push(bytes(0x),1);i+byte_len(b)};n+byte_len(byte_push(bytes(0x),1))}",Some(4097)),
+        ("fn main()->Int{let a:Bytes=byte_push(bytes(0x01),42);let b:Bytes=while c:Bytes=a;byte_len(c)<1000{byte_push(c,0)};byte_at(a,1)+byte_at(b,1)}",Some(84)),
+        ("fn f(a:Bytes)->Bytes{let b:Bytes=byte_push(a,0);a} fn main()->Int{byte_at(f(byte_push(bytes(0x),42)),0)}",Some(42)),
+        ("fn f(a:Bytes,n:Int)->Bytes{if n==0{a}else{f(byte_push(a,42),n-1)}} fn main()->Int{let b:Bytes=while a:Bytes=bytes(0x);byte_len(a)<600{f(a,10)};byte_at(b,599)}",Some(42)),
+        ("fn main()->Int{let a:Bytes=byte_push(bytes(0x),42);let b:Bytes=byte_slice(byte_concat(a,bytes(0x01)),0,1);byte_len(a)}",Some(1)),
+        ("fn main()->Int{let a:Bytes=byte_push(bytes(0x),42);let b:Bytes=byte_slice(byte_concat(a,bytes(0x01)),0,1);byte_len(b)}",Some(1)),
+        ("fn main()->Int{let a:Bytes=byte_push(bytes(0x),42);let b:Bytes=byte_slice(byte_concat(a,bytes(0x01)),0,1);byte_at(a,0)}",Some(42)),
+        ("fn main()->Int{let a:Bytes=byte_push(bytes(0x),42);let b:Bytes=byte_slice(byte_concat(a,bytes(0x01)),0,1);byte_at(b,0)}",Some(42)),
+        ("fn main()->Int{let a:Bytes=byte_push(bytes(0x),42);let b:Bytes=byte_slice(byte_concat(a,bytes(0x01)),0,1);if a==b{42}else{0}}",Some(42)),
+        ("fn main()->Int{let a:Bytes=byte_push(bytes(0x),42);let n:Int=while i:Int=0;i<4096{let b:Bytes=byte_slice(a,0,1);i+byte_len(b)};byte_at(a,0)}",Some(42)),
+        ("fn main()->Int{let a:Bytes=byte_push(bytes(0x),42);byte_at(while b:Bytes=a;false{byte_push(b,0)},0)}",Some(42)),
+        ("fn main()->Int{let a:Bytes=byte_push(bytes(0x),42);let b:Bytes=if true{let c:Bytes=byte_push(a,0);a}else{bytes(0x)};if a==b{42}else{0}}",Some(42)),
+        ("fn f(a:Bytes,b:Bytes)->Bool{a==b} fn main()->Int{if f(byte_push(bytes(0x),42),bytes(0x2a)){42}else{0}}",Some(42)),
+        ("fn main()->Int{let a:Bytes=bytes(0x2a);let b:Bytes=while s:Bytes=byte_push(bytes(0x),1);s!=a{a};byte_at(b,0)}",Some(42)),
+        ("fn f(n:Int)->Int{let b:Bytes=byte_push(bytes(0x),42);n+byte_at(b,0)} fn main()->Int{while i:Int=0;i<86016{f(i)}}",Some(86016)),
+
     ];
     let mut asm = String::from(".text\n");
     let mut c = String::from("#include <stdint.h>\n#include <stdio.h>\n");
     let mut checks = String::new();
-    let arena_cases=[
-        ("fn main()->Int{byte_len(while a:Bytes=bytes(0x);byte_len(a)<400{byte_push(a,42)})}",None),
-        ("fn main()->Int{let n:Int=while i:Int=0;i<4096{let b:Bytes=byte_push(bytes(0x),1);i+byte_len(b)};n+byte_len(byte_push(bytes(0x),1))}",None),
-    ];
+    let arena_cases = [(
+        "fn main()->Int{byte_len(while a:Bytes=bytes(0x01);byte_len(a)<65536{byte_concat(a,a)})}",
+        None,
+    )];
     for (i, (src, expected)) in examples.iter().chain(arena_cases.iter()).enumerate() {
         let bpk = compile(src)?;
         let checked = compiler::load_compiled_package(&bpk)?;
         if i >= examples.len() {
-            assert_eq!(
-                checked.run()?,
-                Val::Int(if i == examples.len() { 400 } else { 4097 })
-            );
+            assert_eq!(checked.run()?, Val::Int(65536));
         } else {
             match expected {
                 Some(n) => assert_eq!(checked.run()?, Val::Int(*n)),
@@ -231,7 +245,7 @@ pub fn verify_arm64(
         c.push_str(&format!("extern int bina_abi_{i}(int64_t*);\n"));
         let expected_bits = expected.unwrap_or(777) as u64;
         let status = if expected.is_some() { 0 } else { 1 };
-        checks.push_str(&format!("v=777; if(bina_abi_{i}(&v)!={status} || (uint64_t)v!=UINT64_C({expected_bits})) {{fprintf(stderr,\"case {i} failed\\n\"); return 1;}}\n"));
+        checks.push_str(&format!("v=777; int status_{i}=bina_abi_{i}(&v); if(status_{i}!={status} || (uint64_t)v!=UINT64_C({expected_bits})) {{fprintf(stderr,\"case {i} failed status=%d value=%lld\\n\", status_{i}, (long long)v); return 1;}}\n"));
     }
     for src in [
         "fn main()->Bool{true}",

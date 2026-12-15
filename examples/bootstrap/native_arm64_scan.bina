@@ -28,7 +28,7 @@ fn scan_step(p: Bytes,s: Bytes) -> Bytes {
                         if (tag == 2 && i+10 <= byte_len(p) || (tag == 4 || tag == 9) && i+9 <= byte_len(p)) &&
                            byte_at(p,i+1) > 0 && byte_at(p,i+1) <= 64 && byte_slice(p,i+2,i+9) == bytes(0x00000000000000) {
                             if tag == 2 && byte_at(p,i+9) > 2 { bytes(0x) } else {
-                                scanned(i+if tag == 2 { 10 } else { 9 },records,byte_concat(byte_push(record(if tag == 2 { 13 } else { if tag == 4 { 14 } else { 16 } }),byte_at(p,i+1)),bytes(0x00000000000000)))
+                                scanned(i+if tag == 2 { 10 } else { 9 },records,byte_concat(byte_push(record(if tag == 2 { 13 } else { if tag == 4 { 14 } else { 16 } }),byte_at(p,i+1)),byte_concat(byte_push(bytes(0x),if tag==2 {byte_at(p,i+9)}else{0}),bytes(0x000000000000))))
                             }
                         } else { bytes(0x) }
                         }

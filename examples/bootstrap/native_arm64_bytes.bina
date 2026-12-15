@@ -20,4 +20,12 @@ pub fn concat()->Bytes { byte_concat(byte_concat(byte_concat(byte_concat(byte_co
 pub fn append()->Bytes { byte_concat(byte_concat(byte_concat(byte_concat(bytes(0xe10741f8e00741f83ffc03f1e8020054078440f8e2040091),bytes(0x5f4040f168020054433c009163f07d920302038b7f0011eb)),bytes(0xc8010054e40310aa820000f985200091f00303aaa70000b4)),bytes(0x06144038a6140038e70400f1a1ffff54a1000039e00304aa)),bytes(0xe00f1ff8040000143f01009120008052e0011fd6)) }
 pub fn slice()->Bytes { byte_concat(byte_concat(byte_concat(byte_concat(byte_concat(bytes(0xe20741f8e10741f8e00741f8038440f85f0003eb28030054),bytes(0x3f0002ebe8020054420001cb0000018be70302aa5f4040f1)),bytes(0x48020054433c009163f07d920302038b7f0011eba8010054)),bytes(0xe40310aa820000f985200091f00303aaa70000b406144038)),bytes(0xa6140038e70400f1a1ffff54e00304aae00f1ff804000014)),bytes(0x3f01009120008052e0011fd6)) }
 pub fn equal(negate:Bool)->Bytes { byte_concat(byte_concat(byte_concat(bytes(0xe10741f8e00741f8028440f8238440f85f0003eb41010054),bytes(0xe20000b404144038251440389f00056ba1000054420400f1)),bytes(0x61ffff54200080d202000014000080d2)),if negate {bytes(0x000040d2e00f1ff8)}else{bytes(0xe00f1ff8)}) }
+pub fn scope_begin()->Bytes { bytes(0xf00f1ff8) }
+fn compact()->Bytes { byte_concat(byte_concat(bytes(0x1f0007eb030200541f0010ebc2010054020040f943200091),bytes(0xe40307aae50300aae00307aaa614403886140038630400f1)),bytes(0xa1ffff54423c009142f07d92f000028b02000014f00307aa)) }
+pub fn scope_end(t:Int,keep:Bool)->Bytes {
+    let head:Bytes=if keep {bytes(0xe00741f8e70340f9)}else{bytes(0xe00741f8e70741f8)};
+    byte_concat(head,byte_concat(if t==2{compact()}else{bytes(0xf00307aa)},bytes(0xe00f1ff8)))
+}
+pub fn scope_drop()->Bytes { bytes(0xff430091) }
+pub fn scoped(code:Bytes,t:Int)->Bytes { byte_concat(scope_begin(),byte_concat(code,scope_end(t,false))) }
 fn main()->Int { 0 }

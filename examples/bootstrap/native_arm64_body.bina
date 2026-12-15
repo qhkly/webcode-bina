@@ -1,3 +1,7 @@
+import mem.scope_begin()->Bytes;
+import mem.scope_end(t:Int,keep:Bool)->Bytes;
+import mem.scope_drop()->Bytes;
+import mem.scoped(code:Bytes,t:Int)->Bytes;
 import scan.pending_step(p:Bytes,s:Bytes)->Bytes;
 import mem.literal(p:Bytes,i:Int,n:Int)->Bytes;
 import mem.length()->Bytes;
@@ -79,15 +83,15 @@ fn back_branch(n: Int) -> Bytes {
     let high: Int = div256(w);
     byte_push(byte_push(bytes(0x),255-w+high*256),255-high)
 }
-fn loop_code(id: Int,init: Bytes,c: Bytes,step: Bytes) -> Bytes {
-    let store: Bytes = byte_concat(bytes(0xe00741f8),local_access(id,false));
-    let load: Bytes = byte_concat(local_access(id,true),bytes(0xe00f1ff8));
+fn loop_code(id: Int,init: Bytes,c: Bytes,step: Bytes,t:Int) -> Bytes {
+    let store: Bytes = byte_concat(mem.scope_end(t,true),byte_concat(bytes(0xe00741f8),local_access(id,false)));
+    let load: Bytes = byte_concat(mem.scope_drop(),byte_concat(local_access(id,true),bytes(0xe00f1ff8)));
     let budget: Bytes = bytes(0x8b0000b53f01009120008052e0011fd66b0500d1);
     let body: Bytes = byte_concat(budget,byte_concat(step,store));
-    let head: Bytes = byte_concat(c,bytes(0xe00741f8));
+    let head: Bytes = byte_concat(mem.scoped(c,0),bytes(0xe00741f8));
     let back: Bytes = byte_concat(back_branch(byte_len(head)+4+byte_len(body)),bytes(0xff17));
     let cycle: Bytes = byte_concat(head,byte_concat(branch(byte_len(body)+8,0),byte_concat(body,back)));
-    byte_concat(init,byte_concat(store,byte_concat(cycle,load)))
+    byte_concat(mem.scope_begin(),byte_concat(init,byte_concat(store,byte_concat(cycle,load))))
 }
 fn call_code(id: Int,n: Int) -> Bytes {
     let guard: Bytes = byte_concat(bytes(0xdf8100f1830000543f01009120008052e0011fd68b0000b5),bytes(0x3f01009120008052e0011fd66b0500d1ce050091));
@@ -114,12 +118,12 @@ fn reduce_call(r: Bytes,s: Bytes) -> Bytes {
     let args: Bytes=collect_args(s,byte_at(r,2));
     if byte_len(args)<2 { bytes(0x) } else {
         let end: Int=2+read16(args,0);
-        typed(byte_slice(args,2,end),byte_concat(byte_slice(args,end,byte_len(args)),call_code(byte_at(r,1),byte_at(r,2))),byte_at(r,3))
+        typed(byte_slice(args,2,end),mem.scoped(byte_concat(byte_slice(args,end,byte_len(args)),call_code(byte_at(r,1),byte_at(r,2))),byte_at(r,3)),byte_at(r,3))
     }
 }
 fn binary_typed(tag:Int,s:Bytes,a:Bytes,b:Bytes)->Bytes {
     let code:Bytes=if tag==21 {mem.at()}else{if tag==22{mem.concat()}else{if tag==23{mem.append()}else{if (tag==4 || tag==5) && expr_type(s)==2{mem.equal(tag==5)}else{bytes(0x)}}}};
-    if byte_len(code)>0 {byte_concat(byte_concat(a,b),code)}else{binary(tag,a,b)}
+    if byte_len(code)>0 {mem.scoped(byte_concat(byte_concat(a,b),code),if tag==22||tag==23{2}else{0})}else{binary(tag,a,b)}
 }
 fn reduce(p:Bytes,r: Bytes,s: Bytes) -> Bytes {
     let tag: Int = byte_at(r,0);
@@ -129,18 +133,18 @@ fn reduce(p:Bytes,r: Bytes,s: Bytes) -> Bytes {
             if byte_len(s) < 2 { bytes(0x) } else {
                 let a: Bytes = expr_code(s);
                 let tail: Bytes = rest(s);
-                if tag==18 {typed(tail,byte_concat(a,mem.length()),0)}else{
+                if tag==18 {typed(tail,mem.scoped(byte_concat(a,mem.length()),0),0)}else{
                 if byte_len(tail) < 2 { bytes(0x) } else {
                     let b: Bytes = expr_code(tail);
                     let other: Bytes = rest(tail);
                     if tag == 14 {
-                        typed(other,byte_concat(a,byte_concat(bytes(0xe00741f8),byte_concat(local_access(byte_at(r,1),false),b))),expr_type(tail))
+                        typed(other,mem.scoped(byte_concat(a,byte_concat(bytes(0xe00741f8),byte_concat(local_access(byte_at(r,1),false),b))),expr_type(tail)),expr_type(tail))
                     } else {
                         if tag == 15 || tag == 16 || tag==19 {
                             if byte_len(other) < 2 { bytes(0x) } else {
                                 let c:Bytes=expr_code(other);
-                                if tag==19 {typed(rest(other),byte_concat(byte_concat(byte_concat(a,b),c),mem.slice()),2)}else{
-                                typed(rest(other),if tag == 15 { choose(a,b,c) } else { loop_code(byte_at(r,1),a,b,c) },if tag==15{expr_type(tail)}else{expr_type(s)})}
+                                if tag==19 {typed(rest(other),mem.scoped(byte_concat(byte_concat(byte_concat(a,b),c),mem.slice()),2),2)}else{
+                                typed(rest(other),if tag == 15 { choose(a,b,c) } else { loop_code(byte_at(r,1),a,b,c,expr_type(s)) },if tag==15{expr_type(tail)}else{expr_type(s)})}
                             }
                         } else { typed(other,binary_typed(tag,s,a,b),if tag==22||tag==23{2}else{0}) }
                     }

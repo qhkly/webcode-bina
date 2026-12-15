@@ -798,3 +798,38 @@ store. The existing 512-byte/64-token source bounds and VM resource
 guards are unchanged. Multi-function declarations, imports, general
 calls, authorized file IO and independent compiler self-compilation
 remain outstanding.
+
+
+### Direct compilation of multi-function modules
+
+The direct compiler now performs a two-pass module compilation:
+compile_module.bina identifies function declarations, uses the
+Bina signature parser, checks unique global names and assigns
+canonical function identities before compiling any body. It
+constructs typed parameter bindings with canonical local IDs,
+checks parameter uniqueness, and collects function headers and
+bodies in source declaration order, placing the entry body last.
+The module requires exactly one parameterless main.
+
+compile_calls.bina resolves calls against the complete module
+signature table and checks argument count, order and types.
+A temporary operand-stack marker separates call arguments from
+surrounding expressions; the Bina package writer emits the call
+record and the body compiler emits argument expressions. This
+supports forward references, recursion, nested calls, parameter
+shadowing and the existing Int/Bool/Bytes operations. Ordinary
+function trailing commas remain compatible with the seed grammar,
+whereas intrinsic slice trailing commas are rejected. All module
+and call decisions are made in Bina, not by the reference compiler.
+
+The compiler was split into linked modules rather than raising
+the seed parser's 4096-token per-module limit. The direct source
+bounds of 512 bytes and 64 tokens, and the existing VM guards,
+remain unchanged. The native standalone compiler compiles a
+multi-function Bytes loop sample after removal of all eight
+source graphs, cache and lock. Differential tests compare exact
+checked package bytes and runtime behavior with stage zero,
+including invalid names, types and arities. The direct compiler
+still does not accept imports or exports, and its source bounds
+are too small to compile the compiler modules themselves.
+Full independent self-compilation has not yet been achieved.

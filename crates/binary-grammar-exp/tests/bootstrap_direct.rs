@@ -22,7 +22,9 @@ fn linked() -> (Program, PathBuf) {
         ("syntax",include_str!("../../../examples/bootstrap/parser_stream.bina").to_owned()),
         ("types",include_str!("../../../examples/bootstrap/type_rules.bina").to_owned()),
         ("output",include_str!("../../../examples/bootstrap/package_writer.bina").to_owned()),
+        ("calls",include_str!("../../../examples/bootstrap/compile_calls.bina").to_owned()),
         ("lowering",include_str!("../../../examples/bootstrap/compile_lower.bina").to_owned()),
+        ("module",include_str!("../../../examples/bootstrap/compile_module.bina").to_owned()),
         ("driver",include_str!("../../../examples/bootstrap/compile_body.bina").to_owned()),
     ] {
         let path=dir.join(format!("{name}.bnet"));
@@ -34,7 +36,7 @@ fn linked() -> (Program, PathBuf) {
         let hash=store.publish(&path).unwrap();
         spec.push_str(&format!("package {name} {name} 1.0.0 {hash}\n"));
     }
-    spec.push_str("root app driver\ndep driver lexer lexer\ndep driver syntax syntax\ndep driver lowering lowering\ndep lowering types types\ndep lowering output output\n");
+    spec.push_str("root app driver\ndep driver lexer lexer\ndep driver syntax syntax\ndep driver lowering lowering\ndep driver module module\ndep module syntax syntax\ndep module lowering lowering\ndep module output output\ndep lowering types types\ndep lowering output output\ndep lowering calls calls\ndep calls output output\n");
     let lock=PackageLock::parse(&spec).unwrap();
     std::fs::write(dir.join("bina.lock"),lock.encode().unwrap()).unwrap();
     let program=store.link(&lock,None,"app").unwrap();
@@ -125,7 +127,7 @@ fn direct_bina_compiler_emits_executable_checked_bodies() -> Result<(),String> {
 fn native_direct_compiler_runs_without_source_or_package_store() -> Result<(),String> {
     use std::process::Command;
     let (p,dir)=linked();
-    let expected=compiler::compile_package(&compiler::check_source("fn main()->Bytes{let b:Bytes=bytes(0x01);while n:Bytes=b;byte_len(n)<4{byte_push(n,255)}}")?)?;
+    let expected=compiler::compile_package(&compiler::check_source("fn grow(b:Bytes)->Bytes{while n:Bytes=b;byte_len(n)<4{byte_push(n,255)}} fn main()->Bytes{grow(bytes(0x01))}")?)?;
     let exe=dir.join(format!("compiler{}",std::env::consts::EXE_SUFFIX));
     let cache=dir.join("cache");
     let lock=dir.join("bina.lock");
@@ -136,7 +138,7 @@ fn native_direct_compiler_runs_without_source_or_package_store() -> Result<(),St
     drop(p);
     std::fs::remove_dir_all(cache).unwrap();
     std::fs::remove_file(lock).unwrap();
-    for name in ["lexer","syntax","types","output","lowering","driver"] {
+    for name in ["lexer","syntax","types","output","calls","lowering","module","driver"] {
         std::fs::remove_file(dir.join(format!("{name}.bnet"))).unwrap();
     }
     let run=Command::new(&exe).current_dir(&dir).output().unwrap();
@@ -242,6 +244,51 @@ fn direct_bytes_and_intrinsics() -> Result<(),String> {
             "fn main()->Int{bytes(0x)}",
         ] {
             assert!(compiler::check_source(source).is_err(), "seed accepted {source}");
+            assert!(direct_source(policy,source)?.is_empty(),"{source}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    Ok(())
+}
+
+#[test]
+fn direct_module_functions_and_calls() -> Result<(),String> {
+    let (p,dir)=linked();
+    let restored=compiler::load_compiled_package(&compiler::compile_package(&p)?)?;
+    for policy in [&p,&restored] {
+        for source in [
+            "fn f()->Int{42} fn main()->Int{f()}",
+            "fn main()->Int{f(40,2)} fn f(x:Int,y:Int)->Int{x+y}",
+            "fn z()->Int{1} fn a()->Int{2} fn main()->Int{z()-a()}",
+            "fn f(x:Int)->Int{x+1} fn main()->Int{f(f(40))}",
+            "fn f(x:Bytes)->Int{byte_len(x)} fn main()->Int{f(bytes(0x0102))}",
+            "fn f(x:Bool)->Bool{x==false} fn main()->Bool{f(false)}",
+            "fn f(x:Int)->Int{let x:Int=x+1;x} fn main()->Int{f(41)}",
+            "fn f(x:Int)->Int{if x==0{1}else{x*f(x-1)}} fn main()->Int{f(5)}",
+            "fn f(x:Int)->Int{g(x)} fn g(x:Int)->Int{x+1} fn main()->Int{f(41)}",
+            "fn f(x:Int,y:Int)->Int{x-y} fn main()->Int{f(40,2)}",
+            "fn f(x:Int,)->Int{x} fn main()->Int{f(2,)}",
+            "fn f(x:Int)->Int{x} fn main()->Int{f(let a:Int=2;a)}",
+        ] {
+            let actual=direct_source(policy,source).map_err(|e|format!("{source}: {e}"))?;
+            let reference=compiler::check_source(source).map_err(|e|format!("{source}: seed: {e}"))?;
+            assert_eq!(actual,compiler::compile_package(&reference)?,"{source}");
+            assert_eq!(compiler::load_compiled_package(&actual)?.run(),reference.run(),"{source}");
+        }
+        for source in [
+            "fn f()->Int{1}",
+            "fn main()->Int{1} fn main()->Int{2}",
+            "fn f()->Int{1} fn f()->Int{2} fn main()->Int{f()}",
+            "fn f(x:Int,x:Int)->Int{x} fn main()->Int{f(1,2)}",
+            "fn f(x:Int)->Int{x} fn main()->Int{f()}",
+            "fn f(x:Int)->Int{x} fn main()->Int{f(1,2)}",
+            "fn f(x:Int)->Int{x} fn main()->Int{f(false)}",
+            "fn f()->Int{true} fn main()->Int{1}",
+            "fn main()->Int{unknown()}",
+            "fn main()->Int{main()}",
+            "fn f()->Int{x} fn main()->Int{1}",
+        ] {
+            assert!(compiler::check_source(source).is_err(),"seed accepted {source}");
             assert!(direct_source(policy,source)?.is_empty(),"{source}");
         }
     }

@@ -1,3 +1,4 @@
+import module.compile_module(table: Bytes,src: Bytes) -> Bytes;
 import lexer.scan(data: Bytes, offset: Int, continued: Bool) -> Int;
 import syntax.parse_expression_v6(tokens: Bytes, state: Bytes) -> Bytes;
 import lowering.lower_body(table: Bytes, ast: Bytes, expected: Int, src: Bytes) -> Bytes;
@@ -117,7 +118,7 @@ fn token(t: Bytes,start: Int,end: Int) -> Bytes {
     let c: Int = local_code(t);
     if c == 0 { bytes(0x) } else {
         let v: Bytes = if c == 76 { magnitude(t) } else {
-            if c == 86 || c == 72 { byte_concat(byte_concat(word(start),word(end)),bytes(0x00000000)) } else { zero() }
+            if c == 86 || c == 72 || c == 77 { byte_concat(byte_concat(word(start),word(end)),bytes(0x00000000)) } else { zero() }
         };
         if byte_len(v) == 0 { v } else { byte_concat(byte_push(bytes(0x),c),v) }
     }
@@ -171,14 +172,6 @@ fn compile_table(table: Bytes,expected: Int,src: Bytes) -> Bytes {
 }
 pub fn compile_body(src: Bytes,expected: Int) -> Bytes { compile_table(scan_body(src),expected,src) }
 pub fn compile_source(src: Bytes) -> Bytes {
-    let table: Bytes = scan_body(src);
-    let t: Bytes = codes(table);
-    let n: Int = byte_len(t);
-    if n < 9 || byte_slice(t,0,5) != bytes(0x4e4d282952) || byte_at(t,6) != 123 || byte_at(t,n-1) != 125 {
-        bytes(0x)
-    } else {
-        let typ: Int = byte_at(t,5);
-        if typ >= 88 && typ <= 90 { compile_table(byte_slice(table,63,(n-1)*9),typ-88,src) } else { bytes(0x) }
-    }
+    module.compile_module(scan_body(src),src)
 }
-fn main() -> Bytes { compile_source(byte_concat(byte_concat(byte_concat(bytes(0x666e206d61696e28292d3e42797465737b6c657420623a42),bytes(0x797465733d62797465732830783031293b7768696c65206e)),bytes(0x3a42797465733d623b627974655f6c656e286e293c347b62)),bytes(0x7974655f70757368286e2c323535297d7d))) }
+fn main() -> Bytes { compile_source(byte_concat(byte_concat(byte_concat(byte_concat(bytes(0x666e2067726f7728623a4279746573292d3e42797465737b),bytes(0x7768696c65206e3a42797465733d623b627974655f6c656e)),bytes(0x286e293c347b627974655f70757368286e2c323535297d7d)),bytes(0x20666e206d61696e28292d3e42797465737b67726f772862)),bytes(0x79746573283078303129297d))) }

@@ -1,3 +1,5 @@
+import calls.comma_ok(table: Bytes,s: Bytes,i: Int) -> Bool;
+import calls.call_finish(src: Bytes,table: Bytes,globals: Bytes,s: Bytes,i: Int) -> Bytes;
 import types.result_type(rule: Int, actual: Bytes, expected: Bytes) -> Int;
 import output.package_record(kind: Int, data: Bytes) -> Bytes;
 fn read16(b: Bytes,i: Int) -> Int { byte_at(b,i)*256+byte_at(b,i+1) }
@@ -130,7 +132,7 @@ fn lower_record(src: Bytes,table: Bytes,s: Bytes,k: Int,i: Int) -> Bytes {
         if k == 6 && c == 66 { bytes_literal(src,table,s,i) } else {
         if k == 1 && c == 83 { push(s,3,word(i)) } else {
         if k == 4 && c == 83 { slice_end(s,i) } else {
-        if k == 2 && c == 44 { if (i+1)*9 >= byte_len(table) || byte_at(table,(i+1)*9) == 41 { bytes(0x) } else { s } } else {
+        if k == 2 && c == 44 { if calls.comma_ok(table,s,i) { s } else { bytes(0x) } } else {
         if k == 5 && c == 45 || k == 0 && c == 76 {
             let j: Int = i+if k == 5 { 1 } else { 0 };
             if j*9+9 > byte_len(table) || byte_at(table,j*9) != 76 { bytes(0x) } else {
@@ -215,13 +217,18 @@ fn close_scope(c: Int,i: Int,next: Int,env: Bytes,stack: Bytes) -> Bytes {
         }
     }
 }
-fn event(src: Bytes,table: Bytes,s: Bytes,k: Int,i: Int) -> Bytes {
+fn event(src: Bytes,table: Bytes,globals: Bytes,s: Bytes,k: Int,i: Int) -> Bytes {
     if i*9 >= byte_len(table) { bytes(0x) } else {
         let next: Int = read16(s,0);
         let end: Int = 4+read16(s,2);
         let env: Bytes = byte_slice(s,4,end);
         let stack: Bytes = byte_slice(s,end,byte_len(s));
         let c: Int = byte_at(table,i*9);
+        if k == 1 && c == 86 { state(next,env,push(stack,3,word(i))) } else {
+        if k == 4 && c == 86 {
+            let out: Bytes = calls.call_finish(src,table,globals,stack,i);
+            if byte_len(out) == 0 { out } else { state(next,env,out) }
+        } else {
         if k == 3 { activate(table,i,next,env,stack) } else {
             if k == 0 && c == 86 { reference(src,table,i,next,env,stack) } else {
                 if k == 0 && (c == 68 || c == 74) { close_scope(c,i,next,env,stack) } else {
@@ -230,22 +237,30 @@ fn event(src: Bytes,table: Bytes,s: Bytes,k: Int,i: Int) -> Bytes {
                 }
             }
         }
+        }
+        }
     }
 }
-pub fn lower_body(table: Bytes,ast: Bytes,expected: Int,src: Bytes) -> Bytes {
+fn param_count(params: Bytes) -> Int { while n: Int = 0; n*11 < byte_len(params) { n+1 } }
+pub fn lower_expression(table: Bytes,ast: Bytes,expected: Int,src: Bytes,params: Bytes,globals: Bytes) -> Bytes {
     if byte_len(table) == 0 || byte_len(ast) < 4 || byte_at(ast,0) != 2 || expected < 0 || expected > 2 { bytes(0x) } else {
-        let r: Bytes = while s: Bytes = bytes(0x000100010000);
+        let initial: Bytes = byte_concat(bytes(0x0001),state(1+param_count(params),params,bytes(0x)));
+        let r: Bytes = while s: Bytes = initial;
             byte_len(s) > 0 && read16(s,0) < byte_len(ast) {
             let p: Int = read16(s,0);
             if p+2 >= byte_len(ast) { bytes(0x) } else {
-                let next: Bytes = event(src,table,byte_slice(s,2,byte_len(s)),byte_at(ast,p),read16(ast,p+1));
+                let next: Bytes = event(src,table,globals,byte_slice(s,2,byte_len(s)),byte_at(ast,p),read16(ast,p+1));
                 if byte_len(next) == 0 { next } else { byte_concat(word(p+3),next) }
             }
         };
         if byte_len(r) < 9 { bytes(0x) } else {
-            let s: Bytes = byte_slice(r,6,byte_len(r));
-            if read16(r,4) == 0 && top(s) == 0 && ty(s) == expected { byte_concat(output.package_record(0,bytes(0x000000000000000000000000)),ir(s)) } else { bytes(0x) }
+            let s: Bytes = byte_slice(r,6+read16(r,4),byte_len(r));
+            if read16(r,4) == byte_len(params) && byte_len(s) >= 3 && top(s) == 0 && ty(s) == expected { ir(s) } else { bytes(0x) }
         }
     }
+}
+pub fn lower_body(table: Bytes,ast: Bytes,expected: Int,src: Bytes) -> Bytes {
+    let ir: Bytes = lower_expression(table,ast,expected,src,bytes(0x),bytes(0x));
+    if byte_len(ir) == 0 { ir } else { byte_concat(output.package_record(0,bytes(0x000000000000000000000000)),ir) }
 }
 fn main() -> Int { 0 }

@@ -1,5 +1,7 @@
 # WebCode Bina（比娜）
 
+[官方网站](https://bina.qhkly.com/)
+
 **简单、正确、可演化。**
 
 **AI 时代最佳编程语言** — Bina 的设计目标。
@@ -44,3 +46,11 @@ bina build demo-store demo
 ./demo
 ```
 输出 42。在 Windows 上使用 demo.exe。请使用新的存储目录和输出路径。本版仅在 macOS ARM64 完成实机验证，跨平台 CI 已配置，尚不承诺生产安全或性能。语言使用 MIT 开源许可，AI Studio 独立商业化。欢迎参与设计与测试。
+
+## WebCode 产品生态
+
+三个独立产品，共同服务 AI 时代的软件研发：
+
+- [**WebCode Bina**](https://bina.qhkly.com/) — AI 时代最佳编程语言。让 AI 更容易理解、编写和修改程序，加快软件迭代。
+- [**WebCode AI Studio**](https://ai-studio.qhkly.com/) — AI 时代最佳编程 IDE。Bina 的首个 IDE（集成研发中），通过多智能体协作放大个人研发能力。
+- [**WebClaw**](https://webclaw.qhkly.com/) — AI 时代最佳个人操作系统。为每个人的 AI 提供独立、安全、可自主操作的电脑。

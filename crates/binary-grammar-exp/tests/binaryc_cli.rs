@@ -22,16 +22,37 @@ fn ok(args: &[&str]) -> Output {
     o
 }
 fn dir() -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!(
-        "bpl-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    fs::create_dir(&d).unwrap();
-    d
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    // Wall-clock resolution may be coarser than nanoseconds on macOS.
+    loop {
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let d =
+            std::env::temp_dir().join(format!("bpl-{}-{timestamp}-{sequence}", std::process::id()));
+        match fs::create_dir(&d) {
+            Ok(()) => return d,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("cannot create test directory {d:?}: {e}"),
+        }
+    }
+}
+#[test]
+fn parallel_test_directories_are_unique() {
+    let paths: Vec<_> = (0..8)
+        .map(|_| std::thread::spawn(|| (0..32).map(|_| dir()).collect::<Vec<_>>()))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .flat_map(|thread| thread.join().unwrap())
+        .collect();
+    let unique: std::collections::HashSet<_> = paths.iter().collect();
+    assert_eq!(unique.len(), 256);
+    for path in paths {
+        fs::remove_dir(path).unwrap();
+    }
 }
 fn source(d: &Path, s: &str) -> String {
     let p = d.join("test.bina");

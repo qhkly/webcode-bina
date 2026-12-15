@@ -1138,3 +1138,13 @@ state. The host commits only after successful execution; failed runs
 discard staged changes, and read-only runs do not create a commit.
 Node allocation remains host-controlled. The third-generation compiler
 regression exercises these imports without a reference compiler fallback.
+
+The combined `run_graph_with_streams` entry also accepts explicitly granted
+stream capabilities, sharing a total host-call budget while retaining each
+resource's byte/operation limits. All typed imports are preflighted before
+any guest code executes. The graph remains atomic on guest failure, but
+external stream reads and writes (including TCP sends) are not reversible.
+A guest must not treat an emitted response as proof that the graph commit
+has succeeded; applications requiring this ordering should publish only
+after the host confirms commit. Mixed execution does not grant ambient
+file paths, network endpoints or node identifiers.

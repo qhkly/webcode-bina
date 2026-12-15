@@ -120,18 +120,25 @@ impl<'a> GraphTransaction<'a> {
 
 /// Language-level capability for one scoped link plan per execution.
 /// Reads return the projected state; only a successful guest return may commit.
-struct GraphEffects<'a, 'b> {
+struct GraphEffects<'a, 'b, 'c> {
     tx: &'a mut GraphTransaction<'b>,
     pairs: &'a [(NodeId, NodeId)],
     state: Vec<u8>,
+    streams: Option<&'a mut crate::host_io::StreamEffects<'c>>,
     calls: usize,
     applied: bool,
     changed: bool,
 }
 
-impl crate::compiler::HostImports for GraphEffects<'_, '_> {
+impl crate::compiler::HostImports for GraphEffects<'_, '_, '_> {
     fn supports(&self, import: &crate::compiler::Import) -> bool {
         use crate::compiler::Ty;
+        if import.alias == "io" {
+            return self
+                .streams
+                .as_deref()
+                .is_some_and(|streams| streams.supports(import));
+        }
         import.alias == "graph"
             && match import.name.as_str() {
                 "read" => import.parameters.is_empty() && import.returns == Ty::Bytes,
@@ -147,12 +154,19 @@ impl crate::compiler::HostImports for GraphEffects<'_, '_> {
     ) -> R<crate::compiler::Val> {
         use crate::compiler::{Bytes, Val};
         if !self.supports(import) {
-            return Err("ungranted graph capability".into());
+            return Err("ungranted execution capability".into());
         }
         self.calls = self
             .calls
             .checked_sub(1)
-            .ok_or("graph call budget exceeded")?;
+            .ok_or("shared host call budget exceeded")?;
+        if import.alias == "io" {
+            return self
+                .streams
+                .as_deref_mut()
+                .ok_or("stream capability absent")?
+                .invoke(import, args);
+        }
         match (import.name.as_str(), args) {
             ("read", []) => {}
             ("apply", [Val::Bytes(plan)]) if !self.applied => {
@@ -176,12 +190,30 @@ pub fn run_graph(
     max_ops: usize,
     max_calls: usize,
 ) -> R<(crate::compiler::Val, Option<CommitInfo>)> {
+    run_graph_with_streams(program, store, revision, pairs, max_ops, max_calls, None)
+}
+
+/// One execution may use graph and explicitly granted file or network streams.
+/// All imports are checked before execution. The shared call budget covers
+/// both namespaces, in addition to their individual operation/byte limits.
+/// Graph changes commit only on success. External stream effects are not
+/// transactional: bytes already read or written cannot be rolled back.
+pub fn run_graph_with_streams(
+    program: &crate::compiler::Program,
+    store: &mut Store,
+    revision: u64,
+    pairs: &[(NodeId, NodeId)],
+    max_ops: usize,
+    max_calls: usize,
+    streams: Option<&mut crate::host_io::StreamEffects<'_>>,
+) -> R<(crate::compiler::Val, Option<CommitInfo>)> {
     let mut tx = GraphTransaction::begin(store, revision, 0, max_ops)?;
     let state = tx.read_links(pairs)?;
     let mut effects = GraphEffects {
         tx: &mut tx,
         pairs,
         state,
+        streams,
         calls: max_calls,
         applied: false,
         changed: false,

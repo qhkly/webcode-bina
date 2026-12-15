@@ -834,6 +834,19 @@ fn direct_compiler_three_generations() -> Result<(),String> {
             let (result,commit)=binary_grammar_exp::graph_io::run_graph(&graph_program,&mut graph_store,rev,&[(a,b)],1,2)?;
             assert_eq!(result,Val::Int(1));
             assert!(commit.is_some() && graph_store.graph().exists(a,b));
+            // A single self-hosted guest consumes an authorized stream and
+            // updates the graph, sharing the execution call budget.
+            let mixed_src="import graph.apply(p:Bytes)->Bytes; import io.read(n:Int)->Bytes; import io.write(b:Bytes)->Int; fn main()->Int{let p:Bytes=graph.apply(io.read(2));io.write(p)}";
+            let mixed_pkg=wide_compile(&current,mixed_src)?;
+            let mixed=compiler::load_compiled_package(mixed_pkg.as_slice())?;
+            let mut input=std::io::Cursor::new(vec![2,0]);
+            let mut output=Vec::new();
+            let mut streams=binary_grammar_exp::host_io::StreamEffects::new(Some(&mut input),Some(&mut output),8,8);
+            let rev=graph_store.commits();
+            let (result,commit)=binary_grammar_exp::graph_io::run_graph_with_streams(&mixed,&mut graph_store,rev,&[(a,b)],1,3,Some(&mut streams))?;
+            assert_eq!(result,Val::Int(1));
+            assert_eq!(output,vec![0]);
+            assert!(commit.is_some() && !graph_store.graph().exists(a,b));
             let lock_path=root.join("bina.lock");
             std::fs::write(&lock_path,lock.encode().unwrap()).unwrap();
             let source=root.join("source.bina");

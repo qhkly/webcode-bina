@@ -1004,3 +1004,34 @@ guards. Continuations require trusted callers and immutable inputs.
 No new persistent representation or relaxation of VM guards is
 introduced. This result does not claim arbitrary-source compilation,
 a self-hosted native backend, or a production-ready toolchain.
+
+
+### Public direct compiler API and CLI
+
+The pure API compiler::compile_source_direct(policy, source) schedules
+the Bina compiler's resumable stages. It accepts a trusted linked
+compiler program, validates continuation framing and progress, limits
+the total number of stage calls to 100,000 and the function calls to
+2,000 per declaration, and validates the completed checked package
+with the existing checked reader. No Rust source compiler fallback
+is available. The three-generation regression uses this production API.
+
+Given an existing content-addressed compiler cache and lock:
+
+    bina package-compile-direct CACHE LOCK app source.bina new.bpk
+
+The command links the exact selected compiler, reads one explicit
+regular UTF-8 source file of at most 65,534 bytes and atomically creates
+a new checked package using the existing no-overwrite publisher.
+It does not invoke the reference source compiler or resolve additional
+source paths on behalf of the Bina program. This is explicit host file
+access, not general language-level IO or an adversarial filesystem
+sandbox. The compiler cache and lock must be trusted.
+
+The regression invokes the actual CLI with only third-generation
+Bina-produced packages, compiles the real type_rules module, compares
+the result byte for byte, and verifies that invalid source, oversized
+or non-UTF-8 input, a directory and existing output are rejected.
+This provides an operational checked-package compiler entry point;
+native code generation, general language IO and a distribution-ready
+self-hosting build workflow remain outstanding.

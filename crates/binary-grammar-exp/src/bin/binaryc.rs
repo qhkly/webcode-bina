@@ -28,6 +28,17 @@ fn cli() -> R<()> {
     if matches!(a[0].as_str(), "network-stats" | "profile-run" | "profile-system") && a.len() == 2 {
         return observe_network(Path::new(&a[1]), a[0] != "network-stats", a[0] == "profile-system");
     }
+    if a[0] == "package-compile-direct" {
+        if a.len() != 6 {
+            return Err("usage: bina package-compile-direct <cache> <lock> <compiler-alias> <source.bina> <new.bpk>".into());
+        }
+        let lock = packages::PackageLock::read(Path::new(&a[2]))?;
+        let mut store = packages::PackageStore::open(Path::new(&a[1]))?;
+        let policy = store.link(&lock, None, &a[3])?;
+        binary_grammar_exp::host_io::compile_direct_file(&policy, Path::new(&a[4]), Path::new(&a[5]))?;
+        println!("compiled checked package {}", a[5]);
+        return Ok(());
+    }
     if a[0].starts_with("package-") {
         return package_cli(&a);
     }

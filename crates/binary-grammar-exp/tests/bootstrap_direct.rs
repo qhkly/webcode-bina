@@ -764,40 +764,7 @@ fn compile_wide_functions(policy:&Program,src:&str,table:&[u8],index:&Bytes,glob
 }
 
 fn wide_compile(policy:&Program,src:&str)->Result<Bytes,String> {
-    let input=Val::Bytes(Bytes::new(src.as_bytes())?);
-    let mut state=Bytes::new(&[])?;
-    let raw=loop {
-        let Val::Bytes(next)=policy.call_export("scan_resume",&[input.clone(),Val::Bytes(state.clone())])? else {return Err("scan result type".into())};
-        if next.as_slice().len()<4 || next==state {return Err("scan rejected or stalled".into())}
-        let end=u16::from_be_bytes([next.as_slice()[0],next.as_slice()[1]]) as usize;
-        if end==src.len() {break Bytes::new(&next.as_slice()[4..])?}
-        state=next;
-    };
-    let mut state=Bytes::new(&[])?;
-    let table=loop {
-        let Val::Bytes(next)=policy.call_export("qualify_resume",&[Val::Bytes(raw.clone()),Val::Bytes(state.clone())])? else {return Err("qualification result type".into())};
-        if next.as_slice().len()<2 || next==state {return Err("qualification rejected or stalled".into())}
-        let end=u16::from_be_bytes([next.as_slice()[0],next.as_slice()[1]]) as usize;
-        if end==raw.as_slice().len() {break Bytes::new(&next.as_slice()[2..])?}
-        state=next;
-    };
-    let mut state=Bytes::new(&[])?;
-    let index=loop {
-        let Val::Bytes(next)=policy.call_export("index_resume",&[Val::Bytes(table.clone()),Val::Bytes(state.clone())])? else {return Err("index result type".into())};
-        if next.as_slice().len()<13 || next==state {return Err("index rejected or stalled".into())}
-        let end=u16::from_be_bytes([next.as_slice()[0],next.as_slice()[1]]) as usize;
-        if end*9==table.as_slice().len() {break next}
-        state=next;
-    };
-    let mut state=Bytes::new(&[])?;
-    let globals=loop {
-        let Val::Bytes(next)=policy.call_export("globals_resume",&[input.clone(),Val::Bytes(table.clone()),Val::Bytes(index.clone()),Val::Bytes(state.clone())])? else {return Err("global result type".into())};
-        if next.as_slice().len()<4 || next==state {return Err("global resolution rejected or stalled".into())}
-        let end=u16::from_be_bytes([next.as_slice()[0],next.as_slice()[1]]) as usize;
-        if end==index.as_slice().len() {break Bytes::new(&next.as_slice()[4..])?}
-        state=next;
-    };
-    compile_wide_functions(policy,src,table.as_slice(),&index,globals.as_slice())
+    Bytes::new(&compiler::compile_source_direct(policy,src)?)
 }
 
 #[test]
@@ -847,6 +814,40 @@ fn direct_compiler_three_generations() -> Result<(),String> {
             "fn main()->Int{1",
         ] {
             assert!(wide_compile(&current,invalid).is_err(),"generation {generation} accepted {invalid}");
+        }
+        // Exercise the public CLI using only the Bina-produced compiler
+        // packages, without any seed graph or reference compiler call.
+        if generation == 3 {
+            let lock_path=root.join("bina.lock");
+            std::fs::write(&lock_path,lock.encode().unwrap()).unwrap();
+            let source=root.join("source.bina");
+            let output=root.join("result.bpk");
+            let code=include_str!("../../../examples/bootstrap/type_rules.bina");
+            std::fs::write(&source,code).unwrap();
+            let run=|source:&std::path::Path,output:&std::path::Path| {
+                std::process::Command::new(env!("CARGO_BIN_EXE_bina"))
+                    .arg("package-compile-direct").arg(root.join("cache"))
+                    .arg(&lock_path).arg("app").arg(source).arg(output)
+                    .output().unwrap()
+            };
+            let actual=run(&source,&output);
+            assert!(actual.status.success(),"{}",String::from_utf8_lossy(&actual.stderr));
+            let compiled=std::fs::read(&output).unwrap();
+            assert_eq!(compiled,artifacts[2],"CLI output differs from self-hosted types package");
+            assert!(!run(&source,&output).status.success(),"overwrote existing package");
+            assert_eq!(std::fs::read(&output).unwrap(),compiled);
+            let rejected=root.join("rejected.bpk");
+            std::fs::write(&source,"fn main()->Int{true}").unwrap();
+            assert!(!run(&source,&rejected).status.success());
+            assert!(!rejected.exists());
+            std::fs::write(&source,vec![b' ';65_535]).unwrap();
+            assert!(!run(&source,&rejected).status.success());
+            assert!(!rejected.exists());
+            std::fs::write(&source,[255]).unwrap();
+            assert!(!run(&source,&rejected).status.success());
+            assert!(!rejected.exists());
+            assert!(!run(&root,&rejected).status.success());
+            assert!(!rejected.exists());
         }
         last=artifacts;
         eprintln!("generation {generation} linked exclusively from Bina-produced packages; sample=42");

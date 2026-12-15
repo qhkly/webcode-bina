@@ -2,6 +2,8 @@
 //! All functions are pure with respect to files, subprocesses and network.
 mod bootstrap_lexer;
 mod compiled;
+mod direct;
+pub use direct::{compile_source_direct, MAX_SOURCE_BYTES};
 mod ir;
 mod lower;
 mod surface;

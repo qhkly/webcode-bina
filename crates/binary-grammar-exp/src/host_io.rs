@@ -153,3 +153,31 @@ mod tests {
         assert_eq!(budget.remaining(), 5);
     }
 }
+
+/// Explicit host file access for the trusted direct compiler, not a Bina IO
+/// primitive. Read one bounded regular file and atomically create a new
+/// checked package; never overwrite an existing output.
+pub fn compile_direct_file(
+    compiler: &crate::compiler::Program,
+    source: &std::path::Path,
+    output: &std::path::Path,
+) -> Result<(), String> {
+    use std::fs::{self, File};
+    if !fs::metadata(source).map_err(|e| e.to_string())?.is_file() {
+        return Err("direct compiler requires a regular source file".into());
+    }
+    let file = File::open(source).map_err(|e| e.to_string())?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("direct compiler requires a regular source file".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(crate::compiler::MAX_SOURCE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() > crate::compiler::MAX_SOURCE_BYTES {
+        return Err("direct compiler source size out of bounds".into());
+    }
+    let source = std::str::from_utf8(&bytes).map_err(|_| "source is not UTF-8")?;
+    let package = crate::compiler::compile_source_direct(compiler, source)?;
+    crate::packages::write_new(output, &package).map_err(|e| e.to_string())?;
+    Ok(())
+}

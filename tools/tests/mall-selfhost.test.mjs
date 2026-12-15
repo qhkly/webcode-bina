@@ -111,6 +111,7 @@ test('third-generation Bina compiler builds and runs the persisted local mall', 
         for (const [source, file] of [
             ['examples/order-system/order.bina', 'order.bpk'],
             ['examples/mall/http.bina', 'http.bpk'],
+            ['examples/mall/session.bina', 'session.bpk'],
         ]) {
             await run(bina, ['package-compile-direct', join(compiler, 'cache'), join(compiler, 'bina.lock'),
                 'app', join(root, source), join(artifacts, file)]);

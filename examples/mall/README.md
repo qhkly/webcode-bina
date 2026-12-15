@@ -29,6 +29,7 @@ target/debug/bina bootstrap-rebuild examples/bootstrap target/mall-stage2 target
 mkdir target/mall-packages
 target/debug/bina package-compile-direct target/mall-stage3/cache target/mall-stage3/bina.lock app examples/order-system/order.bina target/mall-packages/order.bpk
 target/debug/bina package-compile-direct target/mall-stage3/cache target/mall-stage3/bina.lock app examples/mall/http.bina target/mall-packages/http.bpk
+target/debug/bina package-compile-direct target/mall-stage3/cache target/mall-stage3/bina.lock app examples/mall/session.bina target/mall-packages/session.bpk
 target/debug/examples/mall_checkout --compiled target/mall-packages target/mall-selfhost-data serve 18765
 ```
 
@@ -102,3 +103,5 @@ target/debug/bina check examples/mall/program
 target/debug/bina run examples/mall/program
 node --test tools/tests/mcp.test.mjs
 ```
+
+Compiled deployment now requires session.bpk. Bina owns the connection-level request loop, route selection and response writes. The trusted host grants bounded streams and checkout operations, validates complete requests before mutation, and enables response writes only after the selected operation has returned successfully. Existing order data is unchanged. The older source-mode path is retained for compatibility.

@@ -92,3 +92,26 @@ enforces socket deadlines and buffer capacity, and sends replies after
 business transactions commit. Rebuild old HTTP artifacts to provide
 `receive_step`; the host validates the required exports before serving.
 Existing order data is unaffected.
+
+
+## Bina session orchestration
+
+The compiled checkout now executes session.bina for each accepted TCP
+connection through the existing typed HostImports interpreter. It reads
+request chunks from an authorized stream, delegates HTTP framing to the
+Bina wire program, selects home/checkout/failure and writes the response
+with short-write handling. Host capabilities are limited to these
+operations, check the complete checkout request again, allow at most one
+response preparation, and reject writes before successful preparation.
+The checkout capability calls the existing atomic graph transaction before
+returning its receipt; a failed network send cannot undo that commit.
+The host still owns sockets, deadlines, stream budgets, store access,
+and the checkout/graph adapter. This is not an OS-independent runtime
+or a completely Bina-owned storage transaction executor.
+
+The source-mode compatibility path still uses the earlier host loop.
+Rebuild the three compiled artifacts (order, HTTP and session); existing
+order data needs no migration. Tests exercise fragmented input, truncated
+requests, early writes, disconnected output, duplicate checkout and
+ungranted imports, as well as real loopback HTTP with third-generation
+compiler-produced packages.

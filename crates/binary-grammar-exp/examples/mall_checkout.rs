@@ -3,7 +3,8 @@
 //! Use a private test directory. No real customer, shipment or payment service.
 use binary_core::{Graph, NodeId};
 use binary_grammar_exp::{
-    compiler::{self, Bytes, Program, Val},
+    compiler::{self, Bytes, HostImports, Import, Program, Ty, Val},
+    host_io::StreamEffects,
     persist,
     graph_io::GraphTransaction,
 };
@@ -247,7 +248,7 @@ fn load_program(path: &Path, source: &str) -> ResultOf<Program> {
 }
 
 // The compiled deployment is explicit and has no seed compiler fallback.
-fn load_checked_artifact(path: &Path) -> ResultOf<Program> {
+fn load_checked_program(path: &Path) -> ResultOf<Program> {
     use std::io::Read;
     const LIMIT: u64 = 64 * 1024;
     if !std::fs::metadata(path)?.is_file() {
@@ -262,7 +263,10 @@ fn load_checked_artifact(path: &Path) -> ResultOf<Program> {
     if data.len() as u64 > LIMIT {
         return Err("mall checked package exceeds byte budget".into());
     }
-    let program = compiler::load_compiled_package(&data)?;
+    Ok(compiler::load_compiled_package(&data)?)
+}
+fn load_checked_artifact(path: &Path) -> ResultOf<Program> {
+    let program = load_checked_program(path)?;
     program.require_linked()?;
     Ok(program)
 }
@@ -421,12 +425,108 @@ fn dispatch(
         _ => bytes(wire.call_export("failure", &[Val::Int(kind)])?),
     }
 }
+fn mall_import(import: &Import) -> bool {
+    if import.alias != "mall" { return false; }
+    match import.name.as_str() {
+        "frame" => import.parameters == [Ty::Bytes,Ty::Int] && import.returns == Ty::Int,
+        "home" => import.parameters.is_empty() && import.returns == Ty::Bytes,
+        "checkout" => import.parameters == [Ty::Bytes] && import.returns == Ty::Bytes,
+        "failure" => import.parameters == [Ty::Int] && import.returns == Ty::Bytes,
+        _ => false,
+    }
+}
+
+struct SessionEffects<'a,'b> {
+    streams: StreamEffects<'a>,
+    wire: &'b Program,
+    rules: &'b Program,
+    store: &'b mut Store,
+    response_ready: bool,
+    backend_failed: bool,
+}
+impl HostImports for SessionEffects<'_,'_> {
+    fn supports(&self, import: &Import) -> bool {
+        mall_import(import) || self.streams.supports(import)
+    }
+    fn invoke(&mut self, import: &Import, args: &[Val]) -> Result<Val,String> {
+        if !self.supports(import) { return Err("ungranted mall capability".into()); }
+        if import.alias == "io" {
+            if import.name == "write" && !self.response_ready { return Err("response not ready".into()); }
+            return self.streams.invoke(import,args);
+        }
+        if self.response_ready { return Err("response already prepared".into()); }
+        let result: ResultOf<Val> = (|| {
+            match (import.name.as_str(),args) {
+                ("frame",[Val::Bytes(data),Val::Int(reads)]) => {
+                    Ok(Val::Int(receive_step(self.wire,data.as_slice(),*reads)?.1))
+                }
+                ("home",[]) => Ok(Val::Bytes(dispatch(self.wire,self.rules,self.store,Val::Int(0),1)?)),
+                ("failure",[Val::Int(kind)]) if *kind == -1 || *kind == -2 => {
+                    Ok(Val::Bytes(dispatch(self.wire,self.rules,self.store,Val::Int(0),*kind)?))
+                }
+                ("checkout",[Val::Bytes(data)]) => {
+                    let (raw,kind) = receive(self.wire,data.as_slice())?;
+                    if kind != 2 { return Err("checkout requires a complete validated request".into()); }
+                    Ok(Val::Bytes(dispatch(self.wire,self.rules,self.store,raw,2)?))
+                }
+                _ => Err("invalid mall capability arguments".into()),
+            }
+        })();
+        match result {
+            Ok(value) => {
+                if import.name != "frame" { self.response_ready = true; }
+                Ok(value)
+            }
+            Err(e) => {
+                self.backend_failed = true;
+                Err(e.to_string())
+            }
+        }
+    }
+}
+
+fn validate_session(p: Program) -> ResultOf<Program> {
+    let mut input=std::io::empty();
+    let mut output=std::io::sink();
+    let streams=StreamEffects::new(Some(&mut input),Some(&mut output),0,0);
+    if p.ty() != Ty::Int || p.imports().iter().any(|i| !mall_import(i) && !streams.supports(i)) {
+        return Err("incompatible mall session artifact".into());
+    }
+    Ok(p)
+}
+
+struct DeadlineReader {
+    stream: std::net::TcpStream,
+    deadline: std::time::Instant,
+}
+impl std::io::Read for DeadlineReader {
+    fn read(&mut self, data: &mut [u8]) -> std::io::Result<usize> {
+        let wait=self.deadline.saturating_duration_since(std::time::Instant::now());
+        if wait.is_zero() {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut,"request deadline"));
+        }
+        self.stream.set_read_timeout(Some(wait))?;
+        self.stream.read(data)
+    }
+}
+
+fn run_session(session: &Program, wire: &Program, rules: &Program, store: &mut Store,
+    reader: &mut dyn std::io::Read, writer: &mut dyn std::io::Write) -> (Result<Val,String>,bool) {
+    let mut effects=SessionEffects {
+        streams: StreamEffects::new(Some(reader),Some(writer),64*1024,128),
+        wire,rules,store,response_ready:false,backend_failed:false,
+    };
+    let result=session.run_with_host(&mut effects);
+    (result,effects.backend_failed)
+}
+
 fn serve(dir: &Path, port: u16, artifacts: Option<&Path>) -> ResultOf<()> {
     use std::{
         io::{Read, Write},
         net::TcpListener,
         time::{Duration, Instant},
     };
+    let session = artifacts.map(|root| load_checked_program(&root.join("session.bpk")).and_then(validate_session)).transpose()?;
     let (mut store, p, wire) = if artifacts.is_some() {
         let p = runtime_rules(dir, artifacts)?;
         let wire = runtime_wire(dir, artifacts)?;
@@ -441,6 +541,17 @@ fn serve(dir: &Path, port: u16, artifacts: Option<&Path>) -> ResultOf<()> {
     for stream in listener.incoming() {
         let mut stream = stream?;
         let deadline = Instant::now() + Duration::from_secs(3);
+        if let Some(session) = &session {
+            let mut reader=DeadlineReader { stream: stream.try_clone()?, deadline };
+            stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+            let (result,backend_failed)=run_session(session,&wire,&p,&mut store,&mut reader,&mut stream);
+            if let Err(error)=result {
+                if backend_failed { return Err(error.into()); }
+                // A disconnected client cannot undo a committed checkout.
+                eprintln!("mall session ended: {error}");
+            }
+            continue;
+        }
         let mut buf = [0u8; 2048];
         let mut used = 0;
         let mut reads = 0;
@@ -633,6 +744,71 @@ mod tests {
     }
     const HEADER: &str = "POST /checkout HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/octet-stream\r\nContent-Length: 8\r\n\r\n";
     const PLACE: [u8; 8] = [1, 1, 0, 255, 13, 10, 0, 3];
+
+    #[test]
+    fn session_owns_io_and_enforces_commit_order() -> ResultOf<()> {
+        use std::io::{self, Cursor, Read, Write};
+        struct Chunked<R>(R);
+        impl<R: Read> Read for Chunked<R> {
+            fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
+                let n=data.len().min(9);
+                self.0.read(&mut data[..n])
+            }
+        }
+        struct Short(Vec<u8>);
+        impl Write for Short {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                let n=data.len().min(11);
+                self.0.extend_from_slice(&data[..n]);
+                Ok(n)
+            }
+            fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        }
+        struct Disconnected;
+        impl Write for Disconnected {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::BrokenPipe,"test disconnect"))
+            }
+            fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        }
+        let session=validate_session(compiler::check_source(include_str!("../../../examples/mall/session.bina"))?)?;
+        let wire=compiler::check_source(WIRE)?;
+        let rules=compiler::check_source(RULES)?;
+        let mut store=Store::in_memory();
+        let request=[HEADER.as_bytes(),&PLACE].concat();
+        let mut short=Short(Vec::new());
+        let (result,failed)=run_session(&session,&wire,&rules,&mut store,
+            &mut Chunked(Cursor::new(&request[..request.len()-1])),&mut short);
+        assert_eq!(result?,Val::Int(0));
+        assert!(!failed && short.0.is_empty() && store.commits()==0);
+
+        let early=compiler::check_source("import io.write(b:Bytes)->Int; fn main()->Int{io.write(bytes(0x01))}")?;
+        let (result,failed)=run_session(&early,&wire,&rules,&mut store,&mut io::empty(),&mut short);
+        assert!(result.unwrap_err().contains("response not ready"));
+        assert!(!failed && short.0.is_empty() && store.commits()==0);
+
+        // A failed socket write occurs after a successful durable checkout.
+        let (result,failed)=run_session(&session,&wire,&rules,&mut store,
+            &mut Chunked(Cursor::new(&request)),&mut Disconnected);
+        assert!(result.is_err() && !failed);
+        assert_eq!(store.commits(),2);
+        let saved=store.export_checkpoint()?;
+        let (result,failed)=run_session(&session,&wire,&rules,&mut store,
+            &mut Chunked(Cursor::new(&request)),&mut short);
+        assert_eq!(result?,Val::Int(short.0.len() as i64));
+        assert!(!failed);
+        assert!(short.0.ends_with(&[1,1,1,7,3,7,207,23,109,0,255,13,10]));
+        assert_eq!(store.export_checkpoint()?,saved);
+
+        let repeated=compiler::check_source("import io.read(n:Int)->Bytes; import mall.checkout(d:Bytes)->Bytes; fn main()->Int{let d:Bytes=io.read(2048);let r:Bytes=mall.checkout(d);byte_len(mall.checkout(d))}")?;
+        let (result,failed)=run_session(&repeated,&wire,&rules,&mut store,
+            &mut Cursor::new(&request),&mut io::sink());
+        assert!(result.unwrap_err().contains("response already prepared"));
+        assert!(!failed);
+        assert_eq!(store.export_checkpoint()?,saved);
+        assert!(validate_session(compiler::check_source("import io.open(n:Int)->Int; fn main()->Int{io.open(1)}")?).is_err());
+        Ok(())
+    }
 
     #[test]
     fn incomplete_requests_wait_and_replay_cannot_charge_twice() -> ResultOf<()> {

@@ -198,6 +198,39 @@ fn load_program(path: &Path, source: &str) -> ResultOf<Program> {
     Ok(compiler::check_world(&persist::load(&s)?)?)
 }
 
+// The compiled deployment is explicit and has no seed compiler fallback.
+fn load_checked_artifact(path: &Path) -> ResultOf<Program> {
+    use std::io::Read;
+    const LIMIT: u64 = 64 * 1024;
+    if !std::fs::metadata(path)?.is_file() {
+        return Err("expected regular checked package".into());
+    }
+    let file = std::fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err("expected regular checked package".into());
+    }
+    let mut data = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > LIMIT {
+        return Err("mall checked package exceeds byte budget".into());
+    }
+    let program = compiler::load_compiled_package(&data)?;
+    program.require_linked()?;
+    Ok(program)
+}
+fn runtime_rules(dir: &Path, artifacts: Option<&Path>) -> ResultOf<Program> {
+    match artifacts {
+        Some(root) => load_checked_artifact(&root.join("order.bpk")),
+        None => rules(dir),
+    }
+}
+fn runtime_wire(dir: &Path, artifacts: Option<&Path>) -> ResultOf<Program> {
+    match artifacts {
+        Some(root) => load_checked_artifact(&root.join("http.bpk")),
+        None => load_program(&dir.join("http.bnet"), WIRE),
+    }
+}
+
 struct Reply {
     code: i64,
     stock: i64,
@@ -298,15 +331,20 @@ fn dispatch(
         _ => bytes(wire.call_export("failure", &[Val::Int(kind)])?),
     }
 }
-fn serve(dir: &Path, port: u16) -> ResultOf<()> {
+fn serve(dir: &Path, port: u16, artifacts: Option<&Path>) -> ResultOf<()> {
     use std::{
         io::{Read, Write},
         net::TcpListener,
         time::{Duration, Instant},
     };
-    let mut store = Store::open(dir.join("orders"))?;
-    let p = rules(dir)?;
-    let wire = load_program(&dir.join("http.bnet"), WIRE)?;
+    let (mut store, p, wire) = if artifacts.is_some() {
+        let p = runtime_rules(dir, artifacts)?;
+        let wire = runtime_wire(dir, artifacts)?;
+        (Store::open(dir.join("orders"))?, p, wire)
+    } else {
+        let store = Store::open(dir.join("orders"))?;
+        (store, rules(dir)?, runtime_wire(dir, None)?)
+    };
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     println!("http://{}/", listener.local_addr()?);
     std::io::stdout().flush()?;
@@ -346,13 +384,18 @@ fn serve(dir: &Path, port: u16) -> ResultOf<()> {
 
 fn main() -> ResultOf<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if let [dir, action, port] = args.as_slice() {
+    let (artifacts, args) = match args.as_slice() {
+        [flag, path, rest @ ..] if flag == "--compiled" => (Some(Path::new(path)), rest),
+        [flag, ..] if flag == "--compiled" => return Err("missing compiled package directory".into()),
+        other => (None, other),
+    };
+    if let [dir, action, port] = args {
         if action == "serve" {
-            return serve(Path::new(dir), port.parse()?);
+            return serve(Path::new(dir), port.parse()?, artifacts);
         }
     }
-    let [dir, action, key, tail @ ..] = args.as_slice() else {
-        return Err("usage: mall_checkout DATA_DIR get|place|pay|cancel|ship ID [VALUE]".into());
+    let [dir, action, key, tail @ ..] = args else {
+        return Err("usage: mall_checkout [--compiled PACKAGE_DIR] DATA_DIR serve PORT | get|place|pay|cancel|ship ID [VALUE]".into());
     };
     let id = key.parse::<i64>()?;
     if id <= 0 {
@@ -367,8 +410,13 @@ fn main() -> ResultOf<()> {
         _ => return Err("unknown command or wrong argument count".into()),
     };
     let dir = Path::new(dir);
-    let mut store = Store::open(dir.join("orders"))?;
-    let p = rules(dir)?;
+    let (mut store, p) = if artifacts.is_some() {
+        let p = runtime_rules(dir, artifacts)?;
+        (Store::open(dir.join("orders"))?, p)
+    } else {
+        let store = Store::open(dir.join("orders"))?;
+        (store, rules(dir)?)
+    };
     let unit = number(&p, "unit_price", &[])?;
     let r = perform(&mut store, &p, id, event, input)?;
     println!("{{\"id\":{},\"code\":{},\"unit\":{},\"stock\":{},\"state\":{},\"quantity\":{},\"total\":{},\"revision\":{}}}",id,r.code,unit,r.stock,r.state,r.quantity,r.total,r.revision);

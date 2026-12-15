@@ -14,6 +14,44 @@ target/debug/examples/mall_checkout target/mall-local get ORDER_ID
 cargo test --locked -p binary-grammar-exp --test bootstrap_stream --example mall_checkout
 ```
 
+## Self-hosted compiler deployment
+
+The same checkout can run without editable program graphs or runtime source
+compilation. From the repository root, build the host and generate a fresh
+compiler directory:
+
+```sh
+cargo build --locked -p binary-grammar-exp --bin bina --example mall_checkout
+target/debug/bina bootstrap-seed examples/bootstrap target/mall-stage0
+target/debug/bina bootstrap-rebuild examples/bootstrap target/mall-stage0 target/mall-stage1
+target/debug/bina bootstrap-rebuild examples/bootstrap target/mall-stage1 target/mall-stage2
+target/debug/bina bootstrap-rebuild examples/bootstrap target/mall-stage2 target/mall-stage3
+mkdir target/mall-packages
+target/debug/bina package-compile-direct target/mall-stage3/cache target/mall-stage3/bina.lock app examples/order-system/order.bina target/mall-packages/order.bpk
+target/debug/bina package-compile-direct target/mall-stage3/cache target/mall-stage3/bina.lock app examples/mall/http.bina target/mall-packages/http.bpk
+target/debug/examples/mall_checkout --compiled target/mall-packages target/mall-selfhost-data serve 18765
+```
+
+All output directories and files must be new. The explicit compiled mode
+loads trusted checked packages and refuses missing, malformed or unresolved
+packages without falling back to a source compiler. After compilation the
+compiler cache is not needed at runtime. Order data still uses the same
+separate binary graph journal; the HTML, socket and host storage adapter
+remain in the host executable. This is not a native-machine-code build,
+a browser UI test, or an authenticated production service.
+
+Run the reproducible loopback regression:
+
+```sh
+node --test tools/tests/mall-selfhost.test.mjs
+```
+
+It builds three compiler generations, compiles the two real modules,
+removes the compiler directories, sends actual fragmented HTTP requests,
+checks payment, stock, retries, shipping, cancellation and restart
+recovery, and verifies that a missing/corrupt compiled rules package
+cannot cause fallback or data changes. It uses temporary synthetic data.
+
 ## What runs where
 
 - On initial import the Rust seed starts a Bina scanner and resumable parser. The host refuses fallback for signatures and expressions in `http.bina` and `../order-system/order.bina`. It still constructs and checks the program graph.

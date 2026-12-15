@@ -18,3 +18,21 @@ Use the mall to discover missing Bina types and operations for network messages,
 ## Iteration
 
 Choose one concrete acceptance gate per round, implement in the independent public Bina repository, run tests, record evidence and limitations, commit, review and release through existing gates. Preserve Node + unlabeled directed Link as sole structural primitives. Keep graph authoritative, derive execution representation. Maintain compatibility with Memory kernel without connecting to private data.
+
+
+## Checked-package self-hosted checkout
+
+The public bootstrap CLI rebuilds all fourteen compiler modules three
+times, then the third-generation compiler builds the actual order rules
+and HTTP protocol modules. The local checkout host has an explicit
+`--compiled PACKAGE_DIR` mode, with no source compiler fallback.
+The reproducible Node built-in test in tools/tests/mall-selfhost.test.mjs
+runs the real loopback socket server, deletes all compiler directories,
+checks the HTML response, fragmented order request, exact 5,997-cent
+total, simulated payment/shipping, duplicate requests, stock exhaustion,
+cancellation and restart recovery. Missing/corrupt order packages fail
+without altering the persisted order data. The original source mode is
+retained. This exercises the existing narrow checkout demo, not the
+full multi-user mall or browser UI; the host runtime, socket, graph
+persistence and HTML remain hosted. Native backend self-hosting and
+language-level IO remain open.

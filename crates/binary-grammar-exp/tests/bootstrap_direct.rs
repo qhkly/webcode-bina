@@ -22,6 +22,7 @@ fn linked() -> (Program, PathBuf) {
         ("syntax",include_str!("../../../examples/bootstrap/parser_stream.bina").to_owned()),
         ("types",include_str!("../../../examples/bootstrap/type_rules.bina").to_owned()),
         ("output",include_str!("../../../examples/bootstrap/package_writer.bina").to_owned()),
+        ("lowering",include_str!("../../../examples/bootstrap/compile_lower.bina").to_owned()),
         ("driver",include_str!("../../../examples/bootstrap/compile_body.bina").to_owned()),
     ] {
         let path=dir.join(format!("{name}.bnet"));
@@ -33,7 +34,7 @@ fn linked() -> (Program, PathBuf) {
         let hash=store.publish(&path).unwrap();
         spec.push_str(&format!("package {name} {name} 1.0.0 {hash}\n"));
     }
-    spec.push_str("root app driver\ndep driver lexer lexer\ndep driver syntax syntax\ndep driver types types\ndep driver output output\n");
+    spec.push_str("root app driver\ndep driver lexer lexer\ndep driver syntax syntax\ndep driver lowering lowering\ndep lowering types types\ndep lowering output output\n");
     let lock=PackageLock::parse(&spec).unwrap();
     std::fs::write(dir.join("bina.lock"),lock.encode().unwrap()).unwrap();
     let program=store.link(&lock,None,"app").unwrap();
@@ -102,7 +103,7 @@ fn direct_bina_compiler_emits_executable_checked_bodies() -> Result<(),String> {
             ("",0),("1+",0),("true+1",0),("true",0),("1",1),("1&&2",1),
             ("if 1{1}else{2}",0),("if true{1}else{false}",0),("1 2",0),
             ("9223372036854775808",0),("-9223372036854775809",0),
-            ("18446744073709551616",0),("let x:Int=1;x",0),
+            ("18446744073709551616",0),("let x:Int=x;x",0),
         ] {
             assert!(direct(policy,body,ty).map_err(|e|format!("{body}: {e}"))?.is_empty(),"{body}");
         }
@@ -112,7 +113,7 @@ fn direct_bina_compiler_emits_executable_checked_bodies() -> Result<(),String> {
         assert_eq!(compiler::load_compiled_package(&package)?.run()?,Val::Int(42));
         for bad in ["fn x()->Int{1}", "fn main()->Bytes{1}", "fn main(x:Int)->Int{1}",
             "fn main()->Int{1} 2", "fn main()->Int{1", "fn main()->Int{}",
-            "fn main()->Bool{1}", "fn main()->Int{let x:Int=1;x}", "fn main()->Int{1}}"] {
+            "fn main()->Bool{1}", "fn main()->Int{let x:Int=true;x}", "fn main()->Int{1}}"] {
             assert!(direct_source(policy,bad)?.is_empty(),"{bad}");
         }
     }
@@ -124,7 +125,7 @@ fn direct_bina_compiler_emits_executable_checked_bodies() -> Result<(),String> {
 fn native_direct_compiler_runs_without_source_or_package_store() -> Result<(),String> {
     use std::process::Command;
     let (p,dir)=linked();
-    let expected=compiler::compile_package(&compiler::check_source("fn main()->Int{40+2}")?)?;
+    let expected=compiler::compile_package(&compiler::check_source("fn main()->Int{let x:Int=40;while n:Int=x;n<42{n+1}}")?)?;
     let exe=dir.join(format!("compiler{}",std::env::consts::EXE_SUFFIX));
     let cache=dir.join("cache");
     let lock=dir.join("bina.lock");
@@ -135,13 +136,55 @@ fn native_direct_compiler_runs_without_source_or_package_store() -> Result<(),St
     drop(p);
     std::fs::remove_dir_all(cache).unwrap();
     std::fs::remove_file(lock).unwrap();
-    for name in ["lexer","syntax","types","output","driver"] {
+    for name in ["lexer","syntax","types","output","lowering","driver"] {
         std::fs::remove_file(dir.join(format!("{name}.bnet"))).unwrap();
     }
     let run=Command::new(&exe).current_dir(&dir).output().unwrap();
     assert!(run.status.success(),"{}",String::from_utf8_lossy(&run.stderr));
     let expected_display=Val::Bytes(Bytes::new(&expected)?).to_string();
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(),expected_display);
+    std::fs::remove_dir_all(dir).unwrap();
+    Ok(())
+}
+
+#[test]
+fn direct_lexical_scope_and_loops() -> Result<(),String> {
+    let (p,dir)=linked();
+    let restored=compiler::load_compiled_package(&compiler::compile_package(&p)?)?;
+    for policy in [&p,&restored] {
+        for (source,expected) in [
+            ("fn main()->Int{let x:Int=1;x}",Val::Int(1)),
+            ("fn main()->Int{let x:Int=4;let x:Int=x+1;x}",Val::Int(5)),
+            ("fn main()->Int{let x:Int=3;(let x:Int=x+1;x)+x}",Val::Int(7)),
+            ("fn main()->Int{let left:Int=3;let right:Int=8;left-right}",Val::Int(-5)),
+            ("fn main()->Bool{let b:Bool=true;b&&false}",Val::Bool(false)),
+            ("fn main()->Int{while x:Int=0;x<10{x+1}}",Val::Int(10)),
+            ("fn main()->Int{let x:Int=7;while x:Int=x;x<9{x+1}}",Val::Int(9)),
+            ("fn main()->Int{let x:Int=1;let y:Int=while i:Int=x;i<4{i+1};x+y}",Val::Int(5)),
+            ("fn main()->Int{while x:Int=0;x<3{let y:Int=x+1;y}}",Val::Int(3)),
+            ("fn main()->Int{if true{let x:Int=2;x}else{let x:Int=3;x}}",Val::Int(2)),
+            ("fn main()->Bool{while x:Bool=true;x{false}}",Val::Bool(false)),
+            ("fn main()->Int{while x:Int=4;false{x+1}}",Val::Int(4)),
+            ("fn main()->Int{let x:Int=let y:Int=2;y+1;x}",Val::Int(3)),
+            ("fn main()->Int{let x:Int=3;(let y:Int=x;y)+(let z:Int=x;z)}",Val::Int(6)),
+            ("fn main()->Int{while i:Int=0;i<2{while j:Int=i;j<2{j+1}}}",Val::Int(2)),
+
+        ] {
+            let actual=direct_source(policy,source).map_err(|e|format!("{source}: {e}"))?;
+            let reference=compiler::check_source(source)?;
+            assert_eq!(actual,compiler::compile_package(&reference)?,"{source}");
+            assert_eq!(compiler::load_compiled_package(&actual)?.run()?,expected);
+        }
+        for source in [
+            "fn main()->Int{let x:Int=x;x}", "fn main()->Int{let x:Int=true;x}",
+            "fn main()->Int{(let x:Int=1;x)+x}", "fn main()->Int{let x:Int=1;xx}",
+            "fn main()->Int{while x:Int=0;1{x+1}}",
+            "fn main()->Int{while x:Int=0;false{true}}",
+            "fn main()->Int{while x:Int=true;false{x}}",
+        ] {
+            assert!(direct_source(policy,source)?.is_empty(),"{source}");
+        }
+    }
     std::fs::remove_dir_all(dir).unwrap();
     Ok(())
 }

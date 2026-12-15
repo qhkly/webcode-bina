@@ -739,3 +739,32 @@ not an independent general-purpose compiler or language-level file
 IO. The next milestones are lexical bindings, state loops, bytes,
 complete function/module declarations, graph construction and actual
 same-source compiler generations using this direct path.
+
+
+### Direct compiler lexical bindings and state loops
+
+The direct compiler is split into a scanner/parser driver
+(compile_body.bina) and a linked typed lowering module
+(compile_lower.bina), each within the unchanged seed source budget.
+The scanner records identifier source spans. Lowering resolves exact
+name bytes against the active lexical frames, assigns canonical
+binding identities after compiling the initializer, and emits actual
+reference, let and while records. The frame also records its operand
+stack boundary; scope exit checks the correct number of results.
+Loop conditions and updates are checked by the Bina type policy.
+Neither name resolution nor these lowering decisions invoke Rust's
+reference compiler. The scope table is temporary compiler state,
+not a new persistent data model.
+
+The supported input subset is now a single parameterless main with
+Int/Bool literals, binary operators, conditionals, typed lexical
+bindings, references and state loops. Reserved keyword names,
+Bytes values, general functions and imports remain outside this
+direct subset. The 512-byte source and 64-token bounds remain;
+VM budgets are unchanged. Tests compare actual packages, including
+nested initializer scopes, shadowing, nested loops, zero iterations,
+invalid references and type errors, against the independent seed.
+The standalone linked compiler's fixed source sample now contains
+both a binding and a loop and is compiled after deleting its source
+graphs and cache. This is not yet an independent general compiler
+or three generations of compiler self-compilation.

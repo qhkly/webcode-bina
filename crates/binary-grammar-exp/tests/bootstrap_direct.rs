@@ -24,6 +24,7 @@ fn linked() -> (Program, PathBuf) {
         ("output",include_str!("../../../examples/bootstrap/package_writer.bina").to_owned()),
         ("calls",include_str!("../../../examples/bootstrap/compile_calls.bina").to_owned()),
         ("lowering",include_str!("../../../examples/bootstrap/compile_lower.bina").to_owned()),
+        ("exports",include_str!("../../../examples/bootstrap/compile_exports.bina").to_owned()),
         ("module",include_str!("../../../examples/bootstrap/compile_module.bina").to_owned()),
         ("driver",include_str!("../../../examples/bootstrap/compile_body.bina").to_owned()),
     ] {
@@ -36,7 +37,7 @@ fn linked() -> (Program, PathBuf) {
         let hash=store.publish(&path).unwrap();
         spec.push_str(&format!("package {name} {name} 1.0.0 {hash}\n"));
     }
-    spec.push_str("root app driver\ndep driver lexer lexer\ndep driver syntax syntax\ndep driver lowering lowering\ndep driver module module\ndep module syntax syntax\ndep module lowering lowering\ndep module output output\ndep lowering types types\ndep lowering output output\ndep lowering calls calls\ndep calls output output\n");
+    spec.push_str("root app driver\ndep driver lexer lexer\ndep driver syntax syntax\ndep driver lowering lowering\ndep driver module module\ndep module syntax syntax\ndep module lowering lowering\ndep module output output\ndep module exports exports\ndep exports output output\ndep lowering types types\ndep lowering output output\ndep lowering calls calls\ndep calls output output\n");
     let lock=PackageLock::parse(&spec).unwrap();
     std::fs::write(dir.join("bina.lock"),lock.encode().unwrap()).unwrap();
     let program=store.link(&lock,None,"app").unwrap();
@@ -138,7 +139,7 @@ fn native_direct_compiler_runs_without_source_or_package_store() -> Result<(),St
     drop(p);
     std::fs::remove_dir_all(cache).unwrap();
     std::fs::remove_file(lock).unwrap();
-    for name in ["lexer","syntax","types","output","calls","lowering","module","driver"] {
+    for name in ["lexer","syntax","types","output","calls","lowering","exports","module","driver"] {
         std::fs::remove_file(dir.join(format!("{name}.bnet"))).unwrap();
     }
     let run=Command::new(&exe).current_dir(&dir).output().unwrap();
@@ -292,6 +293,56 @@ fn direct_module_functions_and_calls() -> Result<(),String> {
             assert!(direct_source(policy,source)?.is_empty(),"{source}");
         }
     }
+    std::fs::remove_dir_all(dir).unwrap();
+    Ok(())
+}
+
+#[test]
+fn direct_exports_match_seed_and_execute() -> Result<(),String> {
+    let (p,dir)=linked();
+    let restored=compiler::load_compiled_package(&compiler::compile_package(&p)?)?;
+    for policy in [&p,&restored] {
+        for source in [
+            "pub fn add(x:Int,y:Int)->Int{x+y} fn main()->Int{add(40,2)}",
+            "pub fn z()->Int{2} pub fn a()->Int{z()+40} fn main()->Int{a()}",
+            "pub fn ab()->Int{2} pub fn a()->Int{1} fn main()->Int{ab()+a()}",
+            "pub fn _z()->Int{2} pub fn B()->Int{1} pub fn a()->Int{3} fn main()->Int{0}",
+            "fn hidden(x:Bytes)->Int{byte_len(x)} pub fn size(x:Bytes)->Int{hidden(x)} fn main()->Int{0}",
+            "fn main()->Int{42} pub fn ok()->Bool{true}",
+        ] {
+            let actual=direct_source(policy,source).map_err(|e|format!("{source}: {e}"))?;
+            let reference=compiler::check_source(source).map_err(|e|format!("{source}: seed: {e}"))?;
+            assert_eq!(actual,compiler::compile_package(&reference)?,"{source}");
+            let decoded=compiler::load_compiled_package(&actual)?;
+            assert_eq!(decoded.exports(),reference.exports());
+            assert_eq!(decoded.run(),reference.run());
+        }
+        let source="pub fn add(x:Int,y:Int)->Int{x+y} fn main()->Int{0}";
+        let program=compiler::load_compiled_package(&direct_source(policy,source)?)?;
+        assert_eq!(program.call_export("add",&[Val::Int(40),Val::Int(2)])?,Val::Int(42));
+        for source in [
+            "pub fn main()->Int{0}",
+            "pub fn f()->Int{1} fn f()->Int{2} fn main()->Int{0}",
+            "pub fn f()->Int{1}",
+            "pub pub fn f()->Int{1} fn main()->Int{0}",
+        ] {
+            assert!(compiler::check_source(source).is_err(),"{source}");
+            assert!(direct_source(policy,source)?.is_empty(),"{source}");
+        }
+    }
+    // Publish the exact artifact produced by Bina, not a reference
+    // source graph. Link a consumer using the existing lock protocol.
+    let lib=dir.join("library.bpk");
+    std::fs::write(&lib,direct_source(&p,"fn hidden(x:Int)->Int{x+1} pub fn inc(x:Int)->Int{hidden(x)} fn main()->Int{0}")?).unwrap();
+    let app=dir.join("consumer.bpk");
+    std::fs::write(&app,compiler::compile_package(&compiler::check_source("import lib.inc(x:Int)->Int; fn main()->Int{lib.inc(41)}")?)?).unwrap();
+    let mut store=PackageStore::open(&dir.join("consumer-cache"))?;
+    let lib_hash=store.publish(&lib)?;
+    let app_hash=store.publish(&app)?;
+    std::fs::remove_file(lib).unwrap();
+    std::fs::remove_file(app).unwrap();
+    let lock=PackageLock::parse(&format!("BINA-LOCK 1\npackage consumer consumer 1.0.0 {app_hash}\npackage lib lib 1.0.0 {lib_hash}\nroot app consumer\ndep consumer lib lib\n"))?;
+    assert_eq!(store.link(&lock,None,"app")?.run()?,Val::Int(42));
     std::fs::remove_dir_all(dir).unwrap();
     Ok(())
 }

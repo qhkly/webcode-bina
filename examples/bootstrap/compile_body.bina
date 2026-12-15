@@ -100,6 +100,7 @@ fn bytes_code(t: Bytes) -> Int {
     }
 }
 fn local_code(t: Bytes) -> Int {
+    if t == bytes(0x707562) { 80 } else {
     if t == bytes(0x6c6574) { 68 } else {
         if t == bytes(0x7768696c65) { 74 } else {
             if t == bytes(0x3a) { 58 } else {
@@ -112,6 +113,7 @@ fn local_code(t: Bytes) -> Int {
                 }
             }
         }
+    }
     }
 }
 fn token(t: Bytes,start: Int,end: Int) -> Bytes {

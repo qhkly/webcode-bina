@@ -833,3 +833,28 @@ including invalid names, types and arities. The direct compiler
 still does not accept imports or exports, and its source bounds
 are too small to compile the compiler modules themselves.
 Full independent self-compilation has not yet been achieved.
+
+
+### Direct compilation of public exports
+
+The direct Bina module compiler accepts pub fn declarations, rejects
+exporting main and records public visibility with the function
+descriptor. compile_exports.bina produces the canonical export table
+in bytewise lexical name order, independent of declaration order,
+using the existing package name and ID record writers. Private
+functions remain internal. The compiler is linked as nine source
+modules, with the seed and direct source/resource budgets unchanged.
+
+Differential tests compare whole compiled package bytes, public
+signatures and execution in the original and reloaded direct
+compiler. They cover differently ordered exports, common name
+prefixes, upper/lowercase ordering, private helpers and invalid
+declarations. A Bina-produced checked package is published into a
+temporary content-addressed store and linked with a seed-compiled
+consumer through the existing lock protocol; the original package
+files are removed and the linked consumer returns 42. This
+demonstrates a real usable export, not merely a serialized record.
+Direct import syntax, import call resolution and independent
+compiler self-compilation remain outstanding. The reference seed
+also has an existing ambiguous-symbol issue for declarations whose
+names differ only by case; full parity for this edge is not claimed.

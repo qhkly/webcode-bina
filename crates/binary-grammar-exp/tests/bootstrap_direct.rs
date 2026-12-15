@@ -825,8 +825,7 @@ fn direct_compiler_three_generations() -> Result<(),String> {
         if generation == 3 {
             // Compile the machine-code emitter with the third-generation Bina
             // compiler, then let that emitter generate real ARM64 instructions.
-            let native_policy=wide_compile(&current,include_str!("../../../examples/bootstrap/native_arm64.bina"))?;
-            let native_policy=compiler::load_compiled_package(native_policy.as_slice())?;
+            let native_policy=native_arm64_acceptance::build_policy(|src|Ok(wide_compile(&current,src)?.as_slice().to_vec()),&root)?;
             native_arm64_acceptance::verify_arm64(&native_policy,|src|Ok(wide_compile(&current,src)?.as_slice().to_vec()),&root)?;
             // The third-generation compiler emits the guest graph program.
             let graph_src="import graph.read()->Bytes; import graph.apply(p:Bytes)->Bytes; fn main()->Int{let p:Bytes=graph.apply(bytes(0x0100));byte_at(graph.read(),0)}";

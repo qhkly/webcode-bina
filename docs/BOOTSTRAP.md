@@ -1152,55 +1152,55 @@ file paths, network endpoints or node identifiers.
 
 ## Experimental self-hosted ARM64 machine-code backend
 
-native_arm64.bina implements a small, separately selectable native
-backend. It consumes the canonical BINAIR01 representation, with empty
-function/import/export tables and a closed Int-result expression. The
-supported subset includes signed 64-bit literals, addition, subtraction,
-multiplication, Bool literals, scalar comparisons, local Int/Bool
-bindings and references, conditional expressions, lazy &&/|| and stateful while expressions.
-Unsupported constructs are rejected rather than falling back.
+The native backend consists of native_arm64.bina (module assembly) and
+native_arm64_body.bina (expression lowering), linked as checked Bina packages.
+It consumes canonical BINAIR01, supports Int/Bool local functions and a closed
+Int-result entry, and rejects imports and exports in the input module.
+Supported operations include signed 64-bit literals, checked addition,
+subtraction, multiplication, scalar comparisons, locals, conditional
+expressions, lazy &&/|| and stateful while expressions. Local function
+calls, forward references, recursion and mutual recursion are supported.
+Unsupported constructs are rejected without a Rust code-generation fallback.
 
-A bounded prefix scan and reverse structural reduction produce chunks
-of little-endian AArch64 machine-code bytes. The emitted code evaluates
-operands left to right and executes only the selected branch (including
-short-circuit operators). Canonical local IDs 1..64 occupy fixed,
-separate eight-byte stack slots in a 512-byte local frame. Temporary
-values use aligned 16-byte stack slots. The independently checked IR
-ensures lexical binding validity; the emitter rejects out-of-range
-IDs. No dynamic machine-code patching or executable-memory mapping is
-needed. Branch offsets are computed in Bina from emitted chunk sizes.
+The Bina emitter scans prefix IR and reduces bounded expression records
+into code fragments, calculating both control-flow offsets and a compact
+function-offset table. The generated module is position independent.
+Arguments evaluate left to right, then the call checks the shared fuel
+and recursion depth. Each callee saves the caller's local-frame pointer
+and return address, uses its own 512-byte local frame, and copies up to
+four Int/Bool arguments from aligned temporary stack slots. Canonical
+local IDs 1..64 map to eight-byte slots. The native call ABI is internal
+to this experimental generator, not the published package ABI.
 
-A shared native fuel register starts at 4096 and is decremented before each
-loop update, after evaluating its condition, matching the checked interpreter.
-Nested and consecutive loops share the budget. A backward branch is encoded
-in Bina; budget exhaustion returns status 1 without writing the result.
+A shared native fuel register starts at 4096. Each call consumes one
+unit after evaluating arguments, and each loop update consumes one
+after its condition; recursive calls are limited to depth 32. Nested
+and consecutive calls and loops share the budget. The machine code
+restores the original caller's SP and return address even on failure
+inside a nested frame. Success stores the Int and returns status 0;
+arithmetic overflow, fuel exhaustion or depth exhaustion return status 1
+without changing the caller's result (C ABI: int function(int64_t *out),
+with a non-null writable out required). Only volatile registers are used.
 
-The leaf function preserves stack alignment and restores SP on success
-or failure. Only volatile registers are used. Signed arithmetic overflow
-returns status 1 without changing the caller's result; success stores the
-Int and returns status 0 (ABI: C int function(int64_t *out), non-null
-writable out required).
+compiler::emit_arm64_subset independently checks IR and invokes a trusted
+linked Bina emitter policy. It is a raw-code generator, not a verifier
+or sandbox for arbitrary native code. The subset limits the input to
+2048 bytes, eight functions, four parameters per function, 64 records
+per expression body, and 4096 output bytes; the policy also remains
+subject to interpreter fuel. The original rustc-based native package
+backend is unchanged.
 
-The explicit compiler::emit_arm64_subset API independently checks input
-IR, then invokes a trusted Bina emitter policy. This is an experimental
-raw-code generator, not a verifier for arbitrary native code: only run
-code from a trusted compiler, in a suitable native execution environment.
-The input is at most 2048 bytes, 64 expression records, and remains
-subject to the interpreter fuel and output bounds. The established
-rustc-based native package backend is unchanged.
+Tests compile both emitter modules and the sample programs using the
+third-generation Bina compiler, link the emitter packages by exact
+content hash, and pass the generated instruction bytes unchanged to an
+assembly .byte section. Clang only assembles/links the bytes and C test
+harness. On ARM64 macOS/Linux, 50 cases compare actual CPU execution
+with checked-IR semantics, including recursion, mutual recursion,
+argument order, local-frame isolation, shared fuel, depth limits,
+overflow, short-circuiting and caller ABI preservation. Other platforms
+test generation and rejection only.
 
-The regression compiles the emitter itself and all test inputs using the
-third-generation Bina compiler, feeds the emitted bytes unchanged into
-an assembly .byte section, and uses clang solely to assemble/link a C
-test harness and those bytes. On ARM64 macOS/Linux, the resulting native
-executable checks 34 cases against checked-IR semantics: literal bit
-patterns, nested arithmetic, subtraction order, negative multiplication,
-signed bounds and overflow, nested bindings and shadowing, all scalar
-comparisons, nested conditionals, skipped overflowing branches, lazy
-Boolean operators, evaluated overflow, nested loops, zero iterations,
-exactly 4096 updates, shared fuel exhaustion and infinite-loop rejection.
-Invalid packages, imports, calls, Bytes and non-Int results are rejected. On other
-architectures only code generation and rejection are tested.
-This is a direct native subset, not a complete self-hosted native
-compiler. Calls, Bytes, effects, object format and standalone
-runtime still need implementation.
+This is still a bounded native subset, not a fully self-hosted native
+compiler. Bytes, imported effects, exported/native package ABI,
+object-file generation and a standalone native runtime remain to be
+implemented.

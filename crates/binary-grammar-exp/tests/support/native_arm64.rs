@@ -1,5 +1,34 @@
 use binary_grammar_exp::compiler::{self, Program, Val};
 
+pub fn build_policy(
+    compile: impl Fn(&str) -> Result<Vec<u8>, String>,
+    dir: &std::path::Path,
+) -> Result<Program, String> {
+    use binary_grammar_exp::packages::{PackageLock, PackageStore};
+    let root = dir.join("native-policy");
+    std::fs::create_dir(&root).map_err(|e| e.to_string())?;
+    let mut store = PackageStore::open(&root.join("cache"))?;
+    let mut lock = String::from("BINA-LOCK 1\n");
+    for (name, src) in [
+        (
+            "body",
+            include_str!("../../../../examples/bootstrap/native_arm64_body.bina"),
+        ),
+        (
+            "driver",
+            include_str!("../../../../examples/bootstrap/native_arm64.bina"),
+        ),
+    ] {
+        let bytes = compile(src)?;
+        let path = root.join(format!("{name}.bpk"));
+        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+        let hash = store.publish(&path)?;
+        lock.push_str(&format!("package {name} {name} 1.0.0 {hash}\n"));
+    }
+    lock.push_str("root app driver\ndep driver body body\n");
+    store.link(&PackageLock::parse(&lock)?, None, "app")
+}
+
 pub fn verify_arm64(
     policy: &Program,
     compile: impl Fn(&str) -> Result<Vec<u8>, String>,
@@ -88,6 +117,22 @@ pub fn verify_arm64(
             "fn main()->Int{if while b:Bool=true;b{false}{0}else{42}}",
             Some(42),
         ),
+        ("fn f()->Int{42} fn main()->Int{f()}",Some(42)),
+        ("fn f(a:Int,b:Int)->Int{a-b} fn main()->Int{f(50,8)}",Some(42)),
+        ("fn f(a:Int,b:Int,c:Int,d:Int)->Int{a+b*c-d} fn main()->Int{f(4,8,5,2)}",Some(42)),
+        ("fn f(n:Int)->Int{if n==0{1}else{n*f(n-1)}} fn main()->Int{f(5)}",Some(120)),
+        ("fn a(x:Int)->Int{b(x)+1} fn b(x:Int)->Int{x*2} fn main()->Int{a(20)}",Some(41)),
+        ("fn f(n:Int)->Int{if n==0{42}else{f(n-1)}} fn main()->Int{f(31)}",Some(42)),
+        ("fn f(n:Int)->Int{if n==0{42}else{f(n-1)}} fn main()->Int{f(32)}",None),
+        ("fn f()->Int{9223372036854775807+1} fn main()->Int{f()}",None),
+        ("fn f(x:Bool)->Bool{x==false} fn main()->Int{if f(false){42}else{0}}",Some(42)),
+        ("fn f(n:Int)->Int{while i:Int=0;i<n{i+1}} fn main()->Int{f(4095)}",Some(4095)),
+        ("fn f(n:Int)->Int{while i:Int=0;i<n{i+1}} fn main()->Int{f(4096)}",None),
+        ("fn f(x:Int)->Int{let z:Int=x+2;z} fn main()->Int{let z:Int=5;f(z)+z}",Some(12)),
+        ("fn a(n:Int)->Bool{if n==0{true}else{b(n-1)}} fn b(n:Int)->Bool{if n==0{false}else{a(n-1)}} fn main()->Int{if a(10){42}else{0}}",Some(42)),
+        ("fn f(a:Int,b:Int)->Int{a-b} fn g(x:Int)->Int{x*2} fn main()->Int{f(g(25),g(4))}",Some(42)),
+        ("fn f(n:Int)->Int{if n==0{1}else{f(n-1)+f(n-1)}} fn main()->Int{f(12)}",None),
+        ("fn f()->Int{42} fn g()->Int{9223372036854775807+1} fn main()->Int{if true{f()}else{g()}}",Some(42)),
     ];
     let mut asm = String::from(".text\n");
     let mut c = String::from("#include <stdint.h>\n#include <stdio.h>\n");
@@ -106,9 +151,10 @@ pub fn verify_arm64(
                 code,
                 vec![
                     0xe8, 3, 0, 0xaa, 0xe9, 3, 0, 0x91, 0xff, 3, 8, 0xd1, 0xea, 3, 0, 0x91, 0x0b,
-                    0, 0x82, 0xd2, 0x40, 5, 0x80, 0xd2, 0, 0, 0xa0, 0xf2, 0, 0, 0xc0, 0xf2, 0, 0,
+                    0, 0x82, 0xd2, 0xef, 3, 0x1e, 0xaa, 0x0e, 0, 0x80, 0xd2, 0x4c, 0, 0, 0x10, 1,
+                    0, 0, 0x14, 0x40, 5, 0x80, 0xd2, 0, 0, 0xa0, 0xf2, 0, 0, 0xc0, 0xf2, 0, 0,
                     0xe0, 0xf2, 0xe0, 0x0f, 0x1f, 0xf8, 0xe0, 7, 0x41, 0xf8, 0x3f, 1, 0, 0x91, 0,
-                    1, 0, 0xf9, 0, 0, 0x80, 0x52, 0xc0, 3, 0x5f, 0xd6
+                    1, 0, 0xf9, 0, 0, 0x80, 0x52, 0xe0, 1, 0x1f, 0xd6
                 ]
             );
         }
@@ -125,7 +171,11 @@ pub fn verify_arm64(
                 .join(",")
         ));
         // AAPCS64: verify stack restoration and nonvolatile registers on both exits.
-        let wrapper = if cfg!(target_os = "macos") { format!("_bina_abi_{i}") } else { format!("bina_abi_{i}") };
+        let wrapper = if cfg!(target_os = "macos") {
+            format!("_bina_abi_{i}")
+        } else {
+            format!("bina_abi_{i}")
+        };
         asm.push_str(&format!(".p2align 2\n.globl {wrapper}\n{wrapper}:\nstp x29,x30,[sp,#-32]!\nstp x19,x20,[sp,#16]\nmov x29,sp\nmov x19,#123\nmov x20,#456\nbl {symbol}\nmov x9,sp\ncmp x9,x29\nb.ne 1f\ncmp x19,#123\nb.ne 1f\ncmp x20,#456\nb.eq 2f\n1: mov w0,#99\n2: mov sp,x29\nldp x19,x20,[sp,#16]\nldp x29,x30,[sp],#32\nret\n"));
         c.push_str(&format!("extern int bina_abi_{i}(int64_t*);\n"));
         let expected_bits = expected.unwrap_or(777) as u64;
@@ -134,8 +184,10 @@ pub fn verify_arm64(
     }
     for src in [
         "fn main()->Bool{true}",
+        "fn f(a:Int,b:Int,c:Int,d:Int,e:Int)->Int{a} fn main()->Int{f(1,2,3,4,5)}",
+        "pub fn f()->Int{42} fn main()->Int{f()}",
+        "fn f(a:Bytes)->Int{byte_len(a)} fn main()->Int{f(bytes(0x01))}",
         "fn main()->Int{byte_len(bytes(0x01))}",
-        "fn f()->Int{1} fn main()->Int{f()}",
         "import io.read(n:Int)->Int; fn main()->Int{io.read(1)}",
     ] {
         let bpk = compile(src)?;

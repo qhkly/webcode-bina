@@ -1,157 +1,78 @@
-fn div8(n: Int) -> Int {
-    let a: Int = if n >= 128 { 128 } else { 0 };
-    let b: Int = if n-a >= 64 { 64 } else { 0 };
-    let c: Int = if n-a-b >= 32 { 32 } else { 0 };
-    let d: Int = if n-a-b-c >= 16 { 16 } else { 0 };
-    let e: Int = if n-a-b-c-d >= 8 { 1 } else { 0 };
-    (if a>0 {16} else {0})+(if b>0 {8} else {0})+(if c>0 {4} else {0})+(if d>0 {2} else {0})+e
+import body.div8(n: Int) -> Int;
+import body.div256(n: Int) -> Int;
+import body.word(n: Int) -> Bytes;
+import body.read16(b: Bytes,i: Int) -> Int;
+import body.local_access(id: Int,load: Bool) -> Bytes;
+import body.push(s: Bytes,v: Bytes) -> Bytes;
+import body.item(s: Bytes) -> Bytes;
+import body.rest(s: Bytes) -> Bytes;
+import body.compile_body(p: Bytes,i: Int) -> Bytes;
+fn params_ok(p: Bytes,i: Int,n: Int) -> Bool {
+    let end: Int=while k: Int=0; k<n && byte_at(p,i+k)<=1 && byte_at(p,i+n+1+k*8)==k+1 && byte_slice(p,i+n+2+k*8,i+n+9+k*8)==bytes(0x00000000000000) { k+1 };
+    end==n && byte_at(p,i+n)<=1
 }
-fn div256(n: Int) -> Int { while q: Int = 0; (q+1)*256 <= n { q+1 } }
-fn word(n: Int) -> Bytes {
-    let q: Int = div256(n);
-    byte_push(byte_push(bytes(0x),q),n-q*256)
-}
-fn read16(b: Bytes,i: Int) -> Int { byte_at(b,i)*256+byte_at(b,i+1) }
-fn record(tag: Int) -> Bytes { byte_push(bytes(0x),tag) }
-fn empty_record(tag: Int) -> Bytes { byte_concat(record(tag),bytes(0x0000000000000000)) }
-fn scanned(i: Int,records: Bytes,r: Bytes) -> Bytes { byte_concat(word(i),byte_concat(records,r)) }
-fn scan_step(p: Bytes,s: Bytes) -> Bytes {
-    let i: Int = read16(s,0);
-    let records: Bytes = byte_slice(s,2,byte_len(s));
-    let tag: Int = byte_at(p,i);
-    if byte_len(records) >= 576 { bytes(0x) } else {
-        if tag == 0 && i+9 <= byte_len(p) { scanned(i+9,records,byte_slice(p,i,i+9)) } else {
-            if tag == 1 && i+2 <= byte_len(p) && byte_at(p,i+1) <= 1 {
-                scanned(i+2,records,byte_concat(bytes(0x),byte_concat(byte_push(bytes(0x00),byte_at(p,i+1)),bytes(0x00000000000000))))
-            } else {
-                if tag == 5 && i+2 <= byte_len(p) && byte_at(p,i+1) <= 10 {
-                    scanned(i+2,records,empty_record(byte_at(p,i+1)+1))
-                } else {
-                    if tag == 6 { scanned(i+1,records,empty_record(15)) } else {
-                        if (tag == 2 && i+10 <= byte_len(p) || (tag == 4 || tag == 9) && i+9 <= byte_len(p)) &&
-                           byte_at(p,i+1) > 0 && byte_at(p,i+1) <= 64 && byte_slice(p,i+2,i+9) == bytes(0x00000000000000) {
-                            if tag == 2 && byte_at(p,i+9) > 1 { bytes(0x) } else {
-                                scanned(i+if tag == 2 { 10 } else { 9 },records,byte_concat(byte_push(record(if tag == 2 { 13 } else { if tag == 4 { 14 } else { 16 } }),byte_at(p,i+1)),bytes(0x00000000000000)))
-                            }
-                        } else { bytes(0x) }
-                    }
-                }
-            }
+fn header(p: Bytes,s: Bytes) -> Bytes {
+    let i: Int=body.read16(s,0);
+    let id: Int=byte_len(s)-1;
+    if i+10>byte_len(p) || byte_at(p,i)!=id || byte_slice(p,i+1,i+8)!=bytes(0x00000000000000) { bytes(0x) } else {
+        let n: Int=byte_at(p,i+8);
+        if n>4 || i+10+n*9>byte_len(p) || params_ok(p,i+9,n)==false { bytes(0x) } else {
+            byte_concat(body.word(i+10+n*9),byte_push(byte_slice(s,2,byte_len(s)),n))
         }
     }
 }
-fn mov_part(lo: Int,hi: Int,part: Int) -> Bytes {
-    let a: Int = div8(lo);
-    let b: Int = div8(hi);
-    let op: Int = if part == 0 { 210 } else { 242 };
-    byte_push(byte_push(byte_push(byte_push(bytes(0x),(lo-a*8)*32),a+(hi-b*8)*32),b+part*32+128),op)
-}
-fn literal(r: Bytes) -> Bytes {
-    let code: Bytes = while s: Bytes = bytes(0x); byte_len(s) < 16 {
-        let pos: Int = if byte_len(s)==0 { 0 } else { if byte_len(s)==4 { 1 } else { if byte_len(s)==8 { 2 } else { 3 } } };
-        byte_concat(s,mov_part(byte_at(r,1+pos*2),byte_at(r,2+pos*2),pos))
-    };
-    byte_concat(code,bytes(0xe00f1ff8))
-}
-fn arithmetic(tag: Int) -> Bytes {
-    let pop: Bytes = bytes(0xe10741f8e00741f8);
-    let operation: Bytes = if tag == 1 { bytes(0x000001ab87000054) } else {
-        if tag == 2 { bytes(0x000001eb87000054) } else { bytes(0x027c419b007c019b5ffc80eb80000054) }
-    };
-    byte_concat(pop,byte_concat(operation,bytes(0x3f01009120008052c0035fd6e00f1ff8)))
-}
-fn comparison(tag: Int) -> Bytes {
-    let op: Int = if tag == 4 { 23 } else { if tag == 5 { 7 } else { if tag == 6 { 167 } else { if tag == 7 { 199 } else { if tag == 8 { 215 } else { 183 } } } } };
-    byte_concat(bytes(0xe10741f8e00741f81f0001eb),byte_concat(byte_push(bytes(0xe0),op),bytes(0x9f9ae00f1ff8)))
-}
-fn local_access(id: Int,load: Bool) -> Bytes {
-    byte_concat(byte_push(bytes(0x40),1+(id-1)*4),if load { bytes(0x40f9) } else { bytes(0x00f9) })
-}
-fn constant(value: Int) -> Bytes {
-    byte_concat(byte_push(bytes(0x),value*32),bytes(0x0080d2e00f1ff8))
-}
-fn push(s: Bytes,v: Bytes) -> Bytes { byte_concat(s,byte_concat(v,word(byte_len(v)))) }
-fn top(s: Bytes) -> Int { byte_len(s)-2-read16(s,byte_len(s)-2) }
-fn item(s: Bytes) -> Bytes { byte_slice(s,top(s),byte_len(s)-2) }
-fn rest(s: Bytes) -> Bytes { byte_slice(s,0,top(s)) }
-fn branch(n: Int,reg: Int) -> Bytes {
-    let v: Int = n*8+reg;
-    let hi: Int = div256(v);
-    let upper: Int = div256(hi);
-    byte_push(byte_push(byte_push(byte_push(bytes(0x),v-hi*256),hi-upper*256),upper),180)
-}
-fn choose(c: Bytes,a: Bytes,b: Bytes) -> Bytes {
-    let first: Bytes = byte_concat(c,byte_concat(bytes(0xe00741f8),branch(byte_len(a)+8,0)));
-    byte_concat(first,byte_concat(a,byte_concat(branch(byte_len(b)+4,31),b)))
-}
-fn binary(tag: Int,a: Bytes,b: Bytes) -> Bytes {
-    if tag == 10 { choose(a,b,constant(0)) } else {
-        if tag == 11 { choose(a,constant(1),b) } else {
-            byte_concat(byte_concat(a,b),if tag <= 3 { arithmetic(tag) } else { comparison(tag) })
-        }
+fn copy_params(n: Int) -> Bytes {
+    while s: Bytes=bytes(0x); byte_len(s)<n*8 {
+        let k: Int=body.div8(byte_len(s));
+        let source: Int=9+(n-1-k)*8;
+        byte_concat(s,byte_concat(byte_push(bytes(0x40),source),byte_concat(bytes(0x41f9),body.local_access(k+1,false))))
     }
 }
-fn back_branch(n: Int) -> Bytes {
-    let hi: Int = div256(n);
-    let lo: Int = n-hi*256;
-    let q: Int = div8(lo);
-    let w: Int = hi*64+q*2+(if lo-q*8 >= 4 { 1 } else { 0 })-1;
-    let high: Int = div256(w);
-    byte_push(byte_push(bytes(0x),255-w+high*256),255-high)
+fn function_code(body: Bytes,n: Int) -> Bytes {
+    byte_concat(bytes(0xea7bbfa9ff0308d1ea030091),byte_concat(copy_params(n),byte_concat(body,bytes(0xe00741f8ff030891ea7bc1a8c0035fd6))))
 }
-fn loop_code(id: Int,init: Bytes,c: Bytes,step: Bytes) -> Bytes {
-    let store: Bytes = byte_concat(bytes(0xe00741f8),local_access(id,false));
-    let load: Bytes = byte_concat(local_access(id,true),bytes(0xe00f1ff8));
-    let budget: Bytes = bytes(0x8b0000b53f01009120008052c0035fd66b0500d1);
-    let body: Bytes = byte_concat(budget,byte_concat(step,store));
-    let head: Bytes = byte_concat(c,bytes(0xe00741f8));
-    let back: Bytes = byte_concat(back_branch(byte_len(head)+4+byte_len(body)),bytes(0xff17));
-    let cycle: Bytes = byte_concat(head,byte_concat(branch(byte_len(body)+8,0),byte_concat(body,back)));
-    byte_concat(init,byte_concat(store,byte_concat(cycle,load)))
-}
-fn reduce(r: Bytes,s: Bytes) -> Bytes {
-    let tag: Int = byte_at(r,0);
-    if tag == 0 { push(s,literal(r)) } else {
-        if tag == 13 { push(s,byte_concat(local_access(byte_at(r,1),true),bytes(0xe00f1ff8))) } else {
-            if byte_len(s) < 2 { bytes(0x) } else {
-                let a: Bytes = item(s);
-                let tail: Bytes = rest(s);
-                if byte_len(tail) < 2 { bytes(0x) } else {
-                    let b: Bytes = item(tail);
-                    let other: Bytes = rest(tail);
-                    if tag == 14 {
-                        push(other,byte_concat(a,byte_concat(bytes(0xe00741f8),byte_concat(local_access(byte_at(r,1),false),b))))
-                    } else {
-                        if tag == 15 || tag == 16 {
-                            if byte_len(other) < 2 { bytes(0x) } else { push(rest(other),if tag == 15 { choose(a,b,item(other)) } else { loop_code(byte_at(r,1),a,b,item(other)) }) }
-                        } else { push(other,binary(tag,a,b)) }
-                    }
-                }
-            }
-        }
+fn compile_function(p: Bytes,h: Bytes,s: Bytes) -> Bytes {
+    let k: Int=byte_at(s,2);
+    let result: Bytes=body.compile_body(p,body.read16(s,0));
+    if byte_len(result)<3 { bytes(0x) } else {
+        let body: Bytes=function_code(byte_slice(result,2,byte_len(result)),byte_at(h,k+2));
+        byte_concat(byte_slice(result,0,2),byte_concat(byte_push(bytes(0x),k+1),body.push(byte_slice(s,3,byte_len(s)),body)))
     }
 }
-fn generate(records: Bytes,s: Bytes) -> Bytes {
-    let i: Int = read16(s,0)-9;
-    let stack: Bytes = byte_slice(s,2,byte_len(s));
-    let reduced: Bytes = reduce(byte_slice(records,i,i+9),stack);
-    if byte_len(reduced) == 0 || byte_len(reduced) > 4096 { bytes(0x) } else { byte_concat(word(i),reduced) }
+fn offset32(n: Int) -> Bytes {
+    let hi: Int=body.div256(n);
+    byte_concat(byte_push(byte_push(bytes(0x),n-hi*256),hi),bytes(0x0000))
+}
+fn assemble(stack: Bytes,n: Int,base: Int) -> Bytes {
+    if n==0 { bytes(0x) } else {
+        let prev: Bytes=body.rest(stack);
+        let entry: Bytes=offset32(base+byte_len(prev)-2*(n-1));
+        let earlier: Bytes=assemble(prev,n-1,base);
+        let table: Int=(n-1)*4;
+        byte_concat(byte_slice(earlier,0,table),byte_concat(entry,byte_concat(byte_slice(earlier,table,byte_len(earlier)),body.item(stack))))
+    }
+}
+fn root_code(body: Bytes) -> Bytes {
+    byte_concat(body,bytes(0xe00741f83f010091000100f900008052e0011fd6))
 }
 pub fn emit_arm64(p: Bytes) -> Bytes {
-    if byte_len(p) <= 20 || byte_len(p) > 2048 { bytes(0x) } else {
-        if byte_slice(p,0,20) != bytes(0x42494e4149523031000000000000000000000000) { bytes(0x) } else {
-            let scan: Bytes = while s: Bytes = bytes(0x0014); byte_len(s) > 0 && read16(s,0) < byte_len(p) { scan_step(p,s) };
-            if byte_len(scan) == 0 || read16(scan,0) != byte_len(p) { bytes(0x) } else {
-                let records: Bytes = byte_slice(scan,2,byte_len(scan));
-                let result: Bytes = while s: Bytes = word(byte_len(records)); byte_len(s) > 0 && read16(s,0) > 0 { generate(records,s) };
-                if byte_len(result) < 4 { bytes(0x) } else {
-                    let stack: Bytes = byte_slice(result,2,byte_len(result));
-                    if top(stack) != 0 { bytes(0x) } else {
-                        byte_concat(bytes(0xe80300aae9030091ff0308d1ea0300910b0082d2),byte_concat(item(stack),bytes(0xe00741f83f010091000100f900008052c0035fd6)))
+    if byte_len(p)<=20 || byte_len(p)>2048 { bytes(0x) } else {
+        let n: Int=byte_at(p,8);
+        if n>8 || byte_slice(p,0,8)!=bytes(0x42494e4149523031) || byte_slice(p,9,20)!=bytes(0x0000000000000000000000) { bytes(0x) } else {
+            let h: Bytes=while s: Bytes=body.word(20); byte_len(s)>0 && byte_len(s)<n+2 { header(p,s) };
+            if byte_len(h)!=n+2 { bytes(0x) } else {
+                let funcs: Bytes=while s: Bytes=byte_concat(byte_slice(h,0,2),bytes(0x00)); byte_len(s)>0 && byte_at(s,2)<n { compile_function(p,h,s) };
+                if byte_len(funcs)<3 { bytes(0x) } else {
+                    let root: Bytes=body.compile_body(p,body.read16(funcs,0));
+                    if byte_len(root)<3 || body.read16(root,0)!=byte_len(p) { bytes(0x) } else {
+                        let main_code: Bytes=root_code(byte_slice(root,2,byte_len(root)));
+                        let all: Bytes=assemble(byte_slice(funcs,3,byte_len(funcs)),n,n*4+byte_len(main_code));
+                        let prologue: Bytes=byte_concat(byte_concat(bytes(0xe80300aae9030091ff0308d1ea0300910b0082d2ef031eaa),bytes(0x0e0080d24c000010)),byte_push(bytes(0x),n+1));
+                        byte_concat(byte_concat(prologue,bytes(0x000014)),byte_concat(byte_slice(all,0,n*4),byte_concat(main_code,byte_slice(all,n*4,byte_len(all)))))
                     }
                 }
             }
         }
     }
 }
-fn main() -> Bytes { emit_arm64(bytes(0x42494e4149523031000000000000000000000000002a00000000000000)) }
+fn main() -> Bytes { emit_arm64(byte_concat(bytes(0x42494e4149523031000000000000000000000000002a0000),bytes(0x0000000000))) }

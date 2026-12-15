@@ -1,0 +1,23 @@
+fn div256(n:Int)->Int { while q:Int=0;(q+1)*256<=n{q+1} }
+fn div4(n:Int)->Int { while q:Int=0;(q+1)*4<=n{q+1} }
+fn len_word(n:Int)->Bytes {
+    let h:Int=div256(n);
+    byte_concat(byte_push(byte_push(bytes(0x),n-h*256),h),bytes(0x000000000000))
+}
+pub fn literal(p:Bytes,i:Int,n:Int)->Bytes {
+    let raw:Bytes=byte_slice(p,i,i+n);
+    let padding:Int=div4(n+3)*4-n;
+    let data:Bytes=byte_concat(len_word(n),byte_concat(raw,byte_slice(bytes(0x000000),0,padding)));
+    let jump:Int=1+div4(byte_len(data));
+    let hi:Int=div256(jump);
+    let op:Bytes=byte_concat(byte_push(byte_push(bytes(0x),jump-hi*256),hi),bytes(0x0014));
+    byte_concat(bytes(0x40000010),byte_concat(op,byte_concat(data,bytes(0xe00f1ff8))))
+}
+pub fn reserve()->Bytes { byte_concat(bytes(0xf1030091030280d2ff0740d1ff0300f9630400f1a1ffff54),bytes(0xf0030091)) }
+pub fn length()->Bytes { bytes(0xe00741f8000040f9e00f1ff8) }
+pub fn at()->Bytes { byte_concat(bytes(0xe10741f8e00741f8020040f93f0002eba200005400200091),bytes(0x00686138e00f1ff8040000143f01009120008052e0011fd6)) }
+pub fn concat()->Bytes { byte_concat(byte_concat(byte_concat(byte_concat(byte_concat(bytes(0xe10741f8e00741f8078440f82d8440f8e2000d8b5f4040f1),bytes(0xe8020054433c009163f07d920302038b7f0011eb48020054)),bytes(0xe40310aa820000f985200091f00303aaa70000b406144038)),bytes(0xa6140038e70400f1a1ffff54ad0000b426144038a6140038)),bytes(0xad0500f1a1ffff54e00304aae00f1ff8040000143f010091)),bytes(0x20008052e0011fd6)) }
+pub fn append()->Bytes { byte_concat(byte_concat(byte_concat(byte_concat(bytes(0xe10741f8e00741f83ffc03f1e8020054078440f8e2040091),bytes(0x5f4040f168020054433c009163f07d920302038b7f0011eb)),bytes(0xc8010054e40310aa820000f985200091f00303aaa70000b4)),bytes(0x06144038a6140038e70400f1a1ffff54a1000039e00304aa)),bytes(0xe00f1ff8040000143f01009120008052e0011fd6)) }
+pub fn slice()->Bytes { byte_concat(byte_concat(byte_concat(byte_concat(byte_concat(bytes(0xe20741f8e10741f8e00741f8038440f85f0003eb28030054),bytes(0x3f0002ebe8020054420001cb0000018be70302aa5f4040f1)),bytes(0x48020054433c009163f07d920302038b7f0011eba8010054)),bytes(0xe40310aa820000f985200091f00303aaa70000b406144038)),bytes(0xa6140038e70400f1a1ffff54e00304aae00f1ff804000014)),bytes(0x3f01009120008052e0011fd6)) }
+pub fn equal(negate:Bool)->Bytes { byte_concat(byte_concat(byte_concat(bytes(0xe10741f8e00741f8028440f8238440f85f0003eb41010054),bytes(0xe20000b404144038251440389f00056ba1000054420400f1)),bytes(0x61ffff54200080d202000014000080d2)),if negate {bytes(0x000040d2e00f1ff8)}else{bytes(0xe00f1ff8)}) }
+fn main()->Int { 0 }

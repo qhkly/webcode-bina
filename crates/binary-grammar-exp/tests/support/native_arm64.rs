@@ -11,6 +11,14 @@ pub fn build_policy(
     let mut lock = String::from("BINA-LOCK 1\n");
     for (name, src) in [
         (
+            "mem",
+            include_str!("../../../../examples/bootstrap/native_arm64_bytes.bina"),
+        ),
+        (
+            "scan",
+            include_str!("../../../../examples/bootstrap/native_arm64_scan.bina"),
+        ),
+        (
             "body",
             include_str!("../../../../examples/bootstrap/native_arm64_body.bina"),
         ),
@@ -25,7 +33,7 @@ pub fn build_policy(
         let hash = store.publish(&path)?;
         lock.push_str(&format!("package {name} {name} 1.0.0 {hash}\n"));
     }
-    lock.push_str("root app driver\ndep driver body body\n");
+    lock.push_str("root app driver\ndep driver body body\ndep driver mem mem\ndep body scan scan\ndep body mem mem\n");
     store.link(&PackageLock::parse(&lock)?, None, "app")
 }
 
@@ -133,16 +141,57 @@ pub fn verify_arm64(
         ("fn f(a:Int,b:Int)->Int{a-b} fn g(x:Int)->Int{x*2} fn main()->Int{f(g(25),g(4))}",Some(42)),
         ("fn f(n:Int)->Int{if n==0{1}else{f(n-1)+f(n-1)}} fn main()->Int{f(12)}",None),
         ("fn f()->Int{42} fn g()->Int{9223372036854775807+1} fn main()->Int{if true{f()}else{g()}}",Some(42)),
+        ("fn main()->Int{byte_len(bytes(0x))}",Some(0)),
+        ("fn main()->Int{byte_at(bytes(0x002aff00),1)}",Some(42)),
+        ("fn main()->Int{byte_at(bytes(0x002aff00),2)}",Some(255)),
+        ("fn main()->Int{byte_at(bytes(0x01),1)}",None),
+        ("fn main()->Int{byte_at(bytes(0x01),0-1)}",None),
+        ("fn main()->Int{let b:Bytes=byte_concat(bytes(0x0102),bytes(0x2a));byte_at(b,2)}",Some(42)),
+        ("fn main()->Int{byte_at(byte_push(bytes(0x01),42),1)}",Some(42)),
+        ("fn main()->Int{byte_len(byte_push(bytes(0x),256))}",None),
+        ("fn main()->Int{byte_len(byte_push(bytes(0x),0-1))}",None),
+        ("fn main()->Int{byte_at(byte_slice(bytes(0x01022a04),1,4),1)}",Some(42)),
+        ("fn main()->Int{byte_len(byte_slice(bytes(0x0102),2,2))}",Some(0)),
+        ("fn main()->Int{byte_len(byte_slice(bytes(0x0102),2,1))}",None),
+        ("fn main()->Int{byte_len(byte_slice(bytes(0x0102),0,3))}",None),
+        ("fn main()->Int{if bytes(0x012a)==byte_push(bytes(0x01),42){42}else{0}}",Some(42)),
+        ("fn main()->Int{if bytes(0x0102)!=bytes(0x0103)&&bytes(0x)!=bytes(0x00){42}else{0}}",Some(42)),
+        ("fn main()->Int{if bytes(0x)==byte_slice(bytes(0x01),0,0){42}else{0}}",Some(42)),
+        ("fn f(a:Bytes)->Bytes{byte_push(a,42)} fn main()->Int{byte_at(f(bytes(0x01)),1)}",Some(42)),
+        ("fn f(a:Bytes,n:Int)->Bytes{if n==0{a}else{f(byte_push(a,42),n-1)}} fn main()->Int{byte_len(f(bytes(0x),10))}",Some(10)),
+        ("fn main()->Int{let a:Bytes=bytes(0x01);let b:Bytes=byte_push(a,42);byte_at(a,0)+byte_at(b,1)}",Some(43)),
+        ("fn main()->Int{let b:Bytes=while a:Bytes=bytes(0x);byte_len(a)<100{byte_push(a,42)};byte_at(b,99)}",Some(42)),
+        ("fn main()->Int{if false{byte_at(bytes(0x),0)}else{42}}",Some(42)),
+        ("fn main()->Int{let a:Bytes=if true{bytes(0x000102030405062a0809)}else{bytes(0x)};byte_at(a,7)}",Some(42)),
+        ("fn main()->Int{if (if true{bytes(0x01)}else{bytes(0x02)})==bytes(0x01){42}else{0}}",Some(42)),
+        ("fn f()->Bytes{bytes(0x002a)} fn main()->Int{if f()!=byte_slice(bytes(0x012a),1,2){42}else{0}}",Some(42)),
+        ("fn main()->Int{if (while b:Bytes=bytes(0x);byte_len(b)<2{byte_push(b,42)})==bytes(0x2a2a){42}else{0}}",Some(42)),
+        ("fn main()->Int{byte_len(byte_slice(bytes(0x01),0-1,1))}",None),
+        ("fn main()->Int{byte_len(byte_slice(bytes(0x01),0,0-1))}",None),
+        ("fn f(a:Bytes)->Int{byte_at(a,1)} fn main()->Int{f(bytes(0x01))}",None),
+        ("fn main()->Int{while i:Int=0;i<4096{let b:Bytes=byte_push(bytes(0x),1);i+byte_len(b)}}",Some(4096)),
+
     ];
     let mut asm = String::from(".text\n");
     let mut c = String::from("#include <stdint.h>\n#include <stdio.h>\n");
     let mut checks = String::new();
-    for (i, (src, expected)) in examples.iter().enumerate() {
+    let arena_cases=[
+        ("fn main()->Int{byte_len(while a:Bytes=bytes(0x);byte_len(a)<400{byte_push(a,42)})}",None),
+        ("fn main()->Int{let n:Int=while i:Int=0;i<4096{let b:Bytes=byte_push(bytes(0x),1);i+byte_len(b)};n+byte_len(byte_push(bytes(0x),1))}",None),
+    ];
+    for (i, (src, expected)) in examples.iter().chain(arena_cases.iter()).enumerate() {
         let bpk = compile(src)?;
         let checked = compiler::load_compiled_package(&bpk)?;
-        match expected {
-            Some(n) => assert_eq!(checked.run()?, Val::Int(*n)),
-            None => assert!(checked.run().is_err()),
+        if i >= examples.len() {
+            assert_eq!(
+                checked.run()?,
+                Val::Int(if i == examples.len() { 400 } else { 4097 })
+            );
+        } else {
+            match expected {
+                Some(n) => assert_eq!(checked.run()?, Val::Int(*n)),
+                None => assert!(checked.run().is_err()),
+            }
         }
         let code = compiler::emit_arm64_subset(policy, &bpk)?;
         assert_eq!(&code[..8], &[0xe8, 3, 0, 0xaa, 0xe9, 3, 0, 0x91]);
@@ -150,11 +199,13 @@ pub fn verify_arm64(
             assert_eq!(
                 code,
                 vec![
-                    0xe8, 3, 0, 0xaa, 0xe9, 3, 0, 0x91, 0xff, 3, 8, 0xd1, 0xea, 3, 0, 0x91, 0x0b,
-                    0, 0x82, 0xd2, 0xef, 3, 0x1e, 0xaa, 0x0e, 0, 0x80, 0xd2, 0x4c, 0, 0, 0x10, 1,
-                    0, 0, 0x14, 0x40, 5, 0x80, 0xd2, 0, 0, 0xa0, 0xf2, 0, 0, 0xc0, 0xf2, 0, 0,
-                    0xe0, 0xf2, 0xe0, 0x0f, 0x1f, 0xf8, 0xe0, 7, 0x41, 0xf8, 0x3f, 1, 0, 0x91, 0,
-                    1, 0, 0xf9, 0, 0, 0x80, 0x52, 0xe0, 1, 0x1f, 0xd6
+                    0xe8, 3, 0, 0xaa, 0xe9, 3, 0, 0x91, 0xf1, 3, 0, 0x91, 3, 2, 0x80, 0xd2, 0xff,
+                    7, 0x40, 0xd1, 0xff, 3, 0, 0xf9, 0x63, 4, 0, 0xf1, 0xa1, 0xff, 0xff, 0x54,
+                    0xf0, 3, 0, 0x91, 0xff, 3, 8, 0xd1, 0xea, 3, 0, 0x91, 0x0b, 0, 0x82, 0xd2,
+                    0xef, 3, 0x1e, 0xaa, 0x0e, 0, 0x80, 0xd2, 0x4c, 0, 0, 0x10, 1, 0, 0, 0x14,
+                    0x40, 5, 0x80, 0xd2, 0, 0, 0xa0, 0xf2, 0, 0, 0xc0, 0xf2, 0, 0, 0xe0, 0xf2,
+                    0xe0, 0x0f, 0x1f, 0xf8, 0xe0, 7, 0x41, 0xf8, 0x3f, 1, 0, 0x91, 0, 1, 0, 0xf9,
+                    0, 0, 0x80, 0x52, 0xe0, 1, 0x1f, 0xd6
                 ]
             );
         }
@@ -186,8 +237,6 @@ pub fn verify_arm64(
         "fn main()->Bool{true}",
         "fn f(a:Int,b:Int,c:Int,d:Int,e:Int)->Int{a} fn main()->Int{f(1,2,3,4,5)}",
         "pub fn f()->Int{42} fn main()->Int{f()}",
-        "fn f(a:Bytes)->Int{byte_len(a)} fn main()->Int{f(bytes(0x01))}",
-        "fn main()->Int{byte_len(bytes(0x01))}",
         "import io.read(n:Int)->Int; fn main()->Int{io.read(1)}",
     ] {
         let bpk = compile(src)?;
@@ -229,7 +278,7 @@ pub fn verify_arm64(
         );
         println!(
             "ARM64: {} emitted machine-code cases executed on CPU",
-            examples.len()
+            examples.len() + arena_cases.len()
         );
     }
     Ok(())

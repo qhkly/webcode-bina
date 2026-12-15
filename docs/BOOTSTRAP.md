@@ -1152,35 +1152,59 @@ file paths, network endpoints or node identifiers.
 
 ## Experimental self-hosted ARM64 machine-code backend
 
-The native backend consists of native_arm64.bina (module assembly) and
-native_arm64_body.bina (expression lowering), linked as checked Bina packages.
-It consumes canonical BINAIR01, supports Int/Bool local functions and a closed
-Int-result entry, and rejects imports and exports in the input module.
+The native backend is implemented in four Bina modules:
+native_arm64.bina (module assembly), native_arm64_scan.bina (prefix IR
+scanning), native_arm64_body.bina (expression lowering), and
+native_arm64_bytes.bina (byte operations and memory). The compiler links
+these as checked packages by exact content hash. It consumes canonical
+BINAIR01 and emits position-independent ARM64 machine code for a closed
+Int-result entry, with local Int, Bool and Bytes functions and bindings.
+Imports and exports in the input module are rejected.
+
 Supported operations include signed 64-bit literals, checked addition,
-subtraction, multiplication, scalar comparisons, locals, conditional
-expressions, lazy &&/|| and stateful while expressions. Local function
-calls, forward references, recursion and mutual recursion are supported.
-Unsupported constructs are rejected without a Rust code-generation fallback.
+subtraction, multiplication, scalar comparisons, locals, conditionals,
+lazy &&/||, while expressions, local calls, recursion, mutual recursion,
+Bytes literals, length, indexing, slicing, concatenation, appending and
+content equality/inequality. There is no Rust code-generation fallback.
 
-The Bina emitter scans prefix IR and reduces bounded expression records
-into code fragments, calculating both control-flow offsets and a compact
-function-offset table. The generated module is position independent.
-Arguments evaluate left to right, then the call checks the shared fuel
-and recursion depth. Each callee saves the caller's local-frame pointer
-and return address, uses its own 512-byte local frame, and copies up to
-four Int/Bool arguments from aligned temporary stack slots. Canonical
-local IDs 1..64 map to eight-byte slots. The native call ABI is internal
-to this experimental generator, not the published package ABI.
+The emitter scans prefix IR and reduces bounded expression records into
+typed code fragments, calculating branch offsets and a compact function
+offset table. Arguments evaluate left to right, then the call checks
+the shared fuel and recursion depth. Each callee saves the caller's
+local-frame pointer and return address, uses its own 512-byte local
+frame, and copies up to four arguments from aligned temporary stack
+slots. Canonical local IDs 1..64 map to eight-byte slots.
 
-A shared native fuel register starts at 4096. Each call consumes one
-unit after evaluating arguments, and each loop update consumes one
-after its condition; recursive calls are limited to depth 32. Nested
-and consecutive calls and loops share the budget. The machine code
-restores the original caller's SP and return address even on failure
-inside a nested frame. Success stores the Int and returns status 0;
-arithmetic overflow, fuel exhaustion or depth exhaustion return status 1
-without changing the caller's result (C ABI: int function(int64_t *out),
-with a non-null writable out required). Only volatile registers are used.
+A native Bytes value is a pointer to immutable storage containing an
+eight-byte length followed by the bytes. Literals are stored in inline
+read-only code data with position-independent addresses; control flow
+skips over that data. Constructed byte values use a single 64 KiB
+stack-backed bump arena, reserved and touched in 4 KiB steps on entry.
+Objects are aligned to eight bytes; concatenation, append and slice
+allocate and copy without changing their operands. The arena and all
+frames are reclaimed together on return or failure. No garbage collector,
+heap allocation, pointer truncation, or mutation of an existing Bytes
+value is needed. Bytes can cross internal calls and outlive their
+callee's frame, but cannot escape the entry invocation.
+
+The arena deliberately imposes an additional native resource bound:
+allocation can fail before the interpreter's individual 65536-byte
+value limit (including for repeated construction in loops). No in-run
+reclamation or allocation growth is implemented yet. Length/index/slice
+bounds, byte values 0..255, arena capacity and arithmetic overflow are
+checked before access or writes. Equality compares byte content, not
+addresses. This native representation is internal to the generator, not
+the public package ABI.
+
+A shared fuel register starts at 4096. Each call consumes one unit after
+evaluating arguments, and each loop update consumes one after its
+condition; recursive calls are limited to depth 32. The code restores
+the original caller's SP and return address even on nested failure.
+Success stores the Int and returns status 0; overflow, bounds, memory
+capacity, fuel or depth exhaustion return status 1 without changing
+the caller's result (C ABI: int function(int64_t *out), with a non-null
+writable out required). Only volatile registers are used. The caller
+must have sufficient native stack space for the arena and frames.
 
 compiler::emit_arm64_subset independently checks IR and invokes a trusted
 linked Bina emitter policy. It is a raw-code generator, not a verifier
@@ -1190,17 +1214,18 @@ per expression body, and 4096 output bytes; the policy also remains
 subject to interpreter fuel. The original rustc-based native package
 backend is unchanged.
 
-Tests compile both emitter modules and the sample programs using the
+Tests compile all four emitter modules and the sample programs using the
 third-generation Bina compiler, link the emitter packages by exact
-content hash, and pass the generated instruction bytes unchanged to an
-assembly .byte section. Clang only assembles/links the bytes and C test
-harness. On ARM64 macOS/Linux, 50 cases compare actual CPU execution
-with checked-IR semantics, including recursion, mutual recursion,
-argument order, local-frame isolation, shared fuel, depth limits,
-overflow, short-circuiting and caller ABI preservation. Other platforms
-test generation and rejection only.
+content hash, and pass the generated bytes unchanged to an assembly
+.byte section. Clang only assembles/links those bytes and a C test
+harness. On ARM64 macOS/Linux, 81 cases execute on the CPU and verify
+checked-IR semantics, caller ABI preservation, byte alias independence,
+nested calls, content comparisons, negative bounds, exact arena capacity
+and failure without output modification. Two cases explicitly test the
+native arena limit against successful interpreter executions. Other
+platforms test generation and rejection only.
 
-This is still a bounded native subset, not a fully self-hosted native
-compiler. Bytes, imported effects, exported/native package ABI,
-object-file generation and a standalone native runtime remain to be
-implemented.
+This remains a bounded native subset, not a fully self-hosted native
+compiler. In-run byte storage reclamation, imported effects, public
+Bytes ABI, object-file generation and a standalone native runtime
+remain to be implemented.

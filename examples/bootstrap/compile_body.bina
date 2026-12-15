@@ -81,14 +81,32 @@ fn identifier(t: Bytes) -> Bool {
     let end: Int = while i: Int = 1; i < byte_len(t) && (letter(byte_at(t,i)) || digit(byte_at(t,i))) { i+1 };
     letter(byte_at(t,0)) && end == byte_len(t)
 }
+fn bytes_code(t: Bytes) -> Int {
+    if t == bytes(0x4279746573) { 90 } else {
+        if t == bytes(0x6279746573) { 66 } else {
+            if t == bytes(0x627974655f6c656e) { 85 } else {
+                if t == bytes(0x627974655f6174) { 16 } else {
+                    if t == bytes(0x627974655f636f6e636174) { 17 } else {
+                        if t == bytes(0x627974655f70757368) { 18 } else {
+                            if t == bytes(0x627974655f736c696365) { 83 } else {
+                                if byte_len(t) >= 2 && byte_slice(t,0,2) == bytes(0x3078) { 72 } else { 0 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 fn local_code(t: Bytes) -> Int {
     if t == bytes(0x6c6574) { 68 } else {
         if t == bytes(0x7768696c65) { 74 } else {
             if t == bytes(0x3a) { 58 } else {
                 if t == bytes(0x3d) { 61 } else {
                     if t == bytes(0x3b) { 59 } else {
-                        let c: Int = header_code(t);
-                        if c != 0 { c } else { if identifier(t) { 86 } else { 0 } }
+                        let b: Int = bytes_code(t);
+                        let c: Int = if b != 0 { b } else { header_code(t) };
+                        if c != 0 { c } else { if t == bytes(0x2c) { 44 } else { if identifier(t) { 86 } else { 0 } } }
                     }
                 }
             }
@@ -99,7 +117,7 @@ fn token(t: Bytes,start: Int,end: Int) -> Bytes {
     let c: Int = local_code(t);
     if c == 0 { bytes(0x) } else {
         let v: Bytes = if c == 76 { magnitude(t) } else {
-            if c == 86 { byte_concat(byte_concat(word(start),word(end)),bytes(0x00000000)) } else { zero() }
+            if c == 86 || c == 72 { byte_concat(byte_concat(word(start),word(end)),bytes(0x00000000)) } else { zero() }
         };
         if byte_len(v) == 0 { v } else { byte_concat(byte_push(bytes(0x),c),v) }
     }
@@ -142,7 +160,9 @@ fn compile_table(table: Bytes,expected: Int,src: Bytes) -> Bytes {
     if byte_len(table) == 0 { table } else {
         let t: Bytes = while out: Bytes = bytes(0x); byte_len(out)*9 < byte_len(table) {
             let c: Int = byte_at(table,byte_len(out)*9);
-            byte_push(out,if c == 88 || c == 89 { 89 } else { c })
+            byte_push(out,if c >= 88 && c <= 90 { 89 } else {
+                if c >= 16 && c <= 18 { 87 } else { if c == 83 { 67 } else { c } }
+            })
         };
         let ast: Bytes = while s: Bytes = syntax.parse_expression_v6(t,bytes(0x));
             byte_len(s) > 0 && byte_at(s,0) != 2 { syntax.parse_expression_v6(t,s) };
@@ -158,7 +178,7 @@ pub fn compile_source(src: Bytes) -> Bytes {
         bytes(0x)
     } else {
         let typ: Int = byte_at(t,5);
-        if typ == 88 || typ == 89 { compile_table(byte_slice(table,63,(n-1)*9),typ-88,src) } else { bytes(0x) }
+        if typ >= 88 && typ <= 90 { compile_table(byte_slice(table,63,(n-1)*9),typ-88,src) } else { bytes(0x) }
     }
 }
-fn main() -> Bytes { compile_source(byte_concat(byte_concat(bytes(0x666e206d61696e28292d3e496e747b6c657420783a496e74),bytes(0x3d34303b7768696c65206e3a496e743d783b6e3c34327b6e)),bytes(0x2b317d7d))) }
+fn main() -> Bytes { compile_source(byte_concat(byte_concat(byte_concat(bytes(0x666e206d61696e28292d3e42797465737b6c657420623a42),bytes(0x797465733d62797465732830783031293b7768696c65206e)),bytes(0x3a42797465733d623b627974655f6c656e286e293c347b62)),bytes(0x7974655f70757368286e2c323535297d7d))) }

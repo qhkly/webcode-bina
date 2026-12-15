@@ -768,3 +768,33 @@ The standalone linked compiler's fixed source sample now contains
 both a binding and a loop and is compiled after deleting its source
 graphs and cache. This is not yet an independent general compiler
 or three generations of compiler self-compilation.
+
+
+### Direct compilation of Bytes
+
+The direct Bina compiler now accepts Bytes as a main return type,
+lexical binding type and loop state type. It decodes lowercase hex
+byte literals itself from exact source spans (including empty
+literals), rejects malformed hex, and emits byte literal records
+through the existing Bina package writer.
+
+The scanner maps intrinsic names to the existing parser's unary,
+binary and call productions, retaining distinct semantic tags in
+the token table. Bina lowering uses the shared type policy and
+package writer to emit byte_len, byte_at, byte_concat, byte_push
+and byte_slice. A temporary operand-stack boundary marks a slice
+call, enforcing three arguments, including nested calls; trailing
+commas are rejected for the intrinsic, as in the seed grammar.
+This is temporary compiler state, not another persistent data model.
+
+Differential tests exercise empty/UTF-8/binary literals, all five
+intrinsics, nested calls, Bytes comparison, lexical scope, loop
+state, branches, invalid arity and types, invalid literals and
+runtime failures. Direct Bina output matches the complete seed
+package and execution result, for both original and reloaded
+compiler. A standalone native compiler builds a fixed Bytes loop
+sample after removal of all six source graphs and the package
+store. The existing 512-byte/64-token source bounds and VM resource
+guards are unchanged. Multi-function declarations, imports, general
+calls, authorized file IO and independent compiler self-compilation
+remain outstanding.

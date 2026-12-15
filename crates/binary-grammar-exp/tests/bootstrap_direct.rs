@@ -125,7 +125,7 @@ fn direct_bina_compiler_emits_executable_checked_bodies() -> Result<(),String> {
 fn native_direct_compiler_runs_without_source_or_package_store() -> Result<(),String> {
     use std::process::Command;
     let (p,dir)=linked();
-    let expected=compiler::compile_package(&compiler::check_source("fn main()->Int{let x:Int=40;while n:Int=x;n<42{n+1}}")?)?;
+    let expected=compiler::compile_package(&compiler::check_source("fn main()->Bytes{let b:Bytes=bytes(0x01);while n:Bytes=b;byte_len(n)<4{byte_push(n,255)}}")?)?;
     let exe=dir.join(format!("compiler{}",std::env::consts::EXE_SUFFIX));
     let cache=dir.join("cache");
     let lock=dir.join("bina.lock");
@@ -182,6 +182,66 @@ fn direct_lexical_scope_and_loops() -> Result<(),String> {
             "fn main()->Int{while x:Int=0;false{true}}",
             "fn main()->Int{while x:Int=true;false{x}}",
         ] {
+            assert!(direct_source(policy,source)?.is_empty(),"{source}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    Ok(())
+}
+
+#[test]
+fn direct_bytes_and_intrinsics() -> Result<(),String> {
+    let (p,dir)=linked();
+    let restored=compiler::load_compiled_package(&compiler::compile_package(&p)?)?;
+    for policy in [&p,&restored] {
+        for source in [
+            "fn main()->Bytes{bytes(0x)}",
+            "fn main()->Bytes{bytes(0x00ff7f)}",
+            "fn main()->Bytes{bytes(0xe4b8ade69687)}",
+            "fn main()->Int{byte_len(bytes(0x00ff))}",
+            "fn main()->Int{byte_at(bytes(0x00ff),1)}",
+            "fn main()->Bytes{byte_concat(bytes(0x01),bytes(0x02))}",
+            "fn main()->Bytes{byte_push(bytes(0x00),255)}",
+            "fn main()->Bytes{byte_slice(bytes(0x00010203),1,3)}",
+            "fn main()->Bytes{byte_slice(bytes(0x00),1,1)}",
+            "fn main()->Bool{bytes(0x00)==bytes(0x00)}",
+            "fn main()->Bool{bytes(0x00)!=bytes(0x01)}",
+            "fn main()->Bytes{let b:Bytes=bytes(0x01);byte_push(b,2)}",
+            "fn main()->Bytes{while b:Bytes=bytes(0x);byte_len(b)<4{byte_push(b,255)}}",
+            "fn main()->Bytes{if false{bytes(0x01)}else{bytes(0x02)}}",
+            "fn main()->Bytes{byte_slice(byte_concat(bytes(0x01),bytes(0x02)),0,1)}",
+            "fn main()->Int{byte_at(byte_slice(bytes(0x0102),1,2),0)}",
+            "fn main()->Bytes{byte_concat(bytes(0x01),byte_slice(bytes(0x0203),0,1))}",
+            "fn main()->Bytes{byte_slice(bytes(0x0102),0,byte_len(bytes(0x01)))}",
+            "fn main()->Bytes{byte_slice(bytes(0x01),0,2)}",
+            "fn main()->Int{byte_at(bytes(0x),0)}",
+            "fn main()->Bytes{byte_push(bytes(0x),256)}",
+            "fn main()->Bool{false&&byte_at(bytes(0x),0)==0}",
+        ] {
+            let actual=direct_source(policy,source).map_err(|e|format!("{source}: {e}"))?;
+            let reference=compiler::check_source(source).map_err(|e|format!("{source}: seed: {e}"))?;
+            assert_eq!(actual,compiler::compile_package(&reference)?,"{source}");
+            assert_eq!(compiler::load_compiled_package(&actual)?.run(),reference.run(),"{source}");
+        }
+        for source in [
+            "fn main()->Bytes{bytes(0x0)}",
+            "fn main()->Bytes{bytes(0xGG)}",
+            "fn main()->Bytes{bytes(0xFF)}",
+            "fn main()->Bytes{bytes(123)}",
+            "fn main()->Int{byte_len(1)}",
+            "fn main()->Int{byte_at(bytes(0x01),true)}",
+            "fn main()->Bytes{byte_concat(bytes(0x),1)}",
+            "fn main()->Bytes{byte_push(bytes(0x),false)}",
+            "fn main()->Bytes{byte_slice(bytes(0x),0)}",
+            "fn main()->Bytes{byte_slice(bytes(0x),0,0,0)}",
+            "fn main()->Bytes{byte_slice(bytes(0x0102),0,1,)}",
+            "fn main()->Bytes{byte_slice(bytes(0x),true,0)}",
+            "fn main()->Bytes{byte_slice()}",
+            "fn main()->Bytes{let b:Bytes=1;b}",
+            "fn main()->Bytes{while b:Bytes=bytes(0x);true{1}}",
+            "fn main()->Int{bytes(0x)}",
+        ] {
+            assert!(compiler::check_source(source).is_err(), "seed accepted {source}");
             assert!(direct_source(policy,source)?.is_empty(),"{source}");
         }
     }

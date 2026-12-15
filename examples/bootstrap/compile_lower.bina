@@ -74,9 +74,63 @@ fn branch(s: Bytes) -> Bytes {
         }
     }
 }
-fn lower_record(table: Bytes,s: Bytes,k: Int,i: Int) -> Bytes {
+fn hex_digit(c: Int) -> Int {
+    if c >= 48 && c <= 57 { c-48 } else {
+        if c >= 97 && c <= 102 { c-87 } else { 0-1 }
+    }
+}
+fn hex_data(t: Bytes) -> Bytes {
+    if byte_len(t) < 2 || byte_slice(t,0,2) != bytes(0x3078) { bytes(0x) } else {
+        while s: Bytes = bytes(0x01); byte_len(s) > 0 && byte_len(s)*2 < byte_len(t) {
+            let i: Int = byte_len(s)*2;
+            let a: Int = hex_digit(byte_at(t,i));
+            let b: Int = if i+1 < byte_len(t) { hex_digit(byte_at(t,i+1)) } else { 0-1 };
+            if a < 0 || b < 0 { bytes(0x) } else { byte_push(s,a*16+b) }
+        }
+    }
+}
+fn bytes_literal(src: Bytes,table: Bytes,s: Bytes,i: Int) -> Bytes {
+    if i*9+27 > byte_len(table) || byte_at(table,(i+2)*9) != 72 { bytes(0x) } else {
+        let data: Bytes = hex_data(name(src,span(table,i+2)));
+        if byte_len(data) == 0 { data } else {
+            let n: Int = byte_len(data)-1;
+            let header: Bytes = output.package_record(6,byte_concat(bytes(0x0000),word(n)));
+            push(s,2,byte_concat(header,byte_slice(data,1,byte_len(data))))
+        }
+    }
+}
+fn unary(s: Bytes) -> Bytes {
+    if byte_len(s) < 3 { bytes(0x) } else {
+        let t: Int = types.result_type(3,byte_push(bytes(0x),ty(s)),bytes(0x));
+        if t < 0 { bytes(0x) } else {
+            push(rest(s),t,byte_concat(output.package_record(13,bytes(0x)),ir(s)))
+        }
+    }
+}
+fn slice_end(s: Bytes,i: Int) -> Bytes {
+    if byte_len(s) < 3 { bytes(0x) } else {
+        let b: Bytes = rest(s);
+        if byte_len(b) < 3 { bytes(0x) } else {
+            let a: Bytes = rest(b);
+            if byte_len(a) < 3 { bytes(0x) } else {
+                let base: Bytes = rest(a);
+                if byte_len(base) < 3 { bytes(0x) } else {
+                    let t: Int = types.result_type(4,byte_push(byte_push(byte_push(bytes(0x),ty(a)),ty(b)),ty(s)),bytes(0x));
+                    if t < 0 || ty(base) != 3 || ir(base) != word(i) { bytes(0x) } else {
+                        push(rest(base),t,byte_concat(output.package_record(15,bytes(0x)),byte_concat(ir(a),byte_concat(ir(b),ir(s)))))
+                    }
+                }
+            }
+        }
+    }
+}
+fn lower_record(src: Bytes,table: Bytes,s: Bytes,k: Int,i: Int) -> Bytes {
     if i*9 >= byte_len(table) { bytes(0x) } else {
         let c: Int = byte_at(table,i*9);
+        if k == 6 && c == 66 { bytes_literal(src,table,s,i) } else {
+        if k == 1 && c == 83 { push(s,3,word(i)) } else {
+        if k == 4 && c == 83 { slice_end(s,i) } else {
+        if k == 2 && c == 44 { if (i+1)*9 >= byte_len(table) || byte_at(table,(i+1)*9) == 41 { bytes(0x) } else { s } } else {
         if k == 5 && c == 45 || k == 0 && c == 76 {
             let j: Int = i+if k == 5 { 1 } else { 0 };
             if j*9+9 > byte_len(table) || byte_at(table,j*9) != 76 { bytes(0x) } else {
@@ -86,14 +140,20 @@ fn lower_record(table: Bytes,s: Bytes,k: Int,i: Int) -> Bytes {
         } else {
             if k == 0 {
                 if c == 84 || c == 70 { push(s,1,output.package_record(5,byte_push(bytes(0x),if c == 84 { 1 } else { 0 }))) } else {
-                    if c == 69 || c == 59 { s } else {
+                    if c == 69 || c == 59 || c == 44 { s } else {
                         if c == 73 { branch(s) } else {
-                            let r: Int = rule(c);
+                            if c == 85 { unary(s) } else {
+                            let r: Int = if c >= 16 && c <= 18 { c } else { rule(c) };
                             if r == 0 { bytes(0x) } else { binary(s,r) }
+                            }
                         }
                     }
                 }
             } else { bytes(0x) }
+        }
+        }
+        }
+        }
         }
     }
 }
@@ -114,7 +174,7 @@ fn activate(table: Bytes, i: Int, next: Int, env: Bytes, stack: Bytes) -> Bytes 
     if byte_len(stack) < 3 || i*9+45 > byte_len(table) { bytes(0x) } else {
         let c: Int = byte_at(table,i*9);
         let t: Int = byte_at(table,(i+3)*9)-88;
-        if (c == 68 || c == 74) && byte_at(table,(i+1)*9) == 86 && t >= 0 && t <= 1 && ty(stack) == t {
+        if (c == 68 || c == 74) && byte_at(table,(i+1)*9) == 86 && t >= 0 && t <= 2 && ty(stack) == t {
             let frame: Bytes = byte_concat(byte_concat(word(i),span(table,i+1)),
                 byte_concat(word(next),byte_push(word(byte_len(stack)),t)));
             state(next+1,byte_concat(env,frame),stack)
@@ -165,7 +225,7 @@ fn event(src: Bytes,table: Bytes,s: Bytes,k: Int,i: Int) -> Bytes {
         if k == 3 { activate(table,i,next,env,stack) } else {
             if k == 0 && c == 86 { reference(src,table,i,next,env,stack) } else {
                 if k == 0 && (c == 68 || c == 74) { close_scope(c,i,next,env,stack) } else {
-                    let out: Bytes = lower_record(table,stack,k,i);
+                    let out: Bytes = lower_record(src,table,stack,k,i);
                     if byte_len(out) == 0 { out } else { state(next,env,out) }
                 }
             }
@@ -173,7 +233,7 @@ fn event(src: Bytes,table: Bytes,s: Bytes,k: Int,i: Int) -> Bytes {
     }
 }
 pub fn lower_body(table: Bytes,ast: Bytes,expected: Int,src: Bytes) -> Bytes {
-    if byte_len(table) == 0 || byte_len(ast) < 4 || byte_at(ast,0) != 2 || expected < 0 || expected > 1 { bytes(0x) } else {
+    if byte_len(table) == 0 || byte_len(ast) < 4 || byte_at(ast,0) != 2 || expected < 0 || expected > 2 { bytes(0x) } else {
         let r: Bytes = while s: Bytes = bytes(0x000100010000);
             byte_len(s) > 0 && read16(s,0) < byte_len(ast) {
             let p: Int = read16(s,0);

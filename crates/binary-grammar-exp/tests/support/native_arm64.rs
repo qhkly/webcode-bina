@@ -124,10 +124,13 @@ pub fn verify_arm64(
                 .collect::<Vec<_>>()
                 .join(",")
         ));
-        c.push_str(&format!("extern int bina_case_{i}(int64_t*);\n"));
+        // AAPCS64: verify stack restoration and nonvolatile registers on both exits.
+        let wrapper = if cfg!(target_os = "macos") { format!("_bina_abi_{i}") } else { format!("bina_abi_{i}") };
+        asm.push_str(&format!(".p2align 2\n.globl {wrapper}\n{wrapper}:\nstp x29,x30,[sp,#-32]!\nstp x19,x20,[sp,#16]\nmov x29,sp\nmov x19,#123\nmov x20,#456\nbl {symbol}\nmov x9,sp\ncmp x9,x29\nb.ne 1f\ncmp x19,#123\nb.ne 1f\ncmp x20,#456\nb.eq 2f\n1: mov w0,#99\n2: mov sp,x29\nldp x19,x20,[sp,#16]\nldp x29,x30,[sp],#32\nret\n"));
+        c.push_str(&format!("extern int bina_abi_{i}(int64_t*);\n"));
         let expected_bits = expected.unwrap_or(777) as u64;
         let status = if expected.is_some() { 0 } else { 1 };
-        checks.push_str(&format!("v=777; if(bina_case_{i}(&v)!={status} || (uint64_t)v!=UINT64_C({expected_bits})) {{fprintf(stderr,\"case {i} failed\\n\"); return 1;}}\n"));
+        checks.push_str(&format!("v=777; if(bina_abi_{i}(&v)!={status} || (uint64_t)v!=UINT64_C({expected_bits})) {{fprintf(stderr,\"case {i} failed\\n\"); return 1;}}\n"));
     }
     for src in [
         "fn main()->Bool{true}",

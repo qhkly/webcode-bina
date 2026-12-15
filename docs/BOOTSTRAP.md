@@ -682,3 +682,22 @@ packages, and generates native code. Transport framing and result
 type annotations are still host-supported. Independent compilation
 of the compiler itself without host graph/lowering rules remains
 the self-hosting acceptance gate.
+
+
+### Bina-owned expression emission traversal
+
+The checked package writer now requires package_walk(pending, children).
+The host supplies the current expression record and the immediate
+ordered child handles (opaque 32-bit transport indices), without
+recursively selecting the emission order. Bina advances the pending
+work stack. The host checks the exact pending count, one visit per
+handle, depth, argument and expression budgets, and rejects missing,
+duplicate or malformed visits. The structural reader independently
+validates the finished package. A changed Bina walk that swaps binary
+children changes the real result of 40-2 to -38; malformed walks fail.
+
+This removes the recursive Rust emission traversal on this optional
+path, not all host traversal: graph lowering, canonicalization,
+semantic node extraction and function-section ordering still run in
+Rust. Bina still needs an independent path from source/AST through
+typed IR to the complete artifact to meet the self-hosting gate.

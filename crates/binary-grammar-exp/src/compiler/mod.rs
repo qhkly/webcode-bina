@@ -360,6 +360,11 @@ pub fn compile_package(program: &Program) -> R<Vec<u8>> {
 pub fn compile_package_with_bina_ids(program: &Program, policy: &Program) -> R<Vec<u8>> {
     compiled::encode_with_ids(&program.0, Some(policy))
 }
+/// Checked package generation using Bina-owned identities and record layout.
+/// The host still traverses the typed IR and validates the resulting package.
+pub fn compile_package_with_bina_writer(program: &Program, ids: &Program, writer: &Program) -> R<Vec<u8>> {
+    compiled::encode_with_policies(&program.0, Some(ids), Some(writer))
+}
 pub fn load_compiled_package(bytes: &[u8]) -> R<Program> {
     Ok(Program(compiled::decode(bytes)?))
 }

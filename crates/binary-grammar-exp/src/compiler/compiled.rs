@@ -157,6 +157,134 @@ impl Writer {
         Ok(())
     }
 }
+// A semantic record stream, not preencoded BINAIR01 bytes. Bina decides
+// tags, lengths, endian order, signature and name layouts. The host only
+// supplies typed payloads and traverses the existing structural IR.
+struct BinaWriter<'a> {
+    bytes: Vec<u8>,
+    policy: &'a super::Program,
+}
+impl BinaWriter<'_> {
+    fn record(&mut self, kind: i64, data: &[u8]) -> R<()> {
+        let result = self.policy.call_export("package_record", &[
+            Val::Int(kind), Val::Bytes(super::Bytes::new(data)?),
+        ])?;
+        let Val::Bytes(result) = result else { return Err("invalid Bina package record".into()); };
+        if result.as_slice().is_empty() && !(kind == 7 && data.is_empty()) {
+            return Err("Bina package record rejected".into());
+        }
+        if self.bytes.len().checked_add(result.as_slice().len()).is_none_or(|n| n > MAX_BYTES) {
+            return Err("IR byte limit".into());
+        }
+        self.bytes.extend_from_slice(result.as_slice());
+        Ok(())
+    }
+    fn id(&mut self, id: NodeId) -> R<()> { self.record(1, &id.0.to_be_bytes()) }
+    fn name(&mut self, name: &str) -> R<()> { self.record(2, name.as_bytes()) }
+    fn sig(&mut self, params: impl Iterator<Item=Ty>, ret: Ty) -> R<()> {
+        let data: Vec<_> = params.chain(std::iter::once(ret)).map(ty).collect();
+        self.record(3, &data)
+    }
+    fn expr(&mut self, e: &Expr, depth: usize, budget: &mut usize) -> R<()> {
+        if let Expr::Located(_, e) = e { return self.expr(e, depth, budget); }
+        if depth > 128 || *budget == 0 { return Err("IR expression budget".into()); }
+        *budget -= 1;
+        match e {
+            Expr::Located(..) => unreachable!(),
+            Expr::Lit(Val::Int(n)) => self.record(4, &n.to_be_bytes())?,
+            Expr::Lit(Val::Bool(v)) => self.record(5, &[*v as u8])?,
+            Expr::Lit(Val::Bytes(v)) => {
+                let len = u32::try_from(v.as_slice().len()).map_err(|_| "IR count overflow")?;
+                self.record(6, &len.to_be_bytes())?;
+                self.record(7, v.as_slice())?;
+            }
+            Expr::Ref(id, t) => {
+                let mut data = id.0.to_be_bytes().to_vec();
+                data.push(ty(*t));
+                self.record(8, &data)?;
+            }
+            Expr::Call(id, t, args) => {
+                let mut data = id.0.to_be_bytes().to_vec();
+                data.push(ty(*t));
+                data.push(u8::try_from(args.len()).map_err(|_| "IR argument limit")?);
+                self.record(9, &data)?;
+                for a in args { self.expr(a,depth+1,budget)?; }
+            }
+            Expr::Let(id, a, b) => {
+                self.record(10, &id.0.to_be_bytes())?;
+                self.expr(a,depth+1,budget)?;
+                self.expr(b,depth+1,budget)?;
+            }
+            Expr::Bin(o, a, b) => {
+                // Semantic rule identifiers shared with the Bina type policy.
+                let rule = match o {
+                    Op::Add => 5, Op::Sub => 6, Op::Mul => 7, Op::Eq => 8, Op::Ne => 9,
+                    Op::Lt => 10, Op::Le => 11, Op::Gt => 12, Op::Ge => 13,
+                    Op::And => 14, Op::Or => 15, Op::ByteAt => 16, Op::ByteConcat => 17,
+                    Op::BytePush => 18,
+                };
+                self.record(11,&[rule])?;
+                self.expr(a,depth+1,budget)?;
+                self.expr(b,depth+1,budget)?;
+            }
+            Expr::If(c,a,b) => {
+                self.record(12,&[])?;
+                self.expr(c,depth+1,budget)?;
+                self.expr(a,depth+1,budget)?;
+                self.expr(b,depth+1,budget)?;
+            }
+            Expr::ByteLen(a) => {
+                self.record(13,&[])?;
+                self.expr(a,depth+1,budget)?;
+            }
+            Expr::While(id,init,c,step) => {
+                self.record(14,&id.0.to_be_bytes())?;
+                self.expr(init,depth+1,budget)?;
+                self.expr(c,depth+1,budget)?;
+                self.expr(step,depth+1,budget)?;
+            }
+            Expr::ByteSlice(a,b,c) => {
+                self.record(15,&[])?;
+                self.expr(a,depth+1,budget)?;
+                self.expr(b,depth+1,budget)?;
+                self.expr(c,depth+1,budget)?;
+            }
+        }
+        Ok(())
+    }
+}
+fn write_with_bina(p: &Executable, policy: &super::Program) -> R<Vec<u8>> {
+    if !policy.exports().iter().any(|f| f.name == "package_record") {
+        return Err("Bina package writer unavailable".into());
+    }
+    let mut w = BinaWriter { bytes: Vec::new(), policy };
+    let mut header = Vec::new();
+    for n in [p.functions.len(),p.imports.len(),p.exports.len()] {
+        header.extend_from_slice(&u32::try_from(n).map_err(|_| "IR count overflow")?.to_be_bytes());
+    }
+    w.record(0,&header)?;
+    for (id,f) in &p.functions {
+        w.id(*id)?;
+        w.sig(f.params.iter().map(|(_,t)| *t),f.body.ty())?;
+        for (id,_) in &f.params { w.id(*id)?; }
+    }
+    for (id,i) in &p.imports {
+        w.id(*id)?;
+        w.name(&i.alias)?;
+        w.name(&i.name)?;
+        w.sig(i.parameters.iter().copied(),i.returns)?;
+    }
+    for (name,id) in &p.exports {
+        w.name(name)?;
+        w.id(*id)?;
+    }
+    let mut budget = MAX_EXPRS;
+    for f in p.functions.values() { w.expr(&f.body,0,&mut budget)?; }
+    w.expr(&p.main,0,&mut budget)?;
+    // Independent structural reader catches malformed trusted policy output.
+    decode(&w.bytes)?;
+    Ok(w.bytes)
+}
 // The alternate compiler owns identity allocation, lookup, and scope exit.
 // Rust transports opaque 64-bit graph IDs and validates reply framing.
 enum CanonicalIds<'a> {
@@ -249,6 +377,9 @@ pub(super) fn encode(p: &Executable) -> R<Vec<u8>> {
     encode_with_ids(p,None)
 }
 pub(super) fn encode_with_ids(p: &Executable, policy: Option<&super::Program>) -> R<Vec<u8>> {
+    encode_with_policies(p,policy,None)
+}
+pub(super) fn encode_with_policies(p: &Executable, policy: Option<&super::Program>, writer: Option<&super::Program>) -> R<Vec<u8>> {
     if p.functions.len() + p.imports.len() > MAX_FUNCTIONS {
         return Err("IR function limit".into());
     }
@@ -284,6 +415,7 @@ pub(super) fn encode_with_ids(p: &Executable, policy: Option<&super::Program>) -
         return Err("canonical function identity collision".into());
     }
     for id in p.exports.values_mut() { *id = globals.step(1,*id)?; }
+    if let Some(writer) = writer { return write_with_bina(&p,writer); }
     let mut w = Writer(COMPILED_MAGIC.to_vec());
     w.u32(p.functions.len())?;
     w.u32(p.imports.len())?;

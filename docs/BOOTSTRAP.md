@@ -652,3 +652,33 @@ packages with the reference and previous generation, and run the
 order/HTTP examples from reloaded packages. Host graph construction,
 structural traversal, type annotations, IR layout/serialization and
 native code generation remain; this is not complete self-hosting.
+
+
+### Bina-owned checked package record encoding
+
+compile_package_with_bina_writer composes the Bina canonical identity
+policy with package_writer.bina. The host supplies semantic records
+and raw values (big-endian integer/identity transport, names, type
+sequences, and operation rule IDs), not pre-encoded BINAIR01 bytes.
+Bina selects instruction tags, byte order, count and length fields,
+name/signature framing, and the package header. The host concatenates
+the returned records and independently decodes the completed package
+to reject malformed output. A missing or rejected writer is an error,
+never a fallback to the reference writer. The writer is trusted
+compiler code, not a security boundary for untrusted policy code.
+
+Tests cover all record kinds, signed 64-bit boundaries, empty and
+maximum-size byte payloads, malformed names/types/IDs/arities, real
+packages with imports, exports and nested control flow, and package
+reload. A modified Bina literal rule changes the compiled program's
+result from 42 to 43. Three mixed rebuild generations now include
+scanner, parser/resolver, type policy, canonical ID policy and
+package writer; each package matches the independent reference
+encoder and its previous generation.
+
+The host still selects semantic records, traverses and constructs
+the typed IR, orders function sections, concatenates chunks, validates
+packages, and generates native code. Transport framing and result
+type annotations are still host-supported. Independent compilation
+of the compiler itself without host graph/lowering rules remains
+the self-hosting acceptance gate.

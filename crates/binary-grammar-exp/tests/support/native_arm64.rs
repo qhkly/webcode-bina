@@ -17,6 +17,45 @@ pub fn verify_arm64(
         ("fn main()->Int{(0-9223372036854775807-1)*(0-1)}", None),
         ("fn main()->Int{9223372036854775807}", Some(i64::MAX)),
         ("fn main()->Int{81985529216486895}", Some(81985529216486895)),
+        ("fn main()->Int{let x:Int=40;x+2}", Some(42)),
+        ("fn main()->Int{let x:Int=2;let y:Int=x+3;x*y}", Some(10)),
+        (
+            "fn main()->Int{let x:Int=9;let y:Int=let x:Int=2;x+1;x-y}",
+            Some(6),
+        ),
+        (
+            "fn main()->Int{if true{42}else{9223372036854775807+1}}",
+            Some(42),
+        ),
+        (
+            "fn main()->Int{if false{9223372036854775807+1}else{42}}",
+            Some(42),
+        ),
+        (
+            "fn main()->Int{let x:Int=0-3;if x<0{if x<=0{42}else{0}}else{0}}",
+            Some(42),
+        ),
+        (
+            "fn main()->Int{if 4==4&&5!=3&&5>4&&5>=5{42}else{0}}",
+            Some(42),
+        ),
+        (
+            "fn main()->Int{if false&&(9223372036854775807+1==0){0}else{42}}",
+            Some(42),
+        ),
+        (
+            "fn main()->Int{if true||(9223372036854775807+1==0){42}else{0}}",
+            Some(42),
+        ),
+        ("fn main()->Int{let b:Bool=3<4;if b{42}else{0}}", Some(42)),
+        (
+            "fn main()->Int{if true{9223372036854775807+1}else{42}}",
+            None,
+        ),
+        (
+            "fn main()->Int{let x:Int=7;(if false{2}else{x})-3}",
+            Some(4),
+        ),
     ];
     let mut asm = String::from(".text\n");
     let mut c = String::from("#include <stdint.h>\n#include <stdio.h>\n");
@@ -34,9 +73,10 @@ pub fn verify_arm64(
             assert_eq!(
                 code,
                 vec![
-                    0xe8, 3, 0, 0xaa, 0xe9, 3, 0, 0x91, 0x40, 5, 0x80, 0xd2, 0, 0, 0xa0, 0xf2, 0,
-                    0, 0xc0, 0xf2, 0, 0, 0xe0, 0xf2, 0xe0, 0x0f, 0x1f, 0xf8, 0xe0, 7, 0x41, 0xf8,
-                    0, 1, 0, 0xf9, 0, 0, 0x80, 0x52, 0xc0, 3, 0x5f, 0xd6
+                    0xe8, 3, 0, 0xaa, 0xe9, 3, 0, 0x91, 0xff, 3, 8, 0xd1, 0xea, 3, 0, 0x91, 0x40,
+                    5, 0x80, 0xd2, 0, 0, 0xa0, 0xf2, 0, 0, 0xc0, 0xf2, 0, 0, 0xe0, 0xf2, 0xe0,
+                    0x0f, 0x1f, 0xf8, 0xe0, 7, 0x41, 0xf8, 0x3f, 1, 0, 0x91, 0, 1, 0, 0xf9, 0, 0,
+                    0x80, 0x52, 0xc0, 3, 0x5f, 0xd6
                 ]
             );
         }
@@ -59,8 +99,8 @@ pub fn verify_arm64(
     }
     for src in [
         "fn main()->Bool{true}",
-        "fn main()->Int{let x:Int=1;x}",
-        "fn main()->Int{if true{1}else{2}}",
+        "fn main()->Int{while i:Int=0;i<4{i+1}}",
+        "fn main()->Int{byte_len(bytes(0x01))}",
         "fn f()->Int{1} fn main()->Int{f()}",
         "import io.read(n:Int)->Int; fn main()->Int{io.read(1)}",
     ] {

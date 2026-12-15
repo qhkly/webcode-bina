@@ -1154,35 +1154,47 @@ file paths, network endpoints or node identifiers.
 
 native_arm64.bina implements a small, separately selectable native
 backend. It consumes the canonical BINAIR01 representation, with empty
-function/import/export tables and a closed Int expression made of signed
-64-bit literals, addition, subtraction and multiplication. It rejects
-unsupported expressions rather than falling back. A bounded prefix scan
-and reverse reduction generate literal instructions, stack operations,
-checked arithmetic and a return sequence directly as little-endian
-AArch64 machine-code bytes. Overflow returns status 1 without changing
-the caller's result; success stores the Int and returns status 0
-(ABI: C int function(int64_t *out), non-null writable out required).
-The leaf function preserves stack alignment and restores SP on failure.
-Only volatile registers are used. Reverse evaluation is permitted here
-because the subset contains only pure arithmetic.
+function/import/export tables and a closed Int-result expression. The
+supported subset includes signed 64-bit literals, addition, subtraction,
+multiplication, Bool literals, scalar comparisons, local Int/Bool
+bindings and references, conditional expressions and lazy &&/||.
+Unsupported constructs are rejected rather than falling back.
+
+A bounded prefix scan and reverse structural reduction produce chunks
+of little-endian AArch64 machine-code bytes. The emitted code evaluates
+operands left to right and executes only the selected branch (including
+short-circuit operators). Canonical local IDs 1..64 occupy fixed,
+separate eight-byte stack slots in a 512-byte local frame. Temporary
+values use aligned 16-byte stack slots. The independently checked IR
+ensures lexical binding validity; the emitter rejects out-of-range
+IDs. No dynamic machine-code patching or executable-memory mapping is
+needed. Branch offsets are computed in Bina from emitted chunk sizes.
+
+The leaf function preserves stack alignment and restores SP on success
+or failure. Only volatile registers are used. Signed arithmetic overflow
+returns status 1 without changing the caller's result; success stores the
+Int and returns status 0 (ABI: C int function(int64_t *out), non-null
+writable out required).
 
 The explicit compiler::emit_arm64_subset API independently checks input
 IR, then invokes a trusted Bina emitter policy. This is an experimental
 raw-code generator, not a verifier for arbitrary native code: only run
 code from a trusted compiler, in a suitable native execution environment.
 The input is at most 2048 bytes, 64 expression records, and remains
-subject to the interpreter fuel and output bounds. There is no JIT.
-The established rustc-based native package backend is unchanged.
+subject to the interpreter fuel and output bounds. The established
+rustc-based native package backend is unchanged.
 
 The regression compiles the emitter itself and all test inputs using the
 third-generation Bina compiler, feeds the emitted bytes unchanged into
 an assembly .byte section, and uses clang solely to assemble/link a C
 test harness and those bytes. On ARM64 macOS/Linux, the resulting native
-executable checks 11 cases against checked-IR semantics: literal bit
+executable checks 23 cases against checked-IR semantics: literal bit
 patterns, nested arithmetic, subtraction order, negative multiplication,
-signed 64-bit bounds and add/subtract/multiply overflow. Invalid packages,
-imports, calls, bindings, branches and non-Int results are rejected.
-On other architectures only code generation and rejection are tested.
-This is the first direct native subset, not a complete self-hosted native
-compiler. Calls, control flow, Bytes, effects, object format and standalone
+signed bounds and overflow, nested bindings and shadowing, all scalar
+comparisons, nested conditionals, skipped overflowing branches, lazy
+Boolean operators and evaluated overflow. Invalid packages, imports,
+calls, loops, Bytes and non-Int results are rejected. On other
+architectures only code generation and rejection are tested.
+This is a direct native subset, not a complete self-hosted native
+compiler. Loops, calls, Bytes, effects, object format and standalone
 runtime still need implementation.

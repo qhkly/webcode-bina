@@ -373,12 +373,12 @@ pub fn compile_package_with_bina_writer(program: &Program, ids: &Program, writer
 }
 /// Experimental ARM64 leaf-function backend. The trusted Bina policy emits
 /// raw instructions, not an executable container. Input is independently
-/// checked IR; only the closed Int arithmetic subset is accepted.
+/// checked IR; a bounded closed Int/Bool expression subset with an Int result is accepted.
 pub fn emit_arm64_subset(policy: &Program, package: &[u8]) -> R<Vec<u8>> {
     if package.len() > 2048 { return Err("ARM64 subset input budget".into()); }
     let program=load_compiled_package(package)?;
     if program.ty()!=Ty::Int || !program.imports().is_empty() {
-        return Err("ARM64 subset requires closed Int arithmetic".into());
+        return Err("ARM64 subset requires a closed Int-result expression".into());
     }
     match policy.call_export("emit_arm64", &[Val::Bytes(Bytes::new(package)?)])? {
         Val::Bytes(code) if !code.as_slice().is_empty() && code.as_slice().len()<=4096 && code.as_slice().len()%4==0 => Ok(code.as_slice().to_vec()),

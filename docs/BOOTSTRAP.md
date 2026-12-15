@@ -562,3 +562,33 @@ tables, validates AST records and emits graph structures, performs
 semantic type checks, lowering and package generation. This is not an
 independent self-hosting compiler. The raw byte table format is a bounded
 internal transport, not a second persistent graph model.
+
+
+### Bina-owned semantic type predicates
+
+The optional strict source path now takes a trusted Bina type policy
+(type_rules.bina) in addition to the scanner and parser/resolver.
+check_source_with_bina_types_strict requires all three components.
+Types use stable transport bytes 0 Int, 1 Bool, 2 Bytes. type_rule
+selects rules 0 through 19 for signature equality, branches, loops,
+byte operations, arithmetic, comparisons, logic and arity. The host
+passes actual and expected type sequences and lazily selects its old
+predicate only when no policy was supplied. The strict path never
+selects that predicate and returns the number of Bina checks.
+Unknown rules or unknown type bytes are rejected.
+
+The reference graph traversal still resolves operation/declared type
+identities, constructs checked IR and obtains child result types from
+Expr::ty. The Bina predicates are not a complete Bina inference,
+lowering or code-generation implementation. The policy is trusted
+compiler code, not an untrusted user extension or security boundary.
+Runtime checks and package validation retain their existing safeguards.
+
+Tests exhaust all 126 binary operator/type combinations, compare
+malformed and valid source against the seed compiler, check scanner,
+parser, order, HTTP, graph emitter and graph evaluator source, reload
+the policy package and intentionally change its rule to reject valid
+addition. Three generations rebuild scanner, parser and type policy
+packages through the strict path and compare package bytes, then
+execute the order and HTTP examples. This is a stronger mixed-compiler
+bootstrap checkpoint, not independent compiler self-hosting.

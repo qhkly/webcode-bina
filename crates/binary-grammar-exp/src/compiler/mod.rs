@@ -244,6 +244,20 @@ pub fn check_source_with_bina_strict(
 pub fn parse_graph(source: &str) -> R<World> {
     Ok(wml::compile(source).map_err(|e| format!("{e:?}"))?.world)
 }
+/// Trusted Bina policy supplies semantic type predicates on the strict source
+/// path. Graph traversal, type representation and IR construction remain host
+/// responsibilities. The supplied policy must be a trusted compiler component.
+pub fn check_source_with_bina_types_strict(
+    source: &str, scanner: &Program, expression: &Program, types: &Program,
+) -> R<(Program, BootstrapFrontendReport, usize)> {
+    let (graph, report) = source_to_graph_with_bina_names_strict(source, scanner, expression)?;
+    let world = parse_graph(&graph)?;
+    let mut lower = lower::Lower::new(&world)?;
+    lower.use_type_policy(types)?;
+    let program = Program(lower.program()?);
+    Ok((program, report, lower.type_checks))
+}
+
 pub fn check_world(world: &World) -> R<Program> {
     Ok(Program(lower::Lower::new(world)?.program()?))
 }

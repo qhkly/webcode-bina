@@ -1,0 +1,37 @@
+fn valid_types(types: Bytes) -> Bool {
+    let end: Int = byte_len(types);
+    let pos: Int = while i: Int = 0; i < end && byte_at(types,i) <= 2 { i+1 };
+    pos == end
+}
+pub fn type_rule(rule: Int, actual: Bytes, expected: Bytes) -> Bool {
+    if valid_types(actual) && valid_types(expected) {
+        if rule == 0 { actual == expected } else {
+            if rule == 1 {
+                byte_len(actual) == 3 && byte_at(actual,0) == 1 && byte_at(actual,1) == byte_at(actual,2)
+            } else {
+                if rule == 2 { byte_len(expected) == 1 && actual == byte_concat(bytes(0x01),expected) } else {
+                    if rule == 3 { actual == bytes(0x02) } else {
+                        if rule == 4 { actual == bytes(0x020000) } else {
+                            if rule == 5 || rule == 6 || rule == 7 || rule >= 10 && rule <= 13 {
+                                actual == bytes(0x0000)
+                            } else {
+                                if rule == 8 || rule == 9 {
+                                    byte_len(actual) == 2 && byte_at(actual,0) == byte_at(actual,1)
+                                } else {
+                                    if rule == 14 || rule == 15 { actual == bytes(0x0101) } else {
+                                        if rule == 16 || rule == 18 { actual == bytes(0x0200) } else {
+                                            if rule == 17 { actual == bytes(0x0202) } else {
+                                                if rule == 19 { byte_len(actual) == byte_len(expected) } else { false }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else { false }
+}
+fn main() -> Bool { type_rule(0,bytes(0x00),bytes(0x00)) }

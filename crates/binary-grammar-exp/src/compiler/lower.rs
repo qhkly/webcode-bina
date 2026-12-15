@@ -11,6 +11,8 @@ use binary_core::NodeId;
 use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct Lower<'a> {
     world: &'a World,
+    type_policy: Option<&'a super::Program>,
+    pub(super) type_checks: usize,
     fields: BTreeMap<(NodeId, NodeId), Vec<Option<NodeId>>>,
     active: BTreeSet<NodeId>,
     bindings: BTreeMap<NodeId, Ty>,
@@ -46,6 +48,8 @@ impl<'a> Lower<'a> {
         }
         Ok(Self {
             world,
+            type_policy: None,
+            type_checks: 0,
             fields,
             active: BTreeSet::new(),
             bindings: BTreeMap::new(),
@@ -53,6 +57,27 @@ impl<'a> Lower<'a> {
             budget: 4096,
             labels,
         })
+    }
+    pub(super) fn use_type_policy(&mut self, policy: &'a super::Program) -> R<()> {
+        if !policy.exports().iter().any(|f| f.name == "type_rule") {
+            return Err("Bina type rule unavailable".into());
+        }
+        self.type_policy = Some(policy);
+        Ok(())
+    }
+    fn type_rule(&mut self, rule: i64, actual: &[Ty], expected: &[Ty], reference: impl FnOnce() -> bool) -> R<bool> {
+        let Some(policy) = self.type_policy else { return Ok(reference()); };
+        let encode = |types: &[Ty]| -> R<super::Bytes> {
+            super::Bytes::new(&types.iter().map(|t| match t {
+                Ty::Int => 0, Ty::Bool => 1, Ty::Bytes => 2,
+            }).collect::<Vec<_>>())
+        };
+        match policy.call_export("type_rule", &[
+            Val::Int(rule), Val::Bytes(encode(actual)?), Val::Bytes(encode(expected)?),
+        ])? {
+            Val::Bool(value) => { self.type_checks += 1; Ok(value) }
+            _ => Err("invalid Bina type rule result".into()),
+        }
     }
     fn resolve(&self, s: &str) -> R<NodeId> {
         match self.world.resolve(s) {
@@ -145,7 +170,7 @@ impl<'a> Lower<'a> {
         let body = self.sub(id, "body", 0);
         self.bindings.clear();
         let body = body?;
-        if body.ty() != ret {
+        if !self.type_rule(0, &[body.ty()], &[ret], || body.ty() == ret)? {
             return Err("type error: function return type".into());
         }
         Ok(Function { params, body })
@@ -162,7 +187,7 @@ impl<'a> Lower<'a> {
             }
             "byte_length" => {
                 let a = self.sub(n, "left", depth)?;
-                if a.ty() != Ty::Bytes {
+                if !self.type_rule(3, &[a.ty()], &[], || a.ty() == Ty::Bytes)? {
                     return Err("type error: byte_len expects Bytes".into());
                 }
                 Ok(Expr::ByteLen(Box::new(a)))
@@ -171,7 +196,7 @@ impl<'a> Lower<'a> {
                 let a = self.sub(n, "left", depth)?;
                 let b = self.sub(n, "start", depth)?;
                 let c = self.sub(n, "end", depth)?;
-                if a.ty() != Ty::Bytes || b.ty() != Ty::Int || c.ty() != Ty::Int {
+                if !self.type_rule(4, &[a.ty(), b.ty(), c.ty()], &[], || a.ty() == Ty::Bytes && b.ty() == Ty::Int && c.ty() == Ty::Int)? {
                     return Err("type error: byte_slice expects Bytes, Int, Int".into());
                 }
                 Ok(Expr::ByteSlice(Box::new(a), Box::new(b), Box::new(c)))
@@ -206,7 +231,7 @@ impl<'a> Lower<'a> {
                     _ => return Err("unknown binding type".into()),
                 };
                 let init = self.sub(n, "init", depth)?;
-                if init.ty() != ty {
+                if !self.type_rule(0, &[init.ty()], &[ty], || init.ty() == ty)? {
                     return Err("type error: variable initializer".into());
                 }
                 if self.bindings.contains_key(&id) {
@@ -226,7 +251,7 @@ impl<'a> Lower<'a> {
                     _ => return Err("unknown binding type".into()),
                 };
                 let init = self.sub(n, "init", depth)?;
-                if init.ty() != ty {
+                if !self.type_rule(0, &[init.ty()], &[ty], || init.ty() == ty)? {
                     return Err("type error: variable initializer".into());
                 }
                 if self.bindings.contains_key(&id) {
@@ -236,7 +261,7 @@ impl<'a> Lower<'a> {
                 let parts = (|| -> R<(Expr, Expr)> {
                     let condition = self.sub(n, "condition", depth)?;
                     let step = self.sub(n, "body", depth)?;
-                    if condition.ty() != Ty::Bool || step.ty() != ty {
+                    if !self.type_rule(2, &[condition.ty(), step.ty()], &[ty], || condition.ty() == Ty::Bool && step.ty() == ty)? {
                         return Err("type error: invalid while condition or state update".into());
                     }
                     Ok((condition, step))
@@ -254,22 +279,22 @@ impl<'a> Lower<'a> {
                 for arg in self.list(self.get(n, "arguments")?)? {
                     args.push(self.lower(arg, depth + 1)?)
                 }
-                let (params, ret) = self.signatures.get(&id).ok_or("unknown function target")?;
-                if params.len() != args.len() {
+                let (params, ret) = self.signatures.get(&id).cloned().ok_or("unknown function target")?;
+                let actual: Vec<_> = args.iter().map(Expr::ty).collect();
+                let expected: Vec<_> = params.iter().map(|(_, ty)| *ty).collect();
+                if !self.type_rule(19, &actual, &expected, || actual.len() == expected.len())? {
                     return Err("function arity mismatch".into());
                 }
-                for ((_, ty), arg) in params.iter().zip(&args) {
-                    if *ty != arg.ty() {
-                        return Err("type error: function argument".into());
-                    }
+                if !self.type_rule(0, &actual, &expected, || actual == expected)? {
+                    return Err("type error: function argument".into());
                 }
-                Ok(Expr::Call(id, *ret, args))
+                Ok(Expr::Call(id, ret, args))
             }
             "if" => {
                 let c = self.sub(n, "condition", depth)?;
                 let a = self.sub(n, "then", depth)?;
                 let b = self.sub(n, "else", depth)?;
-                if c.ty() != Ty::Bool || a.ty() != b.ty() {
+                if !self.type_rule(1, &[c.ty(), a.ty(), b.ty()], &[], || c.ty() == Ty::Bool && a.ty() == b.ty())? {
                     return Err(format!("type error: invalid if at {n:?}"));
                 }
                 Ok(Expr::If(Box::new(c), Box::new(a), Box::new(b)))
@@ -296,13 +321,19 @@ impl<'a> Lower<'a> {
 
                     _ => unreachable!(),
                 };
-                let valid = match k {
+                let rule = match k {
+                    Op::Add => 5, Op::Sub => 6, Op::Mul => 7, Op::Eq => 8, Op::Ne => 9,
+                    Op::Lt => 10, Op::Le => 11, Op::Gt => 12, Op::Ge => 13,
+                    Op::And => 14, Op::Or => 15, Op::ByteAt => 16, Op::ByteConcat => 17,
+                    Op::BytePush => 18,
+                };
+                let valid = self.type_rule(rule, &[a.ty(), b.ty()], &[], || match k {
                     Op::Eq | Op::Ne => a.ty() == b.ty(),
                     Op::And | Op::Or => a.ty() == Ty::Bool && b.ty() == Ty::Bool,
                     Op::ByteAt | Op::BytePush => a.ty() == Ty::Bytes && b.ty() == Ty::Int,
                     Op::ByteConcat => a.ty() == Ty::Bytes && b.ty() == Ty::Bytes,
                     _ => a.ty() == Ty::Int && b.ty() == Ty::Int,
-                };
+                })?;
                 if !valid {
                     return Err(format!("type error: {op} at {n:?}"));
                 }

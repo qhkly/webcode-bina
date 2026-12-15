@@ -54,3 +54,34 @@ actual third-generation compiled HTTP checkout including restart and
 idempotency. Old rule artifacts without the new signature must be
 rebuilt; order data need not migrate. General graph capability effects,
 network and storage IO still belong to the host and remain open.
+
+
+## Scoped graph link plans
+
+Bina now computes the actual link additions and removals for each
+63-bit graph cell via cell_plan(snapshot: Bytes, value: Int) -> Bytes.
+The host grants exactly the cell-to-basis directed pairs and provides
+their link-presence bytes. A valid plan starts with 1, followed by
+(opcode, slot) pairs (1 connect, 2 disconnect). These slots are not
+persistent node IDs. The host verifies that the plan produces the
+requested value and combines all cell changes into one transaction.
+New row allocation and row-chain connections remain trusted host
+operations; initialization still uses the existing host adapter.
+
+The reusable graph_io::GraphTransaction binds an exclusive store borrow
+and expected revision, rejects stale revisions, unauthorized slots,
+nonexistent endpoints, duplicate or inconsistent changes, and limits
+allocation and operation counts. Its per-call slot scope is host-supplied
+and cannot be expanded by guest bytes. Invalid adapter results abort
+the enclosing transaction before commit. No labels or new persistent
+representation are introduced. The scoped adapter is an explicit
+host/guest byte protocol, not yet a general language-level graph effect.
+
+Tests cover link scope, stale revisions, allocation and operation
+budgets, atomic rejection after earlier staging, full signed-positive
+Int range, malformed plans, and the third-generation compiled HTTP
+checkout with persistence and retries. Rebuild older rule artifacts:
+both transition and cell_plan exports are required. Existing business
+graph data need not migrate. Host authorization, structural allocation,
+storage durability and socket operations remain part of the trusted
+runtime.

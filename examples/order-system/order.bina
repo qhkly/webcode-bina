@@ -127,6 +127,49 @@ pub fn transition(event: Int, id: Int, value: Int, stock: Int, state: Int, quant
     }
 }
 
+fn bit_weight(bit: Int) -> Int {
+    if bit == 7 { 128 } else {
+        if bit == 6 { 64 } else {
+            if bit == 5 { 32 } else {
+                if bit == 4 { 16 } else {
+                    if bit == 3 { 8 } else {
+                        if bit == 2 { 4 } else { if bit == 1 { 2 } else { 1 } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn plan_octet(before: Bytes, n: Int, base: Int, bit: Int) -> Bytes {
+    let weight: Int = bit_weight(bit);
+    let set: Bool = n >= weight;
+    let slot: Int = base+bit;
+    let old: Int = byte_at(before,slot);
+    let tail: Bytes = if bit == 0 { bytes(0x01) } else {
+        plan_octet(before,n-if set { weight } else { 0 },base,bit-1)
+    };
+    if old > 1 || byte_len(tail) == 0 { bytes(0x) } else {
+        if (old == 1) == set { tail } else {
+            byte_concat(tail,byte_push(byte_push(bytes(0x),if set { 1 } else { 2 }),slot))
+        }
+    }
+}
+
+pub fn cell_plan(before: Bytes, value: Int) -> Bytes {
+    if byte_len(before) != 63 || value < 0 { bytes(0x) } else {
+        let encoded: Bytes = unsigned_part(value,7);
+        let result: Bytes = while s: Bytes = bytes(0x0001); byte_len(s) > 0 && byte_at(s,0) < 8 {
+            let part: Int = byte_at(s,0);
+            let plan: Bytes = plan_octet(before,byte_at(encoded,part),(7-part)*8,if part == 0 { 6 } else { 7 });
+            if byte_len(plan) == 0 { plan } else {
+                byte_concat(byte_push(bytes(0x),part+1),byte_concat(byte_slice(s,1,byte_len(s)),byte_slice(plan,1,byte_len(plan))))
+            }
+        };
+        if byte_len(result) == 0 { result } else { byte_slice(result,1,byte_len(result)) }
+    }
+}
+
 fn main() -> Int {
     let total: Int = order_total(1999, 3, 10);
     if can_pay(total, 5997, true) && remaining_stock(3, 10) == 7 {

@@ -74,7 +74,12 @@ and rejected transitions leave the previous cells unchanged. The former
 decide and project functions remain exported for compatibility with other
 callers and regression comparison.
 
-The updated host requires the transition export. Rebuild older order.bpk
+The updated host requires both transition and cell_plan exports.
+Bina receives the 63 granted cell-to-basis link-presence bits and computes
+the connect/disconnect plan using local slots only. The trusted host checks
+scope, operation budget, store revision and resulting value before one
+atomic graph commit. Real node allocation and row structure remain
+host operations. Rebuild older order.bpk
 files into a new package directory; do not overwrite the old package.
 For a previous source-mode installation, back up its rules.bnet before
 generating the new program graph, or select the compiled mode. Preserve

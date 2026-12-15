@@ -5,6 +5,7 @@ use binary_core::{Graph, NodeId};
 use binary_grammar_exp::{
     compiler::{self, Bytes, Program, Val},
     persist,
+    graph_io::GraphTransaction,
 };
 use binary_storage::{ChangeSetBuilder, Store};
 use std::{
@@ -56,6 +57,18 @@ fn append(b: &mut ChangeSetBuilder, bits: &[NodeId], values: &[i64]) -> ResultOf
     }
     Ok(())
 }
+fn stage_cell(tx: &mut GraphTransaction<'_>, p: &Program, bits: &[NodeId], cell: NodeId, value: i64) -> ResultOf<()> {
+    let pairs: Vec<_> = bits.iter().map(|&bit| (cell,bit)).collect();
+    let before = tx.read_links(&pairs)?;
+    let plan = bytes(p.call_export("cell_plan", &[Val::Bytes(Bytes::new(&before)?),Val::Int(value)])?)?;
+    let data = plan.as_slice();
+    if data.first() != Some(&1) { return Err("invalid cell plan".into()); }
+    let after = tx.apply_links(&pairs,&data[1..])?;
+    let actual = after.iter().enumerate().fold(0_i64, |n,(i,&bit)| n | (i64::from(bit) << i));
+    if actual != value { return Err("cell plan does not produce requested value".into()); }
+    Ok(())
+}
+
 fn initialize(store: &mut Store, initial: i64) -> ResultOf<()> {
     let mut b = store.builder();
     let bits: Vec<_> = (0..63).map(|_| b.create_node()).collect();
@@ -130,6 +143,26 @@ impl Records {
         }
         Ok(Self { bits, rows })
     }
+    fn put_scoped(&self, tx: &mut GraphTransaction<'_>, p: &Program, key: i64, values: &[i64]) -> ResultOf<()> {
+        if let Some(row) = self.rows.get(&key) {
+            if row.len() != values.len()+1 { return Err("incompatible record".into()); }
+            for (&cell,&value) in row[1..].iter().zip(values) {
+                stage_cell(tx,p,&self.bits,cell.id,value)?;
+            }
+        } else {
+            let mut last = None;
+            for value in std::iter::once(key).chain(values.iter().copied()) {
+                let id = tx.create_node()?;
+                if let Some(previous) = last {
+                    tx.apply_links(&[(previous,id)],&[1,0])?;
+                }
+                stage_cell(tx,p,&self.bits,id,value)?;
+                last = Some(id);
+            }
+        }
+        Ok(())
+    }
+    #[cfg(test)]
     fn put(&self, b: &mut ChangeSetBuilder, key: i64, values: &[i64]) -> ResultOf<()> {
         if let Some(row) = self.rows.get(&key) {
             if row.len() != values.len() + 1 {
@@ -188,6 +221,7 @@ fn validate_rules(p: Program) -> ResultOf<Program> {
     let exports = p.exports();
     for (name, parameters, returns) in [
         ("transition", vec![Ty::Int; 7], Ty::Bytes),
+        ("cell_plan", vec![Ty::Bytes,Ty::Int], Ty::Bytes),
         ("opening_stock", vec![], Ty::Int),
         ("unit_price", vec![], Ty::Int),
     ] {
@@ -297,10 +331,11 @@ fn perform(s: &mut Store, p: &Program, id: i64, event: i64, input: i64) -> Resul
     };
     let (commit, code, fields) = transition(p, id, event, input, [stock, state, qty, total])?;
     if commit {
-        let mut b = s.builder();
-        view.put(&mut b, 0, &fields[..1])?;
-        view.put(&mut b, id, &fields[1..])?;
-        s.commit(&b.build())?;
+        let revision = s.commits();
+        let mut tx = GraphTransaction::begin(s,revision,4,512)?;
+        view.put_scoped(&mut tx,p,0,&fields[..1])?;
+        view.put_scoped(&mut tx,p,id,&fields[1..])?;
+        tx.commit()?;
     }
     let [stock, state, quantity, total] = fields;
     Ok(Reply {
@@ -459,6 +494,41 @@ fn main() -> ResultOf<()> {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+    #[test]
+    fn scoped_cell_plans_preserve_bits_and_abort_invalid_writes() -> ResultOf<()> {
+        let seed = compiler::check_source(RULES)?;
+        let loaded = compiler::load_compiled_package(&compiler::compile_package(&seed)?)?;
+        let mut store = Store::in_memory();
+        initialize(&mut store,10)?;
+        for p in [&seed,&loaded] {
+            for value in [0,1,127,128,255,256,65535,65536,1_i64<<56,i64::MAX,0,10] {
+                let view=Records::read(store.graph())?;
+                let cell=view.rows[&0][1];
+                let revision=store.commits();
+                let mut tx=GraphTransaction::begin(&mut store,revision,0,63)?;
+                stage_cell(&mut tx,p,&view.bits,cell.id,value)?;
+                if cell.value!=value { tx.commit()?; } else { drop(tx); }
+                assert_eq!(Records::read(store.graph())?.rows[&0][1].value,value);
+            }
+            assert_eq!(p.call_export("cell_plan",&[Val::Bytes(Bytes::new(&[2;63])?),Val::Int(0)])?,Val::Bytes(Bytes::new(&[])?));
+            assert_eq!(p.call_export("cell_plan",&[Val::Bytes(Bytes::new(&[0;63])?),Val::Int(-1)])?,Val::Bytes(Bytes::new(&[])?));
+        }
+        perform(&mut store,&seed,17,1,1)?;
+        let before=store.export_checkpoint()?;
+        let view=Records::read(store.graph())?;
+        let cell=view.rows[&0][1];
+        for malformed in ["01013f","0102000200","010300","0101","01"] {
+            let bad=compiler::check_source(&format!("pub fn cell_plan(s:Bytes,v:Int)->Bytes{{bytes(0x{malformed})}} fn main()->Int{{0}}"))?;
+            let revision=store.commits();
+            let mut tx=GraphTransaction::begin(&mut store,revision,4,512)?;
+            stage_cell(&mut tx,&seed,&view.bits,cell.id,8)?;
+            assert!(stage_cell(&mut tx,&bad,&view.bits,view.rows[&17][1].id,2).is_err(),"{malformed}");
+            drop(tx);
+            assert_eq!(store.export_checkpoint()?,before);
+        }
+        Ok(())
+    }
+
     #[test]
     fn transition_preserves_existing_policy_and_integer_range() -> ResultOf<()> {
         let seed = compiler::check_source(RULES)?;

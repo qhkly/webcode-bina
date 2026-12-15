@@ -40,3 +40,6 @@ pub mod host_io;
 
 /// Explicit compiler distribution construction.
 pub mod bootstrap;
+
+/// Bounded, explicitly scoped graph transaction adapter.
+pub mod graph_io;

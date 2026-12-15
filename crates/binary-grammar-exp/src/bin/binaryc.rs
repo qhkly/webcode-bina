@@ -28,6 +28,20 @@ fn cli() -> R<()> {
     if matches!(a[0].as_str(), "network-stats" | "profile-run" | "profile-system") && a.len() == 2 {
         return observe_network(Path::new(&a[1]), a[0] != "network-stats", a[0] == "profile-system");
     }
+    if a[0] == "bootstrap-seed" || a[0] == "bootstrap-rebuild" {
+        use binary_grammar_exp::bootstrap::{build_compiler, BootstrapMode};
+        match a.as_slice() {
+            [cmd, sources, output] if cmd == "bootstrap-seed" => {
+                build_compiler(Path::new(sources), Path::new(output), BootstrapMode::Seed)?;
+            }
+            [cmd, sources, previous, output] if cmd == "bootstrap-rebuild" => {
+                build_compiler(Path::new(sources), Path::new(output), BootstrapMode::Rebuild(Path::new(previous)))?;
+            }
+            _ => return Err("usage: bina bootstrap-seed <source-dir> <new-dir>; bina bootstrap-rebuild <source-dir> <previous-dir> <new-dir>".into()),
+        }
+        println!("built checked compiler {}", a.last().unwrap());
+        return Ok(());
+    }
     if a[0] == "package-compile-direct" {
         if a.len() != 6 {
             return Err("usage: bina package-compile-direct <cache> <lock> <compiler-alias> <source.bina> <new.bpk>".into());

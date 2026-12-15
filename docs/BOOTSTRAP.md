@@ -1035,3 +1035,47 @@ or non-UTF-8 input, a directory and existing output are rejected.
 This provides an operational checked-package compiler entry point;
 native code generation, general language IO and a distribution-ready
 self-hosting build workflow remain outstanding.
+
+
+### Reproducible compiler directories
+
+The public CLI can construct a complete checked compiler distribution.
+From the repository root, build the host executable once:
+
+    cargo build -p binary-grammar-exp --bin bina
+
+Then create the seed explicitly and rebuild it three times:
+
+    target/debug/bina bootstrap-seed examples/bootstrap stage-0
+    target/debug/bina bootstrap-rebuild examples/bootstrap stage-0 stage-1
+    target/debug/bina bootstrap-rebuild examples/bootstrap stage-1 stage-2
+    target/debug/bina bootstrap-rebuild examples/bootstrap stage-2 stage-3
+
+Every directory contains a content-addressed cache and bina.lock.
+The seed command alone uses the reference compiler; rebuild uses
+the previous directory's linked Bina compiler and the production
+resumable direct API without reference compilation. The builder
+loads fourteen compiler modules from the supplied source directory,
+including the composed lexer, using bounded regular UTF-8 file reads.
+It links and probes the new compiler before writing its lock.
+
+Use the resulting compiler with:
+
+    target/debug/bina package-compile-direct stage-3/cache stage-3/bina.lock app source.bina result.bpk
+
+Each output directory must be new. A failed or interrupted build
+may leave a partial directory without a completion lock; choose
+a new directory for retry. No existing compiler directory is
+replaced. These commands are local, not a registry publication
+or system-wide installer, and require trusted source and compiler
+directories. The host executable and checked runtime are still
+required; there is no self-hosted native-code backend yet.
+
+The three-generation regression now invokes the actual CLI to
+create the seed and each subsequent generation, compares all
+fourteen artifact byte sequences and canonical locks, deletes the
+previous generation's directory, and exercises valid and invalid
+programs on each linked compiler. It also rejects attempts to
+overwrite an existing compiler directory and confirms that a
+failed rebuild does not publish a completion lock or alter the
+previous compiler.

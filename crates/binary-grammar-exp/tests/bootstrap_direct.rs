@@ -769,34 +769,37 @@ fn wide_compile(policy:&Program,src:&str)->Result<Bytes,String> {
 
 #[test]
 fn direct_compiler_three_generations() -> Result<(),String> {
-    let (mut current,dir)=linked();
-    let sources=compiler_sources();
-    let mut last=Vec::<Vec<u8>>::new();
+    let dir=std::env::temp_dir().join(format!("bina-cli-bootstrap-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir(&dir).unwrap();
+    let sources=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/bootstrap");
+    let mut previous=dir.join("stage-0");
+    let cli=env!("CARGO_BIN_EXE_bina");
+    let seed=std::process::Command::new(cli).arg("bootstrap-seed").arg(&sources).arg(&previous).output().unwrap();
+    assert!(seed.status.success(),"seed: {}",String::from_utf8_lossy(&seed.stderr));
+    let seed_lock=PackageLock::read(&previous.join("bina.lock"))?;
+    assert_eq!(seed_lock.packages.len(),14);
+    // Compare all emitted bytes, not merely package filenames.
+    let expected=compiler_sources().into_iter().map(|(name,src)| {
+        Ok((name,compiler::compile_package(&compiler::check_source(&src)?)?))
+    }).collect::<Result<Vec<_>,String>>()?;
     for generation in 1..=3 {
         let root=dir.join(format!("stage-{generation}"));
-        std::fs::create_dir_all(&root).unwrap();
-        let mut store=PackageStore::open(&root.join("cache"))?;
-        let mut spec=String::from("BINA-LOCK 1\n");
+        let rebuild=std::process::Command::new(cli).arg("bootstrap-rebuild")
+            .arg(&sources).arg(&previous).arg(&root).output().unwrap();
+        assert!(rebuild.status.success(),"generation {generation}: {}",String::from_utf8_lossy(&rebuild.stderr));
+        let lock=PackageLock::read(&root.join("bina.lock"))?;
+        assert_eq!(lock.encode()?,seed_lock.encode()?);
         let mut artifacts=Vec::new();
-        for (i,(name,source)) in sources.iter().enumerate() {
-            let bytes=wide_compile(&current,source).map_err(|e|format!("generation {generation} {name}: {e}"))?;
-            if generation==1 {
-                let expected=compiler::compile_package(&compiler::check_source(source)?)?;
-                assert_eq!(bytes.as_slice(),expected.as_slice(),"seed parity for {name}");
-            } else {
-                assert_eq!(bytes.as_slice(),last[i].as_slice(),"generation {generation} {name}");
-            }
-            let path=root.join(format!("{name}.bpk"));
-            std::fs::write(&path,bytes.as_slice()).unwrap();
-            let hash=store.publish(&path)?;
-            std::fs::remove_file(&path).unwrap();
-            spec.push_str(&format!("package {name} {name} 1.0.0 {hash}\n"));
-            eprintln!("generation {generation}: {name} {} bytes, {hash}",bytes.as_slice().len());
-            artifacts.push(bytes.as_slice().to_vec());
+        for (name,bytes) in &expected {
+            let package=&lock.packages[*name];
+            let actual=std::fs::read(root.join("cache").join(format!("{}.bpk",package.sha256))).unwrap();
+            assert_eq!(&actual,bytes,"generation {generation}: {name}");
+            artifacts.push(actual);
         }
-        spec.push_str(COMPILER_DEPS);
-        let lock=PackageLock::parse(&spec)?;
-        current=store.link(&lock,None,"app")?;
+        let mut store=PackageStore::open(&root.join("cache"))?;
+        let current=store.link(&lock,None,"app")?;
+        // The next generation cannot consult its predecessor's cache.
+        std::fs::remove_dir_all(&previous).unwrap();
         for (sample,expected) in [
             ("fn main()->Int{let x:Int=40;x+2}",Val::Int(42)),
             ("fn f(n:Int)->Int{if n==0{1}else{n*f(n-1)}} fn main()->Int{f(5)}",Val::Int(120)),
@@ -849,8 +852,31 @@ fn direct_compiler_three_generations() -> Result<(),String> {
             assert!(!run(&root,&rejected).status.success());
             assert!(!rejected.exists());
         }
-        last=artifacts;
-        eprintln!("generation {generation} linked exclusively from Bina-produced packages; sample=42");
+        let before=std::fs::read(root.join("bina.lock")).unwrap();
+        let collision=std::process::Command::new(cli).arg("bootstrap-seed").arg(&sources).arg(&root).output().unwrap();
+        assert!(!collision.status.success(),"replaced an existing compiler directory");
+        assert_eq!(std::fs::read(root.join("bina.lock")).unwrap(),before);
+        if generation == 3 {
+            let bad_sources=dir.join("bad-sources");
+            std::fs::create_dir(&bad_sources).unwrap();
+            for file in std::fs::read_dir(&sources).unwrap() {
+                let file=file.unwrap();
+                if file.path().extension().and_then(|e|e.to_str())==Some("bina") {
+                    std::fs::copy(file.path(),bad_sources.join(file.file_name())).unwrap();
+                }
+            }
+            std::fs::write(bad_sources.join("type_rules.bina"),"fn main()->Int{true}").unwrap();
+            let failed=dir.join("failed-rebuild");
+            let failure=std::process::Command::new(cli).arg("bootstrap-rebuild")
+                .arg(&bad_sources).arg(&root).arg(&failed).output().unwrap();
+            assert!(!failure.status.success(),"accepted invalid compiler module");
+            assert!(!failed.join("bina.lock").exists(),"published failed compiler lock");
+            assert_eq!(std::fs::read(root.join("bina.lock")).unwrap(),before);
+            assert_eq!(wide_compile(&current,"fn main()->Int{42}")?,
+                Bytes::new(&compiler::compile_package(&compiler::check_source("fn main()->Int{42}")?)?)?);
+        }
+        previous=root;
+        eprintln!("generation {generation}: public rebuild command, 14 identical packages, sample=42");
     }
     std::fs::remove_dir_all(dir).unwrap();
     Ok(())

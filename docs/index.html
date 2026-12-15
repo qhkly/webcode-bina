@@ -5,7 +5,7 @@
 :root{color-scheme:light dark;--accent:#e60000}*{box-sizing:border-box}body{margin:0;font:16px/1.65 system-ui,sans-serif;background:Canvas;color:CanvasText}main{max-width:920px;margin:auto;padding:32px 24px 70px}nav{display:flex;gap:20px;flex-wrap:wrap;align-items:center;border-bottom:1px solid #8885;padding-bottom:20px}nav strong{margin-right:auto}a{color:inherit}h1{font-size:clamp(36px,7vw,64px);line-height:1.1;margin:52px 0 20px}h2{margin-top:42px}p{max-width:760px}.eyebrow{color:var(--accent);font-weight:700}.note{border-left:3px solid var(--accent);padding:8px 16px;background:#8881}pre{overflow:auto;padding:18px;border:1px solid #8886;border-radius:10px;background:#8881;font-size:14px}code{font-family:ui-monospace,monospace}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}.grid article{border:1px solid #8885;border-radius:12px;padding:18px}.grid h3{margin:0}footer{margin-top:50px;border-top:1px solid #8885;padding-top:20px}button{font:inherit;border:1px solid #8886;background:Canvas;color:CanvasText;border-radius:7px;padding:6px 12px;cursor:pointer}
 </style></head>
 <body><main>
-<nav><strong>WebCode Bina</strong><a href="https://github.com/qhkly/webcode-bina">GitHub</a><a href="https://github.com/qhkly/webcode-bina/releases">下载</a><a href="#start">快速开始</a><a href="#graph">二元图</a><a href="#persistence">原生持久化</a><a href="#roadmap">路线图</a></nav>
+<nav><strong>WebCode Bina</strong><a href="https://github.com/qhkly/webcode-bina">GitHub</a><a href="https://github.com/qhkly/webcode-bina/releases">下载</a><a href="#start">快速开始</a><a href="#graph">二元图</a><a href="#persistence">原生持久化</a><a href="#roadmap">路线图</a><a href="#ecosystem">产品生态</a></nav>
 <p class="eyebrow">研究预览 · v0.1.0-alpha.1 · 2026-12-13</p><h1>AI 时代最佳编程语言</h1>
 <p>将传统指针从内存地址引用升级为与存储位置无关的节点引用，以统一的二元网络表达数据、关系和程序，支持原生持久化，既是编程语言，也是可进化的数据库。让 AI 更容易理解、编写和修改程序，降低开发复杂度，加快软件迭代速度。</p>
 <p>这是 Bina 的设计目标，当前仍处于研究预览阶段。</p>
@@ -45,7 +45,7 @@ target/debug/bina build demo-store demo
 <article><h3>语言与编译器</h3><p>函数参数、作用域、闭包、类、类型版本、增量编译。</p></article>
 <article><h3>AI Studio</h3><p>编辑、补全、诊断、关系浏览与编译。尚未集成。</p></article>
 <article><h3>包与 MCP</h3><p>受控 FFI、HTTP、能力权限、AI 图检索与变更预览。尚未实现。</p></article>
-</div><footer>WebCode Memory · WebCode Bina 研究项目</footer>
+</div><section id="ecosystem" aria-labelledby="ecosystem-title"><h2 id="ecosystem-title">WebCode 产品生态</h2><p>从编程语言、开发环境到个人操作系统，三个独立产品，共同服务 AI 时代的软件研发。</p><div class="grid"><article><h3>WebCode Bina</h3><p><strong>AI 时代最佳编程语言</strong></p><p>让 AI 更容易理解、编写和修改程序，加快软件迭代。</p><p>当前产品</p></article><article><h3>WebCode AI Studio</h3><p><strong>AI 时代最佳编程 IDE</strong></p><p>Bina 的首个 IDE（集成研发中），通过多智能体协作放大个人研发能力。</p><p><a href="https://ai-studio.qhkly.com/">了解产品 →</a></p></article><article><h3>WebClaw</h3><p><strong>AI 时代最佳个人操作系统</strong></p><p>为每个人的 AI 提供独立、安全、可自主操作的电脑。</p><p><a href="https://webclaw.qhkly.com/">了解产品 →</a></p></article></div></section><footer>WebCode Memory · WebCode Bina 研究项目 · <a href="https://bina.qhkly.com/">独立官网</a> · <a href="https://ai-studio.qhkly.com/">WebCode AI Studio</a> · <a href="https://webclaw.qhkly.com/">WebClaw</a></footer>
 </main><script>
 document.getElementById('copy').addEventListener('click',async()=>{const status=document.getElementById('status');try{await navigator.clipboard.writeText(document.getElementById('example').innerText);status.textContent=' 已复制';}catch{status.textContent=' 请手动选中复制';}});
 </script></body></html>

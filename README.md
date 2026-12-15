@@ -85,6 +85,14 @@ This is a roadmap goal, not a feature claim for the current alpha. See [native p
 
 ## Ecosystem
 
+[Official website](https://bina.qhkly.com/)
+
+Three independent products for the AI era:
+
+- [**WebCode Bina**](https://bina.qhkly.com/) — The best programming language for the AI era. Make programs easier for AI to understand, write and modify, accelerating software iteration.
+- [**WebCode AI Studio**](https://ai-studio.qhkly.com/) — The best programming IDE for the AI era. Bina’s first IDE (integration in development), amplifying individual developers through multi-agent collaboration.
+- [**WebClaw**](https://webclaw.qhkly.com/) — The best personal operating system for the AI era. Give everyone’s AI an independent, secure computer of its own.
+
 Bina's language, compiler, runtime, necessary graph storage, standard library and public extension interfaces are intended to be open. WebCode AI Studio is a separate commercial IDE; using it will not be required. The current preview is MIT-licensed.
 
 We welcome reproducible issues, small language examples and design discussion.

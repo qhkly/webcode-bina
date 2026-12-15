@@ -701,3 +701,41 @@ path, not all host traversal: graph lowering, canonicalization,
 semantic node extraction and function-section ordering still run in
 Rust. Bina still needs an independent path from source/AST through
 typed IR to the complete artifact to meet the self-hosting gate.
+
+
+### Direct source-to-checked-package compiler
+
+compile_body.bina is a first bounded vertical compiler, linked against
+the existing Bina scanner, resumable parser, result-type policy and
+package-record writer. compile_source accepts a complete source
+program with one parameterless main returning Int or Bool.
+compile_body accepts just its expression and an expected type.
+The Bina scanner driver owns token selection, decimal magnitude
+conversion (including signed i64 boundaries) and token payloads.
+The Bina compiler lowers the parser's postfix records using its own
+typed expression stack, emits prefix checked IR and the BINAIR01
+header, and rejects unsupported or ill-typed expressions. The input
+program never passes through Rust's source graph builder, Lower,
+canonicalization or package writer on this path. Rust builds and
+links the initial compiler components; the runtime executes them.
+
+The current subset includes signed integer and Boolean literals,
+all eleven scalar binary operators, grouping and nested conditionals.
+The driver is bounded to 512 source bytes and 64 tokens, with existing
+VM limits unchanged. There are no references, declarations, state
+loops, byte-valued expressions, parameters, additional functions or
+imports in the input subset. The token table and typed stack are
+temporary compiler transport, not a replacement persistent graph
+model. This direct artifact path has not yet replaced the general
+source-to-graph compiler and does not compile itself.
+
+Tests compare complete direct packages byte-for-byte with the seed,
+execute them after loading, reject malformed or out-of-subset input,
+and repeat using the reloaded linked compiler package. A native
+linked executable generates the expected checked package for a fixed
+sample source after its source graphs, lock and package cache are
+removed. This demonstrates native execution of the bounded compiler,
+not an independent general-purpose compiler or language-level file
+IO. The next milestones are lexical bindings, state loops, bytes,
+complete function/module declarations, graph construction and actual
+same-source compiler generations using this direct path.

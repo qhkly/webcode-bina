@@ -1,0 +1,246 @@
+import lexer.scan(data: Bytes, offset: Int, continued: Bool) -> Int;
+import syntax.parse_expression_v6(tokens: Bytes, state: Bytes) -> Bytes;
+import types.result_type(rule: Int, actual: Bytes, expected: Bytes) -> Int;
+import output.package_record(kind: Int, data: Bytes) -> Bytes;
+
+fn read16(b: Bytes,i: Int) -> Int { byte_at(b,i)*256+byte_at(b,i+1) }
+fn quotient256(n: Int) -> Int { while q: Int = 0; (q+1)*256 <= n { q+1 } }
+fn word(n: Int) -> Bytes {
+    let q: Int = quotient256(n);
+    byte_push(byte_push(bytes(0x),q),n-q*256)
+}
+fn zero() -> Bytes { bytes(0x0000000000000000) }
+fn digit(c: Int) -> Bool { c >= 48 && c <= 57 }
+fn decimal_step(v: Bytes,d: Int) -> Bytes {
+    let r: Bytes = while s: Bytes = byte_push(bytes(0x),d); byte_len(s) < 9 {
+        let i: Int = byte_len(s)-1;
+        let x: Int = byte_at(v,i)*10+byte_at(s,0);
+        let q: Int = quotient256(x);
+        byte_concat(byte_push(bytes(0x),q),byte_push(byte_slice(s,1,byte_len(s)),x-q*256))
+    };
+    if byte_at(r,0) == 0 { byte_slice(r,1,9) } else { bytes(0x) }
+}
+fn magnitude(t: Bytes) -> Bytes {
+    if byte_len(t) == 0 || byte_len(t) > 20 { bytes(0x) } else {
+        let r: Bytes = while s: Bytes = byte_concat(bytes(0x00),zero());
+            byte_len(s) > 0 && byte_at(s,0) < byte_len(t) {
+            let i: Int = byte_at(s,0);
+            let c: Int = byte_at(t,i);
+            if digit(c) {
+                let v: Bytes = decimal_step(byte_slice(s,1,9),c-48);
+                if byte_len(v) == 0 { v } else { byte_concat(byte_push(bytes(0x),i+1),v) }
+            } else { bytes(0x) }
+        };
+        if byte_len(r) == 0 { r } else { byte_slice(r,1,9) }
+    }
+}
+fn code(t: Bytes) -> Int {
+    if t == bytes(0x74727565) { 84 } else {
+        if t == bytes(0x66616c7365) { 70 } else {
+            if t == bytes(0x6966) { 73 } else {
+                if t == bytes(0x656c7365) { 69 } else {
+                    if t == bytes(0x3d3d) { 101 } else {
+                        if t == bytes(0x213d) { 110 } else {
+                            if t == bytes(0x3c3d) { 113 } else {
+                                if t == bytes(0x3e3d) { 104 } else {
+                                    if t == bytes(0x2626) { 97 } else {
+                                        if t == bytes(0x7c7c) { 111 } else {
+                                            let c: Int = byte_at(t,0);
+                                            if digit(c) { 76 } else {
+                                                if byte_len(t) == 1 {
+                                                    if c == 60 { 108 } else {
+                                                        if c == 62 { 103 } else {
+                                                            if c == 40 || c == 41 || c == 43 || c == 45 || c == 42 || c == 123 || c == 125 { c } else { 0 }
+                                                        }
+                                                    }
+                                                } else { 0 }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+fn header_code(t: Bytes) -> Int {
+    if t == bytes(0x666e) { 78 } else {
+        if t == bytes(0x6d61696e) { 77 } else {
+            if t == bytes(0x2d3e) { 82 } else {
+                if t == bytes(0x496e74) { 88 } else {
+                    if t == bytes(0x426f6f6c) { 89 } else { code(t) }
+                }
+            }
+        }
+    }
+}
+fn token(t: Bytes) -> Bytes {
+    let c: Int = header_code(t);
+    if c == 0 { bytes(0x) } else {
+        let v: Bytes = if c == 76 { magnitude(t) } else { zero() };
+        if byte_len(v) == 0 { v } else { byte_concat(byte_push(bytes(0x),c),v) }
+    }
+}
+fn scan_step(src: Bytes,s: Bytes) -> Bytes {
+    let offset: Int = read16(s,0);
+    let start: Int = read16(s,2);
+    let r: Int = lexer.scan(src,offset,start != 65535);
+    if r <= 0 { bytes(0x) } else {
+        let end: Int = while i: Int = offset; (i+1)*4 <= r { i+1 };
+        let kind: Int = r-end*4;
+        let rest: Bytes = byte_slice(s,4,byte_len(s));
+        let head: Bytes = word(end);
+        if end <= offset || end > byte_len(src) { bytes(0x) } else {
+            if kind == 3 { byte_concat(byte_concat(head,word(if start == 65535 { offset } else { start })),rest) } else {
+                if kind == 1 && start == 65535 { byte_concat(byte_concat(head,bytes(0xffff)),rest) } else {
+                    if kind == 2 {
+                        let t: Bytes = token(byte_slice(src,if start == 65535 { offset } else { start },end));
+                        if byte_len(t) == 0 { t } else { byte_concat(byte_concat(head,bytes(0xffff)),byte_concat(rest,t)) }
+                    } else { bytes(0x) }
+                }
+            }
+        }
+    }
+}
+pub fn scan_body(src: Bytes) -> Bytes {
+    if byte_len(src) == 0 || byte_len(src) > 512 { bytes(0x) } else {
+        let r: Bytes = while s: Bytes = bytes(0x0000ffff);
+            byte_len(s) > 0 && read16(s,0) < byte_len(src) && byte_len(s) <= 580 { scan_step(src,s) };
+        if byte_len(r) == 0 { r } else {
+            if read16(r,0) == byte_len(src) && read16(r,2) == 65535 && byte_len(r) <= 580 { byte_slice(r,4,byte_len(r)) } else { bytes(0x) }
+        }
+    }
+}
+fn codes(table: Bytes) -> Bytes {
+    while t: Bytes = bytes(0x); byte_len(t)*9 < byte_len(table) { byte_push(t,byte_at(table,byte_len(t)*9)) }
+}
+fn reverse(v: Bytes) -> Bytes {
+    while s: Bytes = bytes(0x); byte_len(s) < byte_len(v) { byte_push(s,byte_at(v,byte_len(v)-1-byte_len(s))) }
+}
+fn negative(v: Bytes) -> Bytes {
+    let r: Bytes = while s: Bytes = bytes(0x01); byte_len(s) < 9 {
+        let x: Int = 255-byte_at(v,byte_len(s)-1)+byte_at(s,0);
+        byte_concat(byte_push(bytes(0x),if x == 256 { 1 } else { 0 }),byte_push(byte_slice(s,1,byte_len(s)),if x == 256 { 0 } else { x }))
+    };
+    byte_slice(r,1,9)
+}
+fn literal(v: Bytes,neg: Bool) -> Bytes {
+    if byte_at(v,7) < 128 || neg && v == bytes(0x0000000000000080) {
+        output.package_record(4,reverse(if neg { negative(v) } else { v }))
+    } else { bytes(0x) }
+}
+fn push(s: Bytes,t: Int,ir: Bytes) -> Bytes {
+    byte_concat(s,byte_concat(byte_concat(byte_push(bytes(0x),t),ir),word(byte_len(ir)+1)))
+}
+fn top(s: Bytes) -> Int { byte_len(s)-2-read16(s,byte_len(s)-2) }
+fn rest(s: Bytes) -> Bytes { byte_slice(s,0,top(s)) }
+fn ty(s: Bytes) -> Int { byte_at(s,top(s)) }
+fn ir(s: Bytes) -> Bytes { byte_slice(s,top(s)+1,byte_len(s)-2) }
+fn rule(c: Int) -> Int {
+    if c == 43 { 5 } else {
+        if c == 45 { 6 } else {
+            if c == 42 { 7 } else {
+                if c == 101 { 8 } else {
+                    if c == 110 { 9 } else {
+                        if c == 108 { 10 } else {
+                            if c == 113 { 11 } else {
+                                if c == 103 { 12 } else {
+                                    if c == 104 { 13 } else {
+                                        if c == 97 { 14 } else { if c == 111 { 15 } else { 0 } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+fn binary(s: Bytes,k: Int) -> Bytes {
+    if byte_len(s) < 3 { bytes(0x) } else {
+        let left: Bytes = rest(s);
+        if byte_len(left) < 3 { bytes(0x) } else {
+            let t: Int = types.result_type(k,byte_push(byte_push(bytes(0x),ty(left)),ty(s)),bytes(0x));
+            if t < 0 { bytes(0x) } else {
+                push(rest(left),t,byte_concat(output.package_record(11,byte_push(bytes(0x),k)),byte_concat(ir(left),ir(s))))
+            }
+        }
+    }
+}
+fn branch(s: Bytes) -> Bytes {
+    if byte_len(s) < 3 { bytes(0x) } else {
+        let yes: Bytes = rest(s);
+        if byte_len(yes) < 3 { bytes(0x) } else {
+            let cond: Bytes = rest(yes);
+            if byte_len(cond) < 3 { bytes(0x) } else {
+                let t: Int = types.result_type(1,byte_push(byte_push(byte_push(bytes(0x),ty(cond)),ty(yes)),ty(s)),bytes(0x));
+                if t < 0 { bytes(0x) } else {
+                    push(rest(cond),t,byte_concat(output.package_record(12,bytes(0x)),byte_concat(ir(cond),byte_concat(ir(yes),ir(s)))))
+                }
+            }
+        }
+    }
+}
+fn lower_record(table: Bytes,s: Bytes,k: Int,i: Int) -> Bytes {
+    if i*9 >= byte_len(table) { bytes(0x) } else {
+        let c: Int = byte_at(table,i*9);
+        if k == 5 && c == 45 || k == 0 && c == 76 {
+            let j: Int = i+if k == 5 { 1 } else { 0 };
+            if j*9+9 > byte_len(table) || byte_at(table,j*9) != 76 { bytes(0x) } else {
+                let v: Bytes = literal(byte_slice(table,j*9+1,j*9+9),k == 5);
+                if byte_len(v) == 0 { v } else { push(s,0,v) }
+            }
+        } else {
+            if k == 0 {
+                if c == 84 || c == 70 { push(s,1,output.package_record(5,byte_push(bytes(0x),if c == 84 { 1 } else { 0 }))) } else {
+                    if c == 69 { s } else {
+                        if c == 73 { branch(s) } else {
+                            let r: Int = rule(c);
+                            if r == 0 { bytes(0x) } else { binary(s,r) }
+                        }
+                    }
+                }
+            } else { bytes(0x) }
+        }
+    }
+}
+fn lower_body(table: Bytes,ast: Bytes,expected: Int) -> Bytes {
+    if byte_len(table) == 0 || byte_len(ast) < 4 || byte_at(ast,0) != 2 || expected < 0 || expected > 1 { bytes(0x) } else {
+        let r: Bytes = while state: Bytes = bytes(0x0001); byte_len(state) > 0 && read16(state,0) < byte_len(ast) {
+            let p: Int = read16(state,0);
+            if p+2 >= byte_len(ast) { bytes(0x) } else {
+                let next: Bytes = lower_record(table,byte_slice(state,2,byte_len(state)),byte_at(ast,p),read16(ast,p+1));
+                if byte_len(next) == 0 { next } else { byte_concat(word(p+3),next) }
+            }
+        };
+        if byte_len(r) < 5 { bytes(0x) } else {
+            let s: Bytes = byte_slice(r,2,byte_len(r));
+            if top(s) == 0 && ty(s) == expected { byte_concat(output.package_record(0,bytes(0x000000000000000000000000)),ir(s)) } else { bytes(0x) }
+        }
+    }
+}
+fn compile_table(table: Bytes,expected: Int) -> Bytes {
+    if byte_len(table) == 0 { table } else {
+        let t: Bytes = codes(table);
+        let ast: Bytes = while s: Bytes = syntax.parse_expression_v6(t,bytes(0x));
+            byte_len(s) > 0 && byte_at(s,0) != 2 { syntax.parse_expression_v6(t,s) };
+        lower_body(table,ast,expected)
+    }
+}
+pub fn compile_body(src: Bytes,expected: Int) -> Bytes { compile_table(scan_body(src),expected) }
+pub fn compile_source(src: Bytes) -> Bytes {
+    let table: Bytes = scan_body(src);
+    let t: Bytes = codes(table);
+    let n: Int = byte_len(t);
+    if n < 9 || byte_slice(t,0,5) != bytes(0x4e4d282952) || byte_at(t,6) != 123 || byte_at(t,n-1) != 125 {
+        bytes(0x)
+    } else {
+        let typ: Int = byte_at(t,5);
+        if typ == 88 || typ == 89 { compile_table(byte_slice(table,63,(n-1)*9),typ-88) } else { bytes(0x) }
+    }
+}
+fn main() -> Bytes { compile_source(bytes(0x666e206d61696e28292d3e496e747b34302b327d)) }

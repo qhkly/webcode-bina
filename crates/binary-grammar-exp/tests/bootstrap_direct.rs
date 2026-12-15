@@ -1,0 +1,147 @@
+use binary_grammar_exp::{
+    compiler::{self, Bytes, Program, Val},
+    packages::{PackageLock, PackageStore},
+    persist,
+};
+use binary_storage::Store;
+use std::path::PathBuf;
+fn scanner_source() -> String {
+    let without_main = |s: &'static str| s.rsplit_once("\nfn main(").unwrap().0;
+    format!("{}\n{}\n{}",
+        without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
+        without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
+        include_str!("../../../examples/bootstrap/lexer_tokens.bina"))
+}
+fn linked() -> (Program, PathBuf) {
+    let dir=std::env::temp_dir().join(format!("bina-direct-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut store=PackageStore::open(&dir.join("cache")).unwrap();
+    let mut spec=String::from("BINA-LOCK 1\n");
+    for (name,src) in [
+        ("lexer", scanner_source()),
+        ("syntax",include_str!("../../../examples/bootstrap/parser_stream.bina").to_owned()),
+        ("types",include_str!("../../../examples/bootstrap/type_rules.bina").to_owned()),
+        ("output",include_str!("../../../examples/bootstrap/package_writer.bina").to_owned()),
+        ("driver",include_str!("../../../examples/bootstrap/compile_body.bina").to_owned()),
+    ] {
+        let path=dir.join(format!("{name}.bnet"));
+        let graph=compiler::source_to_graph(&src).unwrap_or_else(|e|panic!("{name}: {e}"));
+        let w=compiler::parse_graph(&graph).unwrap();
+        let mut s=Store::in_memory();
+        persist::install(&mut s,&w).unwrap();
+        s.save_final_state(&path).unwrap();
+        let hash=store.publish(&path).unwrap();
+        spec.push_str(&format!("package {name} {name} 1.0.0 {hash}\n"));
+    }
+    spec.push_str("root app driver\ndep driver lexer lexer\ndep driver syntax syntax\ndep driver types types\ndep driver output output\n");
+    let lock=PackageLock::parse(&spec).unwrap();
+    std::fs::write(dir.join("bina.lock"),lock.encode().unwrap()).unwrap();
+    let program=store.link(&lock,None,"app").unwrap();
+    (program,dir)
+}
+fn direct(p:&Program,src:&str,ty:i64)->Result<Vec<u8>,String> {
+    match p.call_export("compile_body",&[Val::Bytes(Bytes::new(src.as_bytes())?),Val::Int(ty)])? {
+        Val::Bytes(v)=>Ok(v.as_slice().to_vec()),
+        _=>Err("expected Bytes".into()),
+    }
+}
+fn direct_source(p:&Program,src:&str)->Result<Vec<u8>,String> {
+    match p.call_export("compile_source",&[Val::Bytes(Bytes::new(src.as_bytes())?)])? {
+        Val::Bytes(v)=>Ok(v.as_slice().to_vec()),
+        _=>Err("expected Bytes".into()),
+    }
+}
+#[test]
+fn direct_bina_compiler_emits_executable_checked_bodies() -> Result<(),String> {
+    let (p,dir)=linked();
+    let restored=compiler::load_compiled_package(&compiler::compile_package(&p)?)?;
+    for policy in [&p,&restored] {
+        for (body,ty,expected) in [
+            ("40+2",0,Val::Int(42)),
+            ("2+3*4",0,Val::Int(14)),
+            ("(2+3)*4",0,Val::Int(20)),
+            ("-2*-3+4",0,Val::Int(10)),
+            (" 40 - 2\n",0,Val::Int(38)),
+            ("if true { 1 } else { 2 }",0,Val::Int(1)),
+            ("1<2 && 3>=2 || false",1,Val::Bool(true)),
+            ("if 1==2 {false}else{true}",1,Val::Bool(true)),
+            ("9223372036854775807",0,Val::Int(i64::MAX)),
+            ("-9223372036854775808",0,Val::Int(i64::MIN)),
+        ] {
+            let a=direct(policy,body,ty).map_err(|e|format!("{body}: {e}"))?;
+            assert!(!a.is_empty(),"{body}");
+            let source=format!("fn main()->{}{{{body}}}",if ty==0{"Int"}else{"Bool"});
+            let reference=compiler::check_source(&source)?;
+            assert_eq!(a,compiler::compile_package(&reference)?,"{body}");
+            assert_eq!(direct_source(policy,&source)?,a,"complete source: {source}");
+            assert_eq!(compiler::load_compiled_package(&a)?.run()?,expected,"{body}");
+        }
+        for op in ["+", "-", "*"] {
+            let source = format!("fn main()->Int{{7{op}3}}");
+            assert_eq!(direct_source(policy,&source)?,compiler::compile_package(&compiler::check_source(&source)?)?);
+        }
+        for op in ["==", "!=", "<", "<=", ">", ">="] {
+            let source = format!("fn main()->Bool{{7{op}3}}");
+            assert_eq!(direct_source(policy,&source)?,compiler::compile_package(&compiler::check_source(&source)?)?);
+        }
+        for op in ["==", "!=", "&&", "||"] {
+            let source = format!("fn main()->Bool{{true{op}false}}");
+            assert_eq!(direct_source(policy,&source)?,compiler::compile_package(&compiler::check_source(&source)?)?);
+        }
+        for source in [
+            "fn main()->Int{if true{if false{1}else{2}}else{3}}",
+            "fn main()->Bool{false&&(9223372036854775807+1==0)}",
+            "fn main()->Int{-0}",
+        ] {
+            let package=direct_source(policy,source)?;
+            let reference=compiler::check_source(source)?;
+            assert_eq!(package,compiler::compile_package(&reference)?);
+            assert_eq!(compiler::load_compiled_package(&package)?.run(),reference.run());
+        }
+        for (body,ty) in [
+            ("",0),("1+",0),("true+1",0),("true",0),("1",1),("1&&2",1),
+            ("if 1{1}else{2}",0),("if true{1}else{false}",0),("1 2",0),
+            ("9223372036854775808",0),("-9223372036854775809",0),
+            ("18446744073709551616",0),("let x:Int=1;x",0),
+        ] {
+            assert!(direct(policy,body,ty).map_err(|e|format!("{body}: {e}"))?.is_empty(),"{body}");
+        }
+        let source = "  fn main ( ) -> Int { if false { 5 } else { 40 + 2 } } \n";
+        let package = direct_source(policy,source)?;
+        assert_eq!(package,compiler::compile_package(&compiler::check_source(source)?)?);
+        assert_eq!(compiler::load_compiled_package(&package)?.run()?,Val::Int(42));
+        for bad in ["fn x()->Int{1}", "fn main()->Bytes{1}", "fn main(x:Int)->Int{1}",
+            "fn main()->Int{1} 2", "fn main()->Int{1", "fn main()->Int{}",
+            "fn main()->Bool{1}", "fn main()->Int{let x:Int=1;x}", "fn main()->Int{1}}"] {
+            assert!(direct_source(policy,bad)?.is_empty(),"{bad}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    Ok(())
+}
+
+#[test]
+fn native_direct_compiler_runs_without_source_or_package_store() -> Result<(),String> {
+    use std::process::Command;
+    let (p,dir)=linked();
+    let expected=compiler::compile_package(&compiler::check_source("fn main()->Int{40+2}")?)?;
+    let exe=dir.join(format!("compiler{}",std::env::consts::EXE_SUFFIX));
+    let cache=dir.join("cache");
+    let lock=dir.join("bina.lock");
+    let build=Command::new(env!("CARGO_BIN_EXE_bina"))
+        .arg("package-build-linked").arg(&cache).arg(&lock).arg("app").arg(&exe)
+        .output().unwrap();
+    assert!(build.status.success(),"{}",String::from_utf8_lossy(&build.stderr));
+    drop(p);
+    std::fs::remove_dir_all(cache).unwrap();
+    std::fs::remove_file(lock).unwrap();
+    for name in ["lexer","syntax","types","output","driver"] {
+        std::fs::remove_file(dir.join(format!("{name}.bnet"))).unwrap();
+    }
+    let run=Command::new(&exe).current_dir(&dir).output().unwrap();
+    assert!(run.status.success(),"{}",String::from_utf8_lossy(&run.stderr));
+    let expected_display=Val::Bytes(Bytes::new(&expected)?).to_string();
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(),expected_display);
+    std::fs::remove_dir_all(dir).unwrap();
+    Ok(())
+}

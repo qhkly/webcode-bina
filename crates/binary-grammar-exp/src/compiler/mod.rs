@@ -371,6 +371,21 @@ pub fn compile_package_with_bina_ids(program: &Program, policy: &Program) -> R<V
 pub fn compile_package_with_bina_writer(program: &Program, ids: &Program, writer: &Program) -> R<Vec<u8>> {
     compiled::encode_with_policies(&program.0, Some(ids), Some(writer))
 }
+/// Experimental ARM64 leaf-function backend. The trusted Bina policy emits
+/// raw instructions, not an executable container. Input is independently
+/// checked IR; only the closed Int arithmetic subset is accepted.
+pub fn emit_arm64_subset(policy: &Program, package: &[u8]) -> R<Vec<u8>> {
+    if package.len() > 2048 { return Err("ARM64 subset input budget".into()); }
+    let program=load_compiled_package(package)?;
+    if program.ty()!=Ty::Int || !program.imports().is_empty() {
+        return Err("ARM64 subset requires closed Int arithmetic".into());
+    }
+    match policy.call_export("emit_arm64", &[Val::Bytes(Bytes::new(package)?)])? {
+        Val::Bytes(code) if !code.as_slice().is_empty() && code.as_slice().len()<=4096 && code.as_slice().len()%4==0 => Ok(code.as_slice().to_vec()),
+        _ => Err("unsupported ARM64 subset or invalid emitter output".into()),
+    }
+}
+
 pub fn load_compiled_package(bytes: &[u8]) -> R<Program> {
     Ok(Program(compiled::decode(bytes)?))
 }

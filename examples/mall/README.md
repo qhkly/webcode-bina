@@ -60,6 +60,27 @@ cannot cause fallback or data changes. It uses temporary synthetic data.
 - Rust owns the loopback socket, runtime, dispatch, conversion of unsigned cells to a graph and journal I/O. The host commits stock and order updates together in `orders/`. Each stored bit is indicated by a link. No external database is needed.
 - This is a single-writer, unauthenticated local experiment. Keep it on loopback and use synthetic data only. It has no public endpoint, real payments, accounts or fulfillment integration.
 
+## Transaction boundary
+
+The order program exports transition(event, id, value, stock, state,
+quantity, total). One invocation decides whether to commit and returns
+the result code and complete projected stock/order state. The transient
+34-byte result has a one-byte commit flag, one-byte result code, and four
+eight-byte big-endian nonnegative Int cells. This is not a new storage
+format: the existing binary graph remains authoritative. The host
+validates framing and nonnegative cells, rejects inconsistent results,
+and commits one atomic graph transaction only when requested. Read-only
+and rejected transitions leave the previous cells unchanged. The former
+decide and project functions remain exported for compatibility with other
+callers and regression comparison.
+
+The updated host requires the transition export. Rebuild older order.bpk
+files into a new package directory; do not overwrite the old package.
+For a previous source-mode installation, back up its rules.bnet before
+generating the new program graph, or select the compiled mode. Preserve
+the orders directory and its journal. No business-data schema change is
+needed. Program artifacts and source directories are trusted.
+
 ## Wire format
 
 `GET /` returns HTML. `POST /checkout` uses `application/octet-stream`, one message per connection and big-endian integers. The request has one byte each for version (1) and action (0 lookup, 1 place, 2 pay, 3 cancel, 4 ship), a nonzero 32-bit order ID and a 16-bit quantity or amount. The 13-byte response carries five single bytes (version, result, state, stock, quantity), two 16-bit amounts (unit and total) and the 32-bit order ID. Prices and totals must fit those limits.

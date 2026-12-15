@@ -36,3 +36,21 @@ retained. This exercises the existing narrow checkout demo, not the
 full multi-user mall or browser UI; the host runtime, socket, graph
 persistence and HTML remain hosted. Native backend self-hosting and
 language-level IO remain open.
+
+
+## Single-call transaction policy
+
+The order module now owns the entire pure decision/projection step in
+its transition export. The host no longer loops over individual business
+projection slots or decides when an event is a successful mutation. It
+validates a transient 34-byte transaction result, then uses the existing
+graph adapter and atomic commit. Four unsigned 63-bit cells preserve
+the graph's prior integer range; the runtime never stores this byte row
+as a separate persistent model. Read-only and rejected results must
+preserve all prior fields. Tests compare the original decision/projection
+exports, exercise integer boundaries up to Int::MAX, reject malformed
+transaction results without modifying an existing graph, and run the
+actual third-generation compiled HTTP checkout including restart and
+idempotency. Old rule artifacts without the new signature must be
+rebuilt; order data need not migrate. General graph capability effects,
+network and storage IO still belong to the host and remain open.

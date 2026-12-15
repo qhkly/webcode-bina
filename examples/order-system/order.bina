@@ -77,6 +77,56 @@ pub fn project(slot: Int, event: Int, value: Int, stock: Int, quantity: Int, tot
     }
 }
 
+fn place_value(part: Int) -> Int {
+    if part == 7 { 72057594037927936 } else {
+        if part == 6 { 281474976710656 } else {
+            if part == 5 { 1099511627776 } else {
+                if part == 4 { 4294967296 } else {
+                    if part == 3 { 16777216 } else {
+                        if part == 2 { 65536 } else {
+                            if part == 1 { 256 } else { 1 }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn octet(n: Int, p: Int) -> Int {
+    let a: Int = if p < 72057594037927936 && n >= p*128 { 128 } else { 0 };
+    let b: Int = a+if n-p*a >= p*64 { 64 } else { 0 };
+    let c: Int = b+if n-p*b >= p*32 { 32 } else { 0 };
+    let d: Int = c+if n-p*c >= p*16 { 16 } else { 0 };
+    let e: Int = d+if n-p*d >= p*8 { 8 } else { 0 };
+    let f: Int = e+if n-p*e >= p*4 { 4 } else { 0 };
+    let g: Int = f+if n-p*f >= p*2 { 2 } else { 0 };
+    g+if n-p*g >= p { 1 } else { 0 }
+}
+
+fn unsigned_part(n: Int, part: Int) -> Bytes {
+    let p: Int = place_value(part);
+    let q: Int = octet(n,p);
+    let head: Bytes = byte_push(bytes(0x),q);
+    if part == 0 { head } else { byte_concat(head,unsigned_part(n-q*p,part-1)) }
+}
+
+fn transition_row(commit: Bool, code: Int, stock: Int, state: Int, quantity: Int, total: Int) -> Bytes {
+    if stock < 0 || state < 0 || quantity < 0 || total < 0 { bytes(0x) } else {
+        let head: Bytes = byte_push(byte_push(bytes(0x),if commit { 1 } else { 0 }),code);
+        let first: Bytes = byte_concat(unsigned_part(stock,7),unsigned_part(state,7));
+        let second: Bytes = byte_concat(unsigned_part(quantity,7),unsigned_part(total,7));
+        byte_concat(head,byte_concat(first,second))
+    }
+}
+
+pub fn transition(event: Int, id: Int, value: Int, stock: Int, state: Int, quantity: Int, total: Int) -> Bytes {
+    let code: Int = if event == 0 { 0 } else { decide(event,id,value,stock,state,quantity,total) };
+    if event == 0 || code != 0 { transition_row(false,code,stock,state,quantity,total) } else {
+        transition_row(true,code,project(0,event,value,stock,quantity,total),project(1,event,value,stock,quantity,total),project(2,event,value,stock,quantity,total),project(3,event,value,stock,quantity,total))
+    }
+}
+
 fn main() -> Int {
     let total: Int = order_total(1999, 3, 10);
     if can_pay(total, 5997, true) && remaining_stock(3, 10) == 7 {

@@ -183,8 +183,22 @@ fn strict_graph(source: &str) -> ResultOf<String> {
 
 // Source seeds the rule graph once. Retain the graph next to the mutable
 // business store, never inside an inventory/order transaction.
+fn validate_rules(p: Program) -> ResultOf<Program> {
+    use compiler::Ty;
+    let exports = p.exports();
+    for (name, parameters, returns) in [
+        ("transition", vec![Ty::Int; 7], Ty::Bytes),
+        ("opening_stock", vec![], Ty::Int),
+        ("unit_price", vec![], Ty::Int),
+    ] {
+        if !exports.iter().any(|f| f.name == name && f.parameters == parameters && f.returns == returns) {
+            return Err(format!("incompatible order rules: missing or wrong signature for {name}; rebuild the program artifact, preserve orders").into());
+        }
+    }
+    Ok(p)
+}
 fn rules(dir: &Path) -> ResultOf<Program> {
-    load_program(&dir.join("rules.bnet"), RULES)
+    validate_rules(load_program(&dir.join("rules.bnet"), RULES)?)
 }
 fn load_program(path: &Path, source: &str) -> ResultOf<Program> {
     if !path.try_exists()? {
@@ -220,7 +234,7 @@ fn load_checked_artifact(path: &Path) -> ResultOf<Program> {
 }
 fn runtime_rules(dir: &Path, artifacts: Option<&Path>) -> ResultOf<Program> {
     match artifacts {
-        Some(root) => load_checked_artifact(&root.join("order.bpk")),
+        Some(root) => validate_rules(load_checked_artifact(&root.join("order.bpk"))?),
         None => rules(dir),
     }
 }
@@ -239,6 +253,31 @@ struct Reply {
     total: i64,
     revision: u64,
 }
+// Transient ABI only: a commit flag, result code, and four unsigned
+// 63-bit cells in big-endian order. The graph remains authoritative.
+fn transition(p: &Program, id: i64, event: i64, input: i64, old: [i64; 4]) -> ResultOf<(bool, i64, [i64; 4])> {
+    let [stock, state, quantity, total] = old;
+    let args = [event, id, input, stock, state, quantity, total].map(Val::Int);
+    let result = bytes(p.call_export("transition", &args)?)?;
+    let row = result.as_slice();
+    if row.len() != 34 || row[0] > 1 {
+        return Err("invalid transaction result framing".into());
+    }
+    let mut fields = [0; 4];
+    for (field, chunk) in fields.iter_mut().zip(row[2..].chunks_exact(8)) {
+        *field = i64::from_be_bytes(chunk.try_into()?);
+        if *field < 0 {
+            return Err("negative transaction cell".into());
+        }
+    }
+    let commit = row[0] == 1;
+    let code = i64::from(row[1]);
+    if (commit && code != 0) || (!commit && fields != old) {
+        return Err("inconsistent transaction result".into());
+    }
+    Ok((commit, code, fields))
+}
+
 fn perform(s: &mut Store, p: &Program, id: i64, event: i64, input: i64) -> ResultOf<Reply> {
     if s.graph().node_count() == 0 {
         initialize(s, number(p, "opening_stock", &[])?)?;
@@ -256,19 +295,12 @@ fn perform(s: &mut Store, p: &Program, id: i64, event: i64, input: i64) -> Resul
         Some([_, a, b, c]) => (a.value, b.value, c.value),
         _ => return Err("invalid item record".into()),
     };
-    let mut fields = [stock, state, qty, total];
-    let mut code = 0;
-    if event != 0 {
-        code = number(p, "decide", &[event, id, input, stock, state, qty, total])?;
-        if code == 0 {
-            for (i, v) in fields.iter_mut().enumerate() {
-                *v = number(p, "project", &[i as i64, event, input, stock, qty, total])?;
-            }
-            let mut b = s.builder();
-            view.put(&mut b, 0, &fields[..1])?;
-            view.put(&mut b, id, &fields[1..])?;
-            s.commit(&b.build())?;
-        }
+    let (commit, code, fields) = transition(p, id, event, input, [stock, state, qty, total])?;
+    if commit {
+        let mut b = s.builder();
+        view.put(&mut b, 0, &fields[..1])?;
+        view.put(&mut b, id, &fields[1..])?;
+        s.commit(&b.build())?;
     }
     let [stock, state, quantity, total] = fields;
     Ok(Reply {
@@ -427,6 +459,71 @@ fn main() -> ResultOf<()> {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+    #[test]
+    fn transition_preserves_existing_policy_and_integer_range() -> ResultOf<()> {
+        let seed = compiler::check_source(RULES)?;
+        let restored = compiler::load_compiled_package(&compiler::compile_package(&seed)?)?;
+        for p in [&seed, &restored] {
+            for (id, event, input, old) in [
+                (1, 0, 0, [i64::MAX, 4, 1 << 56, i64::MAX]),
+                (1, 0, 0, [0, 0, 0, 0]),
+                (1, 0, 0, [255, 256, 65535, 65536]),
+                (1, 0, 0, [1 << 32, 1 << 40, 1 << 48, 1 << 56]),
+                (1, 1, 3, [10, 0, 0, 0]),
+                (1, 1, 3, [7, 1, 3, 5997]),
+                (1, 1, 2, [7, 1, 3, 5997]),
+                (1, 1, i64::MAX, [7, 0, 0, 0]),
+                (1, 2, 5996, [7, 1, 3, 5997]),
+                (1, 2, 5997, [7, 1, 3, 5997]),
+                (1, 3, 0, [7, 1, 3, 5997]),
+                (1, 4, 0, [7, 2, 3, 5997]),
+                (1, 4, 0, [7, 4, 3, 5997]),
+                (0, 1, 1, [10, 0, 0, 0]),
+                (1, 99, 0, [7, 1, 3, 5997]),
+            ] {
+                let [stock,state,quantity,total] = old;
+                let code = if event == 0 { 0 } else {
+                    number(p, "decide", &[event,id,input,stock,state,quantity,total])?
+                };
+                let commit = event != 0 && code == 0;
+                let mut expected = old;
+                if commit {
+                    for (i,v) in expected.iter_mut().enumerate() {
+                        *v = number(p,"project",&[i as i64,event,input,stock,quantity,total])?;
+                    }
+                }
+                assert_eq!(transition(p,id,event,input,old)?,(commit,code,expected));
+            }
+            assert!(transition(p,1,0,0,[-1,0,0,0]).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_transition_cannot_change_existing_graph() -> ResultOf<()> {
+        let mut store = Store::in_memory();
+        let p = compiler::check_source(RULES)?;
+        perform(&mut store,&p,1,1,3)?;
+        let before = store.export_checkpoint()?;
+        for result in [
+            vec![],
+            vec![2;34],
+            [vec![0,0],vec![0;32]].concat(),
+            [vec![1,7],vec![0;32]].concat(),
+            [vec![1,0,128],vec![0;31]].concat(),
+        ] {
+            let literal = |data: &[u8]| format!("bytes(0x{})",data.iter().map(|v|format!("{v:02x}")).collect::<String>());
+            let mid = result.len().min(17);
+            let expr = format!("byte_concat({},{})",literal(&result[..mid]),literal(&result[mid..]));
+            let source = format!("pub fn transition(e:Int,i:Int,v:Int,s:Int,t:Int,q:Int,n:Int)->Bytes{{{expr}}} fn main()->Int{{0}}");
+            let bad = compiler::check_source(&source)?;
+            assert!(perform(&mut store,&bad,1,2,5997).is_err());
+            assert_eq!(store.export_checkpoint()?,before);
+        }
+        assert!(validate_rules(compiler::check_source("fn main()->Int{0}")?).is_err());
+        Ok(())
+    }
+
     #[test]
     fn storefront_loads_with_no_reference_productions() -> ResultOf<()> {
         for src in [RULES, WIRE] {

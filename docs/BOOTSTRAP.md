@@ -682,3 +682,525 @@ packages, and generates native code. Transport framing and result
 type annotations are still host-supported. Independent compilation
 of the compiler itself without host graph/lowering rules remains
 the self-hosting acceptance gate.
+
+
+### Bina-owned expression emission traversal
+
+The checked package writer now requires package_walk(pending, children).
+The host supplies the current expression record and the immediate
+ordered child handles (opaque 32-bit transport indices), without
+recursively selecting the emission order. Bina advances the pending
+work stack. The host checks the exact pending count, one visit per
+handle, depth, argument and expression budgets, and rejects missing,
+duplicate or malformed visits. The structural reader independently
+validates the finished package. A changed Bina walk that swaps binary
+children changes the real result of 40-2 to -38; malformed walks fail.
+
+This removes the recursive Rust emission traversal on this optional
+path, not all host traversal: graph lowering, canonicalization,
+semantic node extraction and function-section ordering still run in
+Rust. Bina still needs an independent path from source/AST through
+typed IR to the complete artifact to meet the self-hosting gate.
+
+
+### Direct source-to-checked-package compiler
+
+compile_body.bina is a first bounded vertical compiler, linked against
+the existing Bina scanner, resumable parser, result-type policy and
+package-record writer. compile_source accepts a complete source
+program with one parameterless main returning Int or Bool.
+compile_body accepts just its expression and an expected type.
+The Bina scanner driver owns token selection, decimal magnitude
+conversion (including signed i64 boundaries) and token payloads.
+The Bina compiler lowers the parser's postfix records using its own
+typed expression stack, emits prefix checked IR and the BINAIR01
+header, and rejects unsupported or ill-typed expressions. The input
+program never passes through Rust's source graph builder, Lower,
+canonicalization or package writer on this path. Rust builds and
+links the initial compiler components; the runtime executes them.
+
+The current subset includes signed integer and Boolean literals,
+all eleven scalar binary operators, grouping and nested conditionals.
+The driver is bounded to 512 source bytes and 64 tokens, with existing
+VM limits unchanged. There are no references, declarations, state
+loops, byte-valued expressions, parameters, additional functions or
+imports in the input subset. The token table and typed stack are
+temporary compiler transport, not a replacement persistent graph
+model. This direct artifact path has not yet replaced the general
+source-to-graph compiler and does not compile itself.
+
+Tests compare complete direct packages byte-for-byte with the seed,
+execute them after loading, reject malformed or out-of-subset input,
+and repeat using the reloaded linked compiler package. A native
+linked executable generates the expected checked package for a fixed
+sample source after its source graphs, lock and package cache are
+removed. This demonstrates native execution of the bounded compiler,
+not an independent general-purpose compiler or language-level file
+IO. The next milestones are lexical bindings, state loops, bytes,
+complete function/module declarations, graph construction and actual
+same-source compiler generations using this direct path.
+
+
+### Direct compiler lexical bindings and state loops
+
+The direct compiler is split into a scanner/parser driver
+(compile_body.bina) and a linked typed lowering module
+(compile_lower.bina), each within the unchanged seed source budget.
+The scanner records identifier source spans. Lowering resolves exact
+name bytes against the active lexical frames, assigns canonical
+binding identities after compiling the initializer, and emits actual
+reference, let and while records. The frame also records its operand
+stack boundary; scope exit checks the correct number of results.
+Loop conditions and updates are checked by the Bina type policy.
+Neither name resolution nor these lowering decisions invoke Rust's
+reference compiler. The scope table is temporary compiler state,
+not a new persistent data model.
+
+The supported input subset is now a single parameterless main with
+Int/Bool literals, binary operators, conditionals, typed lexical
+bindings, references and state loops. Reserved keyword names,
+Bytes values, general functions and imports remain outside this
+direct subset. The 512-byte source and 64-token bounds remain;
+VM budgets are unchanged. Tests compare actual packages, including
+nested initializer scopes, shadowing, nested loops, zero iterations,
+invalid references and type errors, against the independent seed.
+The standalone linked compiler's fixed source sample now contains
+both a binding and a loop and is compiled after deleting its source
+graphs and cache. This is not yet an independent general compiler
+or three generations of compiler self-compilation.
+
+
+### Direct compilation of Bytes
+
+The direct Bina compiler now accepts Bytes as a main return type,
+lexical binding type and loop state type. It decodes lowercase hex
+byte literals itself from exact source spans (including empty
+literals), rejects malformed hex, and emits byte literal records
+through the existing Bina package writer.
+
+The scanner maps intrinsic names to the existing parser's unary,
+binary and call productions, retaining distinct semantic tags in
+the token table. Bina lowering uses the shared type policy and
+package writer to emit byte_len, byte_at, byte_concat, byte_push
+and byte_slice. A temporary operand-stack boundary marks a slice
+call, enforcing three arguments, including nested calls; trailing
+commas are rejected for the intrinsic, as in the seed grammar.
+This is temporary compiler state, not another persistent data model.
+
+Differential tests exercise empty/UTF-8/binary literals, all five
+intrinsics, nested calls, Bytes comparison, lexical scope, loop
+state, branches, invalid arity and types, invalid literals and
+runtime failures. Direct Bina output matches the complete seed
+package and execution result, for both original and reloaded
+compiler. A standalone native compiler builds a fixed Bytes loop
+sample after removal of all six source graphs and the package
+store. The existing 512-byte/64-token source bounds and VM resource
+guards are unchanged. Multi-function declarations, imports, general
+calls, authorized file IO and independent compiler self-compilation
+remain outstanding.
+
+
+### Direct compilation of multi-function modules
+
+The direct compiler now performs a two-pass module compilation:
+compile_module.bina identifies function declarations, uses the
+Bina signature parser, checks unique global names and assigns
+canonical function identities before compiling any body. It
+constructs typed parameter bindings with canonical local IDs,
+checks parameter uniqueness, and collects function headers and
+bodies in source declaration order, placing the entry body last.
+The module requires exactly one parameterless main.
+
+compile_calls.bina resolves calls against the complete module
+signature table and checks argument count, order and types.
+A temporary operand-stack marker separates call arguments from
+surrounding expressions; the Bina package writer emits the call
+record and the body compiler emits argument expressions. This
+supports forward references, recursion, nested calls, parameter
+shadowing and the existing Int/Bool/Bytes operations. Ordinary
+function trailing commas remain compatible with the seed grammar,
+whereas intrinsic slice trailing commas are rejected. All module
+and call decisions are made in Bina, not by the reference compiler.
+
+The compiler was split into linked modules rather than raising
+the seed parser's 4096-token per-module limit. The direct source
+bounds of 512 bytes and 64 tokens, and the existing VM guards,
+remain unchanged. The native standalone compiler compiles a
+multi-function Bytes loop sample after removal of all eight
+source graphs, cache and lock. Differential tests compare exact
+checked package bytes and runtime behavior with stage zero,
+including invalid names, types and arities. The direct compiler
+still does not accept imports or exports, and its source bounds
+are too small to compile the compiler modules themselves.
+Full independent self-compilation has not yet been achieved.
+
+
+### Direct compilation of public exports
+
+The direct Bina module compiler accepts pub fn declarations, rejects
+exporting main and records public visibility with the function
+descriptor. compile_exports.bina produces the canonical export table
+in bytewise lexical name order, independent of declaration order,
+using the existing package name and ID record writers. Private
+functions remain internal. The compiler is linked as nine source
+modules, with the seed and direct source/resource budgets unchanged.
+
+Differential tests compare whole compiled package bytes, public
+signatures and execution in the original and reloaded direct
+compiler. They cover differently ordered exports, common name
+prefixes, upper/lowercase ordering, private helpers and invalid
+declarations. A Bina-produced checked package is published into a
+temporary content-addressed store and linked with a seed-compiled
+consumer through the existing lock protocol; the original package
+files are removed and the linked consumer returns 42. This
+demonstrates a real usable export, not merely a serialized record.
+Direct import syntax, import call resolution and independent
+compiler self-compilation remain outstanding. The reference seed
+also has an existing ambiguous-symbol issue for declarations whose
+names differ only by case; full parity for this edge is not claimed.
+
+
+### Direct compilation of imports and qualified calls
+
+The Bina scanner recognizes import and dot, and combines qualified
+names into a temporary token containing two precise source spans.
+Whitespace around the dot does not affect name identity.
+compile_declarations.bina recognizes imported signatures and
+assigns canonical IDs to local functions first, imports second.
+The complete signature table supports local and qualified calls
+through the same Bina lowering path. Package assembly emits local
+headers, import headers, sorted exports, function bodies and entry
+in the existing canonical format. The declarations module is
+separated to preserve the seed compiler's resource guards.
+
+Differential tests compare full checked package bytes and import
+and export signatures for forward imports, interleaved declarations,
+same-name functions in different namespaces, typed nested calls,
+and invalid declarations. Both provider and consumer checked
+packages are generated by Bina, published into a temporary
+content-addressed package store and linked after removing the
+original files. The consumer returns 42; wrong import types and
+missing export names fail linking. The standalone native compiler
+also emits a sample package containing an import, public function
+and Bytes loop, after deleting all ten source graphs and cache.
+The existing package linker and checked reader are trusted runtime
+components, not reference compilation.
+
+The direct compiler remains limited to 512 source bytes and 64
+tokens per invocation; larger inputs must be addressed by
+resumable compilation, not by claiming full compiler self-hosting.
+The ten compiler modules have not yet been compiled from their
+own source by the direct compiler. Authorized file IO and independent
+stage1 -> stage2 -> stage3 self-compilation remain outstanding.
+
+
+### Resumable direct compiler scanning
+
+The direct compiler exposes scan_resume(source, previous) and
+qualify_resume(raw_table, previous). An empty previous value starts
+the corresponding phase; an empty result signals failure. Otherwise
+scan state contains a big-endian 16-bit source cursor, a pending word
+start (65535 means none), and the accumulated nine-byte token records.
+Completion is cursor == source length with no pending word.
+Qualification state contains a 16-bit raw-table cursor and accumulated
+qualified records; completion is cursor == raw-table length.
+
+Each scan invocation advances through at most sixteen source-byte
+positions before stopping (a word chunk may cross the stop boundary).
+Qualification advances through at most sixteen record positions before
+stopping (a qualified name can consume three records). These transitions
+use Bina's existing lexer and token encodings, with the original VM
+fuel and depth guards. Offset encoding now uses eight bounded tests
+rather than a quotient loop proportional to the offset. The resumable
+scan accepts up to 65,534 source bytes and 4,096 raw tokens, within the
+existing Bytes capacity and seed token guard. State is an opaque
+continuation for a trusted caller, not an authenticated checkpoint
+or a general untrusted-state decoder; the same immutable source/table
+must be supplied at every step.
+
+Tests exercise real type_rules (575 tokens), parser_stream (2,520),
+compile_lower (3,810) and compile_body source files, including exact
+token counts and identifier/hex spans against the seed-hosted lexer,
+qualified names across resume boundaries, long identifiers and invalid
+syntax. Both original and reloaded compiler packages pass. Short
+inputs produce the same token table as the previous one-shot scanner.
+This does not yet remove the 512-byte/64-token limit of compile_source:
+the next stages need wider declaration indices and resumable
+declaration collection, per-function lowering and package assembly.
+The existing Node/Link and checked package formats are unchanged.
+
+
+### Resumable wide declaration index
+
+compile_index.bina adds a Bina-owned index_resume entry point over
+the qualified nine-byte token table. Its opaque continuation is
+a 13-byte header (cursor, declaration start, opening brace or
+65535, brace depth, local count, import count, main count) followed
+by eleven-byte descriptors: name token index, body start, body
+end, arity, return type, visibility/import flag, and identity.
+All token positions and identities in the descriptors are 16-bit.
+Import identities are ordinal within imports; the final canonical
+identity is local count plus import ordinal.
+
+Each invocation advances at most sixteen tokens. Nested brace
+tracking is resumed rather than restarting at the declaration
+start; complete headers use the existing Bina signature parser.
+Exactly one parameterless, nonpublic main is required. The stage
+rejects incomplete declarations, missing or duplicate main and
+qualified parameter names. Duplicate non-entry symbols and body
+semantics belong to later compiler stages. Continuations are for
+the same immutable qualified table, not an untrusted checkpoint
+format. The original lexer, Bytes, VM and seed token limits remain.
+
+The original and reloaded direct compiler index real type_rules
+(575 qualified tokens, 4 declarations), parser_stream (2520, 22),
+compile_lower (3766, 37) and compile_body (3045, 31) sources.
+An independent walk of the seed lexer tokens verifies each
+descriptor's boundaries, signature, kind, and identity ordinal.
+The largest tested index takes 236 bounded steps. This stage
+does not yet lower or assemble those modules. The old compile_source
+entry point still has its original short-source limit. Next:
+consume wide descriptors in resumable global resolution and
+per-function lowering, and assemble canonical packages. The
+full compiler self-compilation gate remains outstanding.
+
+
+### Three generations of the direct checked-package compiler
+
+The resumable compiler now consumes the wide declaration index,
+collects a complete global signature table with 16-bit identities,
+parses and lowers each function incrementally, and assembles the
+canonical checked package in Bina. Global collection compares at
+most sixteen records per invocation; function processing retains
+token normalization, parser and typed lowering continuations.
+Assembly emits local and import headers, sorted export records,
+function bodies and main in canonical order. The host test harness
+only schedules the exported stages and publishes/links artifacts;
+it does not supply compiler decisions or seed-generated records.
+
+The direct_compiler_three_generations regression starts with the
+seed-linked compiler (stage zero). For each of three successive
+generations it compiles all fourteen actual compiler modules from
+the same source, publishes the resulting checked packages to a
+separate content-addressed store, deletes the original artifact
+files and links only those packages as the next compiler.
+Generation one matches the seed's checked packages byte for byte;
+generations two and three match their predecessors byte for byte.
+Each rebuilt compiler compiles and runs integer, recursion,
+Bytes-loop and short-circuit samples and rejects invalid type,
+missing function, duplicate function and incomplete source samples.
+The dedicated three-generation test completed successfully.
+
+This establishes compiler self-hosting at the checked-package
+level for the exercised compiler source and language subset.
+The existing Rust checked reader, execution engine, package linker,
+and trusted stage scheduler remain the bootstrap/runtime boundary.
+Native machine-code generation, general authorized file IO, a
+standalone resumable compiler CLI, wider language coverage and
+diagnostics remain separate work. The old compile_source entry
+point is still limited to short sources; the new resumable stages
+use the existing 65,534 source-byte/4,096-token and Bytes capacity
+guards. Continuations require trusted callers and immutable inputs.
+No new persistent representation or relaxation of VM guards is
+introduced. This result does not claim arbitrary-source compilation,
+a self-hosted native backend, or a production-ready toolchain.
+
+
+### Public direct compiler API and CLI
+
+The pure API compiler::compile_source_direct(policy, source) schedules
+the Bina compiler's resumable stages. It accepts a trusted linked
+compiler program, validates continuation framing and progress, limits
+the total number of stage calls to 100,000 and the function calls to
+2,000 per declaration, and validates the completed checked package
+with the existing checked reader. No Rust source compiler fallback
+is available. The three-generation regression uses this production API.
+
+Given an existing content-addressed compiler cache and lock:
+
+    bina package-compile-direct CACHE LOCK app source.bina new.bpk
+
+The command links the exact selected compiler, reads one explicit
+regular UTF-8 source file of at most 65,534 bytes and atomically creates
+a new checked package using the existing no-overwrite publisher.
+It does not invoke the reference source compiler or resolve additional
+source paths on behalf of the Bina program. This is explicit host file
+access, not general language-level IO or an adversarial filesystem
+sandbox. The compiler cache and lock must be trusted.
+
+The regression invokes the actual CLI with only third-generation
+Bina-produced packages, compiles the real type_rules module, compares
+the result byte for byte, and verifies that invalid source, oversized
+or non-UTF-8 input, a directory and existing output are rejected.
+This provides an operational checked-package compiler entry point;
+native code generation, general language IO and a distribution-ready
+self-hosting build workflow remain outstanding.
+
+
+### Reproducible compiler directories
+
+The public CLI can construct a complete checked compiler distribution.
+From the repository root, build the host executable once:
+
+    cargo build -p binary-grammar-exp --bin bina
+
+Then create the seed explicitly and rebuild it three times:
+
+    target/debug/bina bootstrap-seed examples/bootstrap stage-0
+    target/debug/bina bootstrap-rebuild examples/bootstrap stage-0 stage-1
+    target/debug/bina bootstrap-rebuild examples/bootstrap stage-1 stage-2
+    target/debug/bina bootstrap-rebuild examples/bootstrap stage-2 stage-3
+
+Every directory contains a content-addressed cache and bina.lock.
+The seed command alone uses the reference compiler; rebuild uses
+the previous directory's linked Bina compiler and the production
+resumable direct API without reference compilation. The builder
+loads fourteen compiler modules from the supplied source directory,
+including the composed lexer, using bounded regular UTF-8 file reads.
+It links and probes the new compiler before writing its lock.
+
+Use the resulting compiler with:
+
+    target/debug/bina package-compile-direct stage-3/cache stage-3/bina.lock app source.bina result.bpk
+
+Each output directory must be new. A failed or interrupted build
+may leave a partial directory without a completion lock; choose
+a new directory for retry. No existing compiler directory is
+replaced. These commands are local, not a registry publication
+or system-wide installer, and require trusted source and compiler
+directories. The host executable and checked runtime are still
+required; there is no self-hosted native-code backend yet.
+
+The three-generation regression now invokes the actual CLI to
+create the seed and each subsequent generation, compares all
+fourteen artifact byte sequences and canonical locks, deletes the
+previous generation's directory, and exercises valid and invalid
+programs on each linked compiler. It also rejects attempts to
+overwrite an existing compiler directory and confirms that a
+failed rebuild does not publish a completion lock or alter the
+previous compiler.
+
+
+### Authorized language-level stream effects
+
+Bina uses existing typed imports for explicit interpreter capabilities:
+
+    import io.read(n: Int) -> Bytes;
+    import io.write(data: Bytes) -> Int;
+
+Program::run_with_host binds a trusted HostImports implementation for
+one invocation. It checks every declared import before executing any
+guest expression, including imports in branches that are not taken.
+Each call consumes the existing execution fuel and validates the
+argument and return types. The default run(), call_export(), debug
+and native paths retain their unresolved-import rejection. There is no
+automatic package or host resolution fallback.
+
+StreamEffects grants already-opened reader and writer objects only.
+It accepts the exact io.read and io.write signatures, enforces a shared
+transfer byte budget and a separate call budget, and returns actual
+short read/write counts (empty read means EOF). A guest cannot open
+arbitrary files or sockets, select paths, obtain raw handles or expand
+its granted stream scope. Network timeouts and endpoint authorization
+are the trusted host's responsibility. Direct stream effects are
+not rollbackable; atomic publication requires a staged writer.
+
+The explicit file CLI uses a checked package:
+
+    bina run-io program.bpk input-file new-output-file
+
+It grants only one regular input file and a bounded staged output,
+with a shared 128 KiB transfer budget and 1024 calls. It publishes
+the new output only after successful guest execution using the
+existing atomic no-overwrite writer. The host supplies paths; the
+guest does not see them. This is not a hostile-filesystem sandbox.
+
+examples/io/copy.bina is a pure Bina program that handles short
+writes and reads to EOF. The three-generation regression compiles
+it with the third-generation compiler, copies a real 40,000-byte
+file through the public CLI and checks exact bytes and refusal
+to overwrite. Other tests exercise missing grants, exact signature
+matching, wrong return types, call and byte limits, staged failure,
+partial transfers and a real loopback TCP stream.
+
+The interpreter and operating-system adapters remain trusted Rust
+runtime code. Native code generation for host imports and general
+language-level graph effects are not implemented by this change.
+
+### Scoped graph imports
+
+A checked guest can import `graph.read()->Bytes` and
+`graph.apply(p:Bytes)->Bytes` through the host's `run_graph` API.
+The host supplies the revision, directed link slots, operation and call
+budgets. One plan is allowed per invocation, using the existing pairs
+of opcode and slot bytes. Reads after applying a plan see its projected
+state. The host commits only after successful execution; failed runs
+discard staged changes, and read-only runs do not create a commit.
+Node allocation remains host-controlled. The third-generation compiler
+regression exercises these imports without a reference compiler fallback.
+
+The combined `run_graph_with_streams` entry also accepts explicitly granted
+stream capabilities, sharing a total host-call budget while retaining each
+resource's byte/operation limits. All typed imports are preflighted before
+any guest code executes. The graph remains atomic on guest failure, but
+external stream reads and writes (including TCP sends) are not reversible.
+A guest must not treat an emitted response as proof that the graph commit
+has succeeded; applications requiring this ordering should publish only
+after the host confirms commit. Mixed execution does not grant ambient
+file paths, network endpoints or node identifiers.
+
+
+## Experimental self-hosted ARM64 machine-code backend
+
+The native backend consists of native_arm64.bina (module assembly) and
+native_arm64_body.bina (expression lowering), linked as checked Bina packages.
+It consumes canonical BINAIR01, supports Int/Bool local functions and a closed
+Int-result entry, and rejects imports and exports in the input module.
+Supported operations include signed 64-bit literals, checked addition,
+subtraction, multiplication, scalar comparisons, locals, conditional
+expressions, lazy &&/|| and stateful while expressions. Local function
+calls, forward references, recursion and mutual recursion are supported.
+Unsupported constructs are rejected without a Rust code-generation fallback.
+
+The Bina emitter scans prefix IR and reduces bounded expression records
+into code fragments, calculating both control-flow offsets and a compact
+function-offset table. The generated module is position independent.
+Arguments evaluate left to right, then the call checks the shared fuel
+and recursion depth. Each callee saves the caller's local-frame pointer
+and return address, uses its own 512-byte local frame, and copies up to
+four Int/Bool arguments from aligned temporary stack slots. Canonical
+local IDs 1..64 map to eight-byte slots. The native call ABI is internal
+to this experimental generator, not the published package ABI.
+
+A shared native fuel register starts at 4096. Each call consumes one
+unit after evaluating arguments, and each loop update consumes one
+after its condition; recursive calls are limited to depth 32. Nested
+and consecutive calls and loops share the budget. The machine code
+restores the original caller's SP and return address even on failure
+inside a nested frame. Success stores the Int and returns status 0;
+arithmetic overflow, fuel exhaustion or depth exhaustion return status 1
+without changing the caller's result (C ABI: int function(int64_t *out),
+with a non-null writable out required). Only volatile registers are used.
+
+compiler::emit_arm64_subset independently checks IR and invokes a trusted
+linked Bina emitter policy. It is a raw-code generator, not a verifier
+or sandbox for arbitrary native code. The subset limits the input to
+2048 bytes, eight functions, four parameters per function, 64 records
+per expression body, and 4096 output bytes; the policy also remains
+subject to interpreter fuel. The original rustc-based native package
+backend is unchanged.
+
+Tests compile both emitter modules and the sample programs using the
+third-generation Bina compiler, link the emitter packages by exact
+content hash, and pass the generated instruction bytes unchanged to an
+assembly .byte section. Clang only assembles/links the bytes and C test
+harness. On ARM64 macOS/Linux, 50 cases compare actual CPU execution
+with checked-IR semantics, including recursion, mutual recursion,
+argument order, local-frame isolation, shared fuel, depth limits,
+overflow, short-circuiting and caller ABI preservation. Other platforms
+test generation and rejection only.
+
+This is still a bounded native subset, not a fully self-hosted native
+compiler. Bytes, imported effects, exported/native package ABI,
+object-file generation and a standalone native runtime remain to be
+implemented.

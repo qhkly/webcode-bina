@@ -77,6 +77,99 @@ pub fn project(slot: Int, event: Int, value: Int, stock: Int, quantity: Int, tot
     }
 }
 
+fn place_value(part: Int) -> Int {
+    if part == 7 { 72057594037927936 } else {
+        if part == 6 { 281474976710656 } else {
+            if part == 5 { 1099511627776 } else {
+                if part == 4 { 4294967296 } else {
+                    if part == 3 { 16777216 } else {
+                        if part == 2 { 65536 } else {
+                            if part == 1 { 256 } else { 1 }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn octet(n: Int, p: Int) -> Int {
+    let a: Int = if p < 72057594037927936 && n >= p*128 { 128 } else { 0 };
+    let b: Int = a+if n-p*a >= p*64 { 64 } else { 0 };
+    let c: Int = b+if n-p*b >= p*32 { 32 } else { 0 };
+    let d: Int = c+if n-p*c >= p*16 { 16 } else { 0 };
+    let e: Int = d+if n-p*d >= p*8 { 8 } else { 0 };
+    let f: Int = e+if n-p*e >= p*4 { 4 } else { 0 };
+    let g: Int = f+if n-p*f >= p*2 { 2 } else { 0 };
+    g+if n-p*g >= p { 1 } else { 0 }
+}
+
+fn unsigned_part(n: Int, part: Int) -> Bytes {
+    let p: Int = place_value(part);
+    let q: Int = octet(n,p);
+    let head: Bytes = byte_push(bytes(0x),q);
+    if part == 0 { head } else { byte_concat(head,unsigned_part(n-q*p,part-1)) }
+}
+
+fn transition_row(commit: Bool, code: Int, stock: Int, state: Int, quantity: Int, total: Int) -> Bytes {
+    if stock < 0 || state < 0 || quantity < 0 || total < 0 { bytes(0x) } else {
+        let head: Bytes = byte_push(byte_push(bytes(0x),if commit { 1 } else { 0 }),code);
+        let first: Bytes = byte_concat(unsigned_part(stock,7),unsigned_part(state,7));
+        let second: Bytes = byte_concat(unsigned_part(quantity,7),unsigned_part(total,7));
+        byte_concat(head,byte_concat(first,second))
+    }
+}
+
+pub fn transition(event: Int, id: Int, value: Int, stock: Int, state: Int, quantity: Int, total: Int) -> Bytes {
+    let code: Int = if event == 0 { 0 } else { decide(event,id,value,stock,state,quantity,total) };
+    if event == 0 || code != 0 { transition_row(false,code,stock,state,quantity,total) } else {
+        transition_row(true,code,project(0,event,value,stock,quantity,total),project(1,event,value,stock,quantity,total),project(2,event,value,stock,quantity,total),project(3,event,value,stock,quantity,total))
+    }
+}
+
+fn bit_weight(bit: Int) -> Int {
+    if bit == 7 { 128 } else {
+        if bit == 6 { 64 } else {
+            if bit == 5 { 32 } else {
+                if bit == 4 { 16 } else {
+                    if bit == 3 { 8 } else {
+                        if bit == 2 { 4 } else { if bit == 1 { 2 } else { 1 } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn plan_octet(before: Bytes, n: Int, base: Int, bit: Int) -> Bytes {
+    let weight: Int = bit_weight(bit);
+    let set: Bool = n >= weight;
+    let slot: Int = base+bit;
+    let old: Int = byte_at(before,slot);
+    let tail: Bytes = if bit == 0 { bytes(0x01) } else {
+        plan_octet(before,n-if set { weight } else { 0 },base,bit-1)
+    };
+    if old > 1 || byte_len(tail) == 0 { bytes(0x) } else {
+        if (old == 1) == set { tail } else {
+            byte_concat(tail,byte_push(byte_push(bytes(0x),if set { 1 } else { 2 }),slot))
+        }
+    }
+}
+
+pub fn cell_plan(before: Bytes, value: Int) -> Bytes {
+    if byte_len(before) != 63 || value < 0 { bytes(0x) } else {
+        let encoded: Bytes = unsigned_part(value,7);
+        let result: Bytes = while s: Bytes = bytes(0x0001); byte_len(s) > 0 && byte_at(s,0) < 8 {
+            let part: Int = byte_at(s,0);
+            let plan: Bytes = plan_octet(before,byte_at(encoded,part),(7-part)*8,if part == 0 { 6 } else { 7 });
+            if byte_len(plan) == 0 { plan } else {
+                byte_concat(byte_push(bytes(0x),part+1),byte_concat(byte_slice(s,1,byte_len(s)),byte_slice(plan,1,byte_len(plan))))
+            }
+        };
+        if byte_len(result) == 0 { result } else { byte_slice(result,1,byte_len(result)) }
+    }
+}
+
 fn main() -> Int {
     let total: Int = order_total(1999, 3, 10);
     if can_pay(total, 5997, true) && remaining_stock(3, 10) == 7 {

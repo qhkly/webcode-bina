@@ -1,0 +1,251 @@
+import assemble.assemble_step(src: Bytes,table: Bytes,index: Bytes,ir: Bytes,previous: Bytes) -> Bytes;
+import assemble.assemble_result(index: Bytes,s: Bytes) -> Bytes;
+import functions.function_resume(src: Bytes,table: Bytes,d: Bytes,globals: Bytes,previous: Bytes) -> Bytes;
+import globals.globals_resume(src: Bytes,table: Bytes,index: Bytes,previous: Bytes) -> Bytes;
+import index.index_resume(table: Bytes,previous: Bytes) -> Bytes;
+import module.compile_module(table: Bytes,src: Bytes) -> Bytes;
+import lexer.scan(data: Bytes, offset: Int, continued: Bool) -> Int;
+import syntax.parse_expression_v6(tokens: Bytes, state: Bytes) -> Bytes;
+import lowering.lower_body(table: Bytes, ast: Bytes, expected: Int, src: Bytes) -> Bytes;
+
+fn read16(b: Bytes,i: Int) -> Int { byte_at(b,i)*256+byte_at(b,i+1) }
+fn quotient256(n: Int) -> Int {
+    let a: Int = if n >= 32768 { 128 } else { 0 };
+    let b: Int = a+if n-a*256 >= 16384 { 64 } else { 0 };
+    let c: Int = b+if n-b*256 >= 8192 { 32 } else { 0 };
+    let d: Int = c+if n-c*256 >= 4096 { 16 } else { 0 };
+    let e: Int = d+if n-d*256 >= 2048 { 8 } else { 0 };
+    let f: Int = e+if n-e*256 >= 1024 { 4 } else { 0 };
+    let g: Int = f+if n-f*256 >= 512 { 2 } else { 0 };
+    g+if n-g*256 >= 256 { 1 } else { 0 }
+}
+fn word(n: Int) -> Bytes {
+    let q: Int = quotient256(n);
+    byte_push(byte_push(bytes(0x),q),n-q*256)
+}
+fn zero() -> Bytes { bytes(0x0000000000000000) }
+fn digit(c: Int) -> Bool { c >= 48 && c <= 57 }
+fn decimal_step(v: Bytes,d: Int) -> Bytes {
+    let r: Bytes = while s: Bytes = byte_push(bytes(0x),d); byte_len(s) < 9 {
+        let i: Int = byte_len(s)-1;
+        let x: Int = byte_at(v,i)*10+byte_at(s,0);
+        let q: Int = quotient256(x);
+        byte_concat(byte_push(bytes(0x),q),byte_push(byte_slice(s,1,byte_len(s)),x-q*256))
+    };
+    if byte_at(r,0) == 0 { byte_slice(r,1,9) } else { bytes(0x) }
+}
+fn magnitude(t: Bytes) -> Bytes {
+    if byte_len(t) == 0 || byte_len(t) > 20 { bytes(0x) } else {
+        let r: Bytes = while s: Bytes = byte_concat(bytes(0x00),zero());
+            byte_len(s) > 0 && byte_at(s,0) < byte_len(t) {
+            let i: Int = byte_at(s,0);
+            let c: Int = byte_at(t,i);
+            if digit(c) {
+                let v: Bytes = decimal_step(byte_slice(s,1,9),c-48);
+                if byte_len(v) == 0 { v } else { byte_concat(byte_push(bytes(0x),i+1),v) }
+            } else { bytes(0x) }
+        };
+        if byte_len(r) == 0 { r } else { byte_slice(r,1,9) }
+    }
+}
+fn code(t: Bytes) -> Int {
+    if t == bytes(0x74727565) { 84 } else {
+        if t == bytes(0x66616c7365) { 70 } else {
+            if t == bytes(0x6966) { 73 } else {
+                if t == bytes(0x656c7365) { 69 } else {
+                    if t == bytes(0x3d3d) { 101 } else {
+                        if t == bytes(0x213d) { 110 } else {
+                            if t == bytes(0x3c3d) { 113 } else {
+                                if t == bytes(0x3e3d) { 104 } else {
+                                    if t == bytes(0x2626) { 97 } else {
+                                        if t == bytes(0x7c7c) { 111 } else {
+                                            let c: Int = byte_at(t,0);
+                                            if digit(c) { 76 } else {
+                                                if byte_len(t) == 1 {
+                                                    if c == 60 { 108 } else {
+                                                        if c == 62 { 103 } else {
+                                                            if c == 40 || c == 41 || c == 43 || c == 45 || c == 42 || c == 123 || c == 125 { c } else { 0 }
+                                                        }
+                                                    }
+                                                } else { 0 }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+fn header_code(t: Bytes) -> Int {
+    if t == bytes(0x666e) { 78 } else {
+        if t == bytes(0x6d61696e) { 77 } else {
+            if t == bytes(0x2d3e) { 82 } else {
+                if t == bytes(0x496e74) { 88 } else {
+                    if t == bytes(0x426f6f6c) { 89 } else { code(t) }
+                }
+            }
+        }
+    }
+}
+fn letter(c: Int) -> Bool { c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 95 }
+fn identifier(t: Bytes) -> Bool {
+    let end: Int = while i: Int = 1; i < byte_len(t) && (letter(byte_at(t,i)) || digit(byte_at(t,i))) { i+1 };
+    letter(byte_at(t,0)) && end == byte_len(t)
+}
+fn bytes_code(t: Bytes) -> Int {
+    if t == bytes(0x4279746573) { 90 } else {
+        if t == bytes(0x6279746573) { 66 } else {
+            if t == bytes(0x627974655f6c656e) { 85 } else {
+                if t == bytes(0x627974655f6174) { 16 } else {
+                    if t == bytes(0x627974655f636f6e636174) { 17 } else {
+                        if t == bytes(0x627974655f70757368) { 18 } else {
+                            if t == bytes(0x627974655f736c696365) { 83 } else {
+                                if byte_len(t) >= 2 && byte_slice(t,0,2) == bytes(0x3078) { 72 } else { 0 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+fn local_code(t: Bytes) -> Int {
+    if t == bytes(0x707562) { 80 } else { if t == bytes(0x696d706f7274) { 79 } else { if t == bytes(0x2e) { 46 } else {
+    if t == bytes(0x6c6574) { 68 } else {
+        if t == bytes(0x7768696c65) { 74 } else {
+            if t == bytes(0x3a) { 58 } else {
+                if t == bytes(0x3d) { 61 } else {
+                    if t == bytes(0x3b) { 59 } else {
+                        let b: Int = bytes_code(t);
+                        let c: Int = if b != 0 { b } else { header_code(t) };
+                        if c != 0 { c } else { if t == bytes(0x2c) { 44 } else { if identifier(t) { 86 } else { 0 } } }
+                    }
+                }
+            }
+        }
+    }
+    }
+    }
+    }
+}
+fn token(t: Bytes,start: Int,end: Int) -> Bytes {
+    let c: Int = local_code(t);
+    if c == 0 { bytes(0x) } else {
+        let v: Bytes = if c == 76 { magnitude(t) } else {
+            if c == 86 || c == 72 || c == 77 { byte_concat(byte_concat(word(start),word(end)),bytes(0x00000000)) } else { zero() }
+        };
+        if byte_len(v) == 0 { v } else { byte_concat(byte_push(bytes(0x),c),v) }
+    }
+}
+fn scan_step(src: Bytes,s: Bytes) -> Bytes {
+    let offset: Int = read16(s,0);
+    let start: Int = read16(s,2);
+    let r: Int = lexer.scan(src,offset,start != 65535);
+    if r <= 0 { bytes(0x) } else {
+        let end: Int = while i: Int = offset; (i+1)*4 <= r { i+1 };
+        let kind: Int = r-end*4;
+        let rest: Bytes = byte_slice(s,4,byte_len(s));
+        let head: Bytes = word(end);
+        if end <= offset || end > byte_len(src) { bytes(0x) } else {
+            if kind == 3 { byte_concat(byte_concat(head,word(if start == 65535 { offset } else { start })),rest) } else {
+                if kind == 1 && start == 65535 { byte_concat(byte_concat(head,bytes(0xffff)),rest) } else {
+                    if kind == 2 {
+                        let begin: Int = if start == 65535 { offset } else { start };
+                        let t: Bytes = token(byte_slice(src,begin,end),begin,end);
+                        if byte_len(t) == 0 { t } else { byte_concat(byte_concat(head,bytes(0xffff)),byte_concat(rest,t)) }
+                    } else { bytes(0x) }
+                }
+            }
+        }
+    }
+}
+fn qualify_step(table: Bytes,s: Bytes) -> Bytes {
+    let i: Int = read16(s,0);
+    if i+9 > byte_len(table) { bytes(0x) } else {
+        let c: Int = byte_at(table,i);
+        let dot: Bool = i+9 < byte_len(table) && byte_at(table,i+9) == 46;
+        let out: Bytes = byte_slice(s,2,byte_len(s));
+        if dot {
+            if c != 86 || i+27 > byte_len(table) || byte_at(table,i+18) != 86 { bytes(0x) } else {
+                let q: Bytes = byte_concat(byte_push(bytes(0x),81),byte_concat(byte_slice(table,i+1,i+5),byte_slice(table,i+19,i+23)));
+                byte_concat(word(i+27),byte_concat(out,q))
+            }
+        } else {
+            if c == 46 { bytes(0x) } else { byte_concat(word(i+9),byte_concat(out,byte_slice(table,i,i+9))) }
+        }
+    }
+}
+fn qualify(table: Bytes) -> Bytes {
+    let result: Bytes = while s: Bytes = bytes(0x0000); byte_len(s) > 0 && read16(s,0) < byte_len(table) {
+        qualify_step(table,s)
+    };
+    if byte_len(result) == 0 { result } else { byte_slice(result,2,byte_len(result)) }
+}
+pub fn scan_resume(src: Bytes,previous: Bytes) -> Bytes {
+    let n: Int = byte_len(src);
+    let s: Bytes = if byte_len(previous) == 0 { bytes(0x0000ffff) } else { previous };
+    if n == 0 || n > 65534 || byte_len(s) < 4 || byte_len(s) > 36868 { bytes(0x) } else {
+        let offset: Int = read16(s,0);
+        let pending: Int = read16(s,2);
+        if offset > n || (pending != 65535 && pending >= offset) { bytes(0x) } else {
+            let result: Bytes = while r: Bytes = s;
+                byte_len(r) != 0 && read16(r,0) < n && read16(r,0) < offset+16 && byte_len(r) <= 36868 {
+                scan_step(src,r)
+            };
+            if byte_len(result) == 0 || byte_len(result) > 36868 { bytes(0x) } else {
+                if read16(result,0) == n && read16(result,2) != 65535 { bytes(0x) } else { result }
+            }
+        }
+    }
+}
+pub fn qualify_resume(table: Bytes,previous: Bytes) -> Bytes {
+    let s: Bytes = if byte_len(previous) == 0 { bytes(0x0000) } else { previous };
+    if byte_len(table) > 36864 || byte_len(s) < 2 || byte_len(s) > 36866 { bytes(0x) } else {
+        let offset: Int = read16(s,0);
+        if offset > byte_len(table) || byte_len(s)-2 > offset { bytes(0x) } else {
+            while r: Bytes = s;
+                byte_len(r) != 0 && read16(r,0) < byte_len(table) && read16(r,0) < offset+144 {
+                qualify_step(table,r)
+            }
+        }
+    }
+}
+pub fn scan_body(src: Bytes) -> Bytes {
+    if byte_len(src) == 0 || byte_len(src) > 512 { bytes(0x) } else {
+        let r: Bytes = while s: Bytes = bytes(0x0000ffff);
+            byte_len(s) > 0 && read16(s,0) < byte_len(src) && byte_len(s) <= 580 { scan_step(src,s) };
+        if byte_len(r) == 0 { r } else {
+            if read16(r,0) == byte_len(src) && read16(r,2) == 65535 && byte_len(r) <= 580 { byte_slice(r,4,byte_len(r)) } else { bytes(0x) }
+        }
+    }
+}
+fn codes(table: Bytes) -> Bytes {
+    while t: Bytes = bytes(0x); byte_len(t)*9 < byte_len(table) { byte_push(t,byte_at(table,byte_len(t)*9)) }
+}
+fn compile_table(table: Bytes,expected: Int,src: Bytes) -> Bytes {
+    if byte_len(table) == 0 { table } else {
+        let t: Bytes = while out: Bytes = bytes(0x); byte_len(out)*9 < byte_len(table) {
+            let c: Int = byte_at(table,byte_len(out)*9);
+            byte_push(out,if c >= 88 && c <= 90 { 89 } else {
+                if c >= 16 && c <= 18 { 87 } else { if c == 83 { 67 } else { c } }
+            })
+        };
+        let ast: Bytes = while s: Bytes = syntax.parse_expression_v6(t,bytes(0x));
+            byte_len(s) > 0 && byte_at(s,0) != 2 { syntax.parse_expression_v6(t,s) };
+        lowering.lower_body(table,ast,expected,src)
+    }
+}
+pub fn compile_body(src: Bytes,expected: Int) -> Bytes { compile_table(scan_body(src),expected,src) }
+pub fn compile_source(src: Bytes) -> Bytes {
+    module.compile_module(qualify(scan_body(src)),src)
+}
+pub fn index_resume(table: Bytes,previous: Bytes) -> Bytes { index.index_resume(table,previous) }
+pub fn globals_resume(src: Bytes,table: Bytes,index: Bytes,previous: Bytes) -> Bytes { globals.globals_resume(src,table,index,previous) }
+pub fn function_resume(src: Bytes,table: Bytes,d: Bytes,globals: Bytes,previous: Bytes) -> Bytes { functions.function_resume(src,table,d,globals,previous) }
+pub fn assemble_step(src: Bytes,table: Bytes,index: Bytes,ir: Bytes,previous: Bytes) -> Bytes { assemble.assemble_step(src,table,index,ir,previous) }
+pub fn assemble_result(index: Bytes,s: Bytes) -> Bytes { assemble.assemble_result(index,s) }
+fn main() -> Bytes { compile_source(byte_concat(byte_concat(byte_concat(byte_concat(byte_concat(bytes(0x696d706f7274206c69622e67657428292d3e42797465733b),bytes(0x2070756220666e2067726f7728623a4279746573292d3e42)),bytes(0x797465737b7768696c65206e3a42797465733d623b627974)),bytes(0x655f6c656e286e293c347b627974655f70757368286e2c32)),bytes(0x3535297d7d20666e206d61696e28292d3e42797465737b67)),bytes(0x726f77286c69622e6765742829297d))) }

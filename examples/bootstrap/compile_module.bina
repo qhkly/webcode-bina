@@ -1,0 +1,106 @@
+import exports.export_records(src: Bytes,table: Bytes,ds: Bytes) -> Bytes;
+import declarations.descriptors(t: Bytes) -> Bytes;
+import declarations.param_types(t: Bytes,d: Bytes) -> Bytes;
+import declarations.params(src: Bytes,table: Bytes,t: Bytes,d: Bytes) -> Bytes;
+import declarations.globals(src: Bytes,table: Bytes,t: Bytes,ds: Bytes) -> Bytes;
+import syntax.parse_expression_v6(tokens: Bytes,state: Bytes) -> Bytes;
+import lowering.lower_expression(table: Bytes,ast: Bytes,expected: Int,src: Bytes,params: Bytes,globals: Bytes) -> Bytes;
+import output.package_record(kind: Int,data: Bytes) -> Bytes;
+
+fn quotient256(n: Int) -> Int { while q: Int = 0; (q+1)*256 <= n { q+1 } }
+fn word(n: Int) -> Bytes {
+    let q: Int = quotient256(n);
+    byte_push(byte_push(bytes(0x),q),n-q*256)
+}
+fn read16(b: Bytes,i: Int) -> Int { byte_at(b,i)*256+byte_at(b,i+1) }
+fn id64(id: Int) -> Bytes { byte_concat(bytes(0x000000000000),word(id)) }
+fn span(table: Bytes,i: Int) -> Bytes { byte_slice(table,i*9+1,i*9+5) }
+fn name(src: Bytes,table: Bytes,i: Int) -> Bytes {
+    let s: Bytes = span(table,i);
+    byte_slice(src,read16(s,0),read16(s,2))
+}
+fn at(t: Bytes,i: Int) -> Int { if i < byte_len(t) { byte_at(t,i) } else { 0 } }
+fn code_table(table: Bytes) -> Bytes {
+    while s: Bytes = bytes(0x); byte_len(s)*9 < byte_len(table) { byte_push(s,byte_at(table,byte_len(s)*9)) }
+}
+fn body_codes(table: Bytes) -> Bytes {
+    let t: Bytes = code_table(table);
+    while out: Bytes = bytes(0x); byte_len(out) < byte_len(t) {
+        let i: Int = byte_len(out);
+        let c: Int = at(t,i);
+        byte_push(out,if c >= 88 && c <= 90 { 89 } else {
+            if c >= 16 && c <= 18 { 87 } else {
+                if c == 83 || ((c == 86 || c == 81) && at(t,i+1) == 40) { 67 } else { c }
+            }
+        })
+    }
+}
+fn compile_one(src: Bytes,table: Bytes,t: Bytes,d: Bytes,g: Bytes) -> Bytes {
+    let body: Bytes = byte_slice(table,byte_at(d,1)*9,byte_at(d,2)*9);
+    let tokens: Bytes = body_codes(body);
+    let ast: Bytes = while s: Bytes = syntax.parse_expression_v6(tokens,bytes(0x));
+        byte_len(s) > 0 && byte_at(s,0) != 2 { syntax.parse_expression_v6(tokens,s) };
+    let p: Bytes = declarations.params(src,table,t,d);
+    if byte_len(p) == 0 { p } else { lowering.lower_expression(body,ast,byte_at(d,4),src,byte_slice(p,1,byte_len(p)),g) }
+}
+fn fn_header(t: Bytes,d: Bytes) -> Bytes {
+    let n: Int = byte_at(d,3);
+    let ids: Bytes = while b: Bytes = bytes(0x); byte_len(b) < n*8 {
+        let id: Int = while i: Int = 1; (i-1)*8 < byte_len(b) { i+1 };
+        byte_concat(b,output.package_record(1,id64(id)))
+    };
+    byte_concat(byte_concat(output.package_record(1,id64(byte_at(d,5))),output.package_record(3,byte_push(declarations.param_types(t,d),byte_at(d,4)))),ids)
+}
+fn import_records(src: Bytes,table: Bytes,t: Bytes,ds: Bytes) -> Bytes {
+    let r: Bytes = while s: Bytes = bytes(0x0000); byte_len(s) > 0 && byte_at(s,0) < byte_len(ds) {
+        let i: Int = byte_at(s,0);
+        let d: Bytes = byte_slice(ds,i,i+7);
+        let p: Int = byte_at(d,0)*9+1;
+        let imported: Bool = byte_at(d,6) == 2;
+        let alias: Bytes = if imported { output.package_record(2,byte_slice(src,read16(table,p),read16(table,p+2))) } else { bytes(0x) };
+        let target: Bytes = if imported { output.package_record(2,byte_slice(src,read16(table,p+4),read16(table,p+6))) } else { bytes(0x) };
+        if imported && (byte_len(alias) == 0 || byte_len(target) == 0 || byte_len(declarations.params(src,table,t,d)) == 0) { bytes(0x) } else {
+            let record: Bytes = if imported {
+                byte_concat(byte_concat(output.package_record(1,id64(byte_at(d,5))),byte_concat(alias,target)),output.package_record(3,byte_push(declarations.param_types(t,d),byte_at(d,4))))
+            } else { bytes(0x) };
+            byte_concat(byte_push(byte_push(bytes(0x),i+7),byte_at(s,1)+if imported { 1 } else { 0 }),byte_concat(byte_slice(s,2,byte_len(s)),record))
+        }
+    };
+    if byte_len(r) == 0 { r } else { byte_slice(r,1,byte_len(r)) }
+}
+fn assemble(src: Bytes,table: Bytes,t: Bytes,ds: Bytes,g: Bytes) -> Bytes {
+    let r: Bytes = while s: Bytes = bytes(0x000000000000); byte_len(s) > 0 && byte_at(s,0) < byte_len(ds) {
+        let i: Int = byte_at(s,0);
+        let d: Bytes = byte_slice(ds,i,i+7);
+        let imported: Bool = byte_at(d,6) == 2;
+        let body: Bytes = if imported { bytes(0x01) } else { compile_one(src,table,t,d,g) };
+        let h: Int = 6+read16(s,2);
+        let b: Int = h+read16(s,4);
+        if byte_len(body) == 0 { body } else {
+            let is_main: Bool = byte_at(d,5) == 0;
+            let header: Bytes = byte_concat(byte_slice(s,6,h),if is_main || imported { bytes(0x) } else { fn_header(t,d) });
+            let bodies: Bytes = byte_concat(byte_slice(s,h,b),if is_main || imported { bytes(0x) } else { body });
+            let entry: Bytes = if is_main { body } else { byte_slice(s,b,byte_len(s)) };
+            let head: Bytes = byte_push(byte_push(bytes(0x),i+7),byte_at(s,1)+if is_main || imported { 0 } else { 1 });
+            byte_concat(byte_concat(head,byte_concat(word(byte_len(header)),word(byte_len(bodies)))),byte_concat(header,byte_concat(bodies,entry)))
+        }
+    };
+    if byte_len(r) < 7 || 6+read16(r,2)+read16(r,4) >= byte_len(r) { bytes(0x) } else {
+        let e: Bytes = exports.export_records(src,table,ds);
+        let im: Bytes = import_records(src,table,t,ds);
+        if byte_len(e) == 0 || byte_len(im) == 0 { bytes(0x) } else {
+            let header: Bytes = output.package_record(0,byte_concat(byte_push(bytes(0x000000),byte_at(r,1)),byte_concat(byte_push(bytes(0x000000),byte_at(im,0)),byte_push(bytes(0x000000),byte_at(e,0)))));
+            let end: Int = 6+read16(r,2);
+            byte_concat(header,byte_concat(byte_slice(r,6,end),byte_concat(byte_slice(im,1,byte_len(im)),byte_concat(byte_slice(e,1,byte_len(e)),byte_slice(r,end,byte_len(r))))))
+        }
+    }
+}
+pub fn compile_module(table: Bytes,src: Bytes) -> Bytes {
+    let t: Bytes = code_table(table);
+    let ds: Bytes = declarations.descriptors(t);
+    if byte_len(ds) == 0 { ds } else {
+        let g: Bytes = declarations.globals(src,table,t,ds);
+        if byte_len(g) == 0 { g } else { assemble(src,table,t,ds,byte_slice(g,1,byte_len(g))) }
+    }
+}
+fn main() -> Int { 0 }

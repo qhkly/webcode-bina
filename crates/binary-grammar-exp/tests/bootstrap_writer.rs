@@ -85,3 +85,37 @@ fn bina_writer_generates_actual_executable_packages() -> Result<(), String> {
     assert!(compiler::compile_package_with_bina_writer(&source,&ids,&ids).is_err());
     Ok(())
 }
+
+#[test]
+fn bina_walk_controls_expression_order() -> Result<(), String> {
+    let ids = compiler::check_source(IDS)?;
+    let writer = compiler::check_source(WRITER)?;
+    let original = compiler::check_source("fn main()->Int{40-2}")?;
+    let reference = compiler::compile_package(&original)?;
+    assert_eq!(compiler::compile_package_with_bina_writer(&original,&ids,&writer)?,reference);
+    // Reverse the two immediate child handles, without changing any
+    // instruction/operand encoding or the input program.
+    let changed = WRITER.replace(
+        "byte_concat(children,byte_slice(pending,4,byte_len(pending)))",
+        "let next: Bytes = if byte_len(children) == 8 { byte_concat(byte_slice(children,4,8),byte_slice(children,0,4)) } else { children }; byte_concat(next,byte_slice(pending,4,byte_len(pending)))"
+    );
+    assert_ne!(changed,WRITER);
+    let changed = compiler::check_source(&changed)?;
+    let actual = compiler::compile_package_with_bina_writer(&original,&ids,&changed)?;
+    assert_ne!(actual,reference);
+    assert_eq!(compiler::load_compiled_package(&actual)?.run()?,Val::Int(-38));
+    let missing = compiler::check_source(WRITER.split("pub fn package_walk(").next().unwrap())?;
+    assert_eq!(compiler::compile_package_with_bina_writer(&original,&ids,&missing).unwrap_err(),"Bina package traversal unavailable");
+    let invalid = WRITER.replace(
+        "byte_concat(children,byte_slice(pending,4,byte_len(pending)))",
+        "if byte_len(children) == 8 { byte_concat(byte_slice(children,0,4),byte_slice(children,0,4)) } else { byte_concat(children,byte_slice(pending,4,byte_len(pending))) }"
+    );
+    let invalid = compiler::check_source(&invalid)?;
+    assert_eq!(compiler::compile_package_with_bina_writer(&original,&ids,&invalid).unwrap_err(),"invalid or repeated Bina traversal identity");
+    let truncated = compiler::check_source(&WRITER.replace("byte_concat(children,byte_slice(pending,4,byte_len(pending)))","bytes(0x)"))?;
+    assert_eq!(compiler::compile_package_with_bina_writer(&original,&ids,&truncated).unwrap_err(),"invalid Bina traversal state");
+    let deep = format!("fn main()->Int{{{}}}",vec!["1";100].join("+"));
+    let deep = compiler::check_source(&deep)?;
+    assert_eq!(compiler::compile_package_with_bina_writer(&deep,&ids,&writer)?,compiler::compile_package(&deep)?);
+    Ok(())
+}

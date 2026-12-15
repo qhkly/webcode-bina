@@ -2,6 +2,8 @@
 //! All functions are pure with respect to files, subprocesses and network.
 mod bootstrap_lexer;
 mod compiled;
+mod direct;
+pub use direct::{compile_source_direct, MAX_SOURCE_BYTES};
 mod ir;
 mod lower;
 mod surface;
@@ -10,7 +12,7 @@ use crate::{grammar::World, wml};
 pub use bootstrap_lexer::source_tokens_with_bina_lexer;
 pub use ir::{
     Bytes, DebugEvent, DebugFault, DebugFrame, DebugHook, ExecutionStats, FunctionSignature,
-    Import, Ty, Val,
+    HostImports, Import, Ty, Val,
 };
 type R<T> = Result<T, String>;
 
@@ -23,6 +25,10 @@ impl Program {
     }
     pub fn run(&self) -> R<Val> {
         self.0.run()
+    }
+    /// Execute with explicitly granted host imports. Ordinary run() remains pure.
+    pub fn run_with_host(&self, capabilities: &mut dyn HostImports) -> R<Val> {
+        self.0.run_with_host(capabilities)
     }
     /// Measure the interpreter directly, without debugger snapshots or pauses.
     /// The instrumented run has its own one-million-expression budget.
@@ -365,6 +371,21 @@ pub fn compile_package_with_bina_ids(program: &Program, policy: &Program) -> R<V
 pub fn compile_package_with_bina_writer(program: &Program, ids: &Program, writer: &Program) -> R<Vec<u8>> {
     compiled::encode_with_policies(&program.0, Some(ids), Some(writer))
 }
+/// Experimental ARM64 leaf-function backend. The trusted Bina policy emits
+/// raw instructions, not an executable container. Input is independently
+/// checked IR; a bounded closed Int/Bool expression subset with an Int result is accepted.
+pub fn emit_arm64_subset(policy: &Program, package: &[u8]) -> R<Vec<u8>> {
+    if package.len() > 2048 { return Err("ARM64 subset input budget".into()); }
+    let program=load_compiled_package(package)?;
+    if program.ty()!=Ty::Int || !program.imports().is_empty() {
+        return Err("ARM64 subset requires a closed Int-result expression".into());
+    }
+    match policy.call_export("emit_arm64", &[Val::Bytes(Bytes::new(package)?)])? {
+        Val::Bytes(code) if !code.as_slice().is_empty() && code.as_slice().len()<=4096 && code.as_slice().len()%4==0 => Ok(code.as_slice().to_vec()),
+        _ => Err("unsupported ARM64 subset or invalid emitter output".into()),
+    }
+}
+
 pub fn load_compiled_package(bytes: &[u8]) -> R<Program> {
     Ok(Program(compiled::decode(bytes)?))
 }

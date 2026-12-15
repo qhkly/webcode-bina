@@ -28,6 +28,51 @@ fn cli() -> R<()> {
     if matches!(a[0].as_str(), "network-stats" | "profile-run" | "profile-system") && a.len() == 2 {
         return observe_network(Path::new(&a[1]), a[0] != "network-stats", a[0] == "profile-system");
     }
+    if a[0] == "bootstrap-seed" || a[0] == "bootstrap-rebuild" {
+        use binary_grammar_exp::bootstrap::{build_compiler, BootstrapMode};
+        match a.as_slice() {
+            [cmd, sources, output] if cmd == "bootstrap-seed" => {
+                build_compiler(Path::new(sources), Path::new(output), BootstrapMode::Seed)?;
+            }
+            [cmd, sources, previous, output] if cmd == "bootstrap-rebuild" => {
+                build_compiler(Path::new(sources), Path::new(output), BootstrapMode::Rebuild(Path::new(previous)))?;
+            }
+            _ => return Err("usage: bina bootstrap-seed <source-dir> <new-dir>; bina bootstrap-rebuild <source-dir> <previous-dir> <new-dir>".into()),
+        }
+        println!("built checked compiler {}", a.last().unwrap());
+        return Ok(());
+    }
+    if a[0] == "run-io" {
+        if a.len() != 4 {
+            return Err("usage: bina run-io <program.bpk> <input-file> <new-output-file>".into());
+        }
+        let path = Path::new(&a[1]);
+        if !fs::metadata(path).map_err(|e|e.to_string())?.is_file() {
+            return Err("expected regular checked package".into());
+        }
+        let file = fs::File::open(path).map_err(|e|e.to_string())?;
+        if !file.metadata().map_err(|e|e.to_string())?.is_file() {
+            return Err("expected regular checked package".into());
+        }
+        let mut data = Vec::new();
+        file.take(1024*1024+1).read_to_end(&mut data).map_err(|e|e.to_string())?;
+        if data.len() > 1024*1024 { return Err("checked package exceeds IO loader budget".into()); }
+        let program = compiler::load_compiled_package(&data)?;
+        let value = binary_grammar_exp::host_io::run_io_file(&program,Path::new(&a[2]),Path::new(&a[3]))?;
+        println!("{value}");
+        return Ok(());
+    }
+    if a[0] == "package-compile-direct" {
+        if a.len() != 6 {
+            return Err("usage: bina package-compile-direct <cache> <lock> <compiler-alias> <source.bina> <new.bpk>".into());
+        }
+        let lock = packages::PackageLock::read(Path::new(&a[2]))?;
+        let mut store = packages::PackageStore::open(Path::new(&a[1]))?;
+        let policy = store.link(&lock, None, &a[3])?;
+        binary_grammar_exp::host_io::compile_direct_file(&policy, Path::new(&a[4]), Path::new(&a[5]))?;
+        println!("compiled checked package {}", a[5]);
+        return Ok(());
+    }
     if a[0].starts_with("package-") {
         return package_cli(&a);
     }

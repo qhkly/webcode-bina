@@ -1,0 +1,78 @@
+import body.div8(n: Int) -> Int;
+import body.div256(n: Int) -> Int;
+import body.word(n: Int) -> Bytes;
+import body.read16(b: Bytes,i: Int) -> Int;
+import body.local_access(id: Int,load: Bool) -> Bytes;
+import body.push(s: Bytes,v: Bytes) -> Bytes;
+import body.item(s: Bytes) -> Bytes;
+import body.rest(s: Bytes) -> Bytes;
+import body.compile_body(p: Bytes,i: Int) -> Bytes;
+fn params_ok(p: Bytes,i: Int,n: Int) -> Bool {
+    let end: Int=while k: Int=0; k<n && byte_at(p,i+k)<=1 && byte_at(p,i+n+1+k*8)==k+1 && byte_slice(p,i+n+2+k*8,i+n+9+k*8)==bytes(0x00000000000000) { k+1 };
+    end==n && byte_at(p,i+n)<=1
+}
+fn header(p: Bytes,s: Bytes) -> Bytes {
+    let i: Int=body.read16(s,0);
+    let id: Int=byte_len(s)-1;
+    if i+10>byte_len(p) || byte_at(p,i)!=id || byte_slice(p,i+1,i+8)!=bytes(0x00000000000000) { bytes(0x) } else {
+        let n: Int=byte_at(p,i+8);
+        if n>4 || i+10+n*9>byte_len(p) || params_ok(p,i+9,n)==false { bytes(0x) } else {
+            byte_concat(body.word(i+10+n*9),byte_push(byte_slice(s,2,byte_len(s)),n))
+        }
+    }
+}
+fn copy_params(n: Int) -> Bytes {
+    while s: Bytes=bytes(0x); byte_len(s)<n*8 {
+        let k: Int=body.div8(byte_len(s));
+        let source: Int=9+(n-1-k)*8;
+        byte_concat(s,byte_concat(byte_push(bytes(0x40),source),byte_concat(bytes(0x41f9),body.local_access(k+1,false))))
+    }
+}
+fn function_code(body: Bytes,n: Int) -> Bytes {
+    byte_concat(bytes(0xea7bbfa9ff0308d1ea030091),byte_concat(copy_params(n),byte_concat(body,bytes(0xe00741f8ff030891ea7bc1a8c0035fd6))))
+}
+fn compile_function(p: Bytes,h: Bytes,s: Bytes) -> Bytes {
+    let k: Int=byte_at(s,2);
+    let result: Bytes=body.compile_body(p,body.read16(s,0));
+    if byte_len(result)<3 { bytes(0x) } else {
+        let body: Bytes=function_code(byte_slice(result,2,byte_len(result)),byte_at(h,k+2));
+        byte_concat(byte_slice(result,0,2),byte_concat(byte_push(bytes(0x),k+1),body.push(byte_slice(s,3,byte_len(s)),body)))
+    }
+}
+fn offset32(n: Int) -> Bytes {
+    let hi: Int=body.div256(n);
+    byte_concat(byte_push(byte_push(bytes(0x),n-hi*256),hi),bytes(0x0000))
+}
+fn assemble(stack: Bytes,n: Int,base: Int) -> Bytes {
+    if n==0 { bytes(0x) } else {
+        let prev: Bytes=body.rest(stack);
+        let entry: Bytes=offset32(base+byte_len(prev)-2*(n-1));
+        let earlier: Bytes=assemble(prev,n-1,base);
+        let table: Int=(n-1)*4;
+        byte_concat(byte_slice(earlier,0,table),byte_concat(entry,byte_concat(byte_slice(earlier,table,byte_len(earlier)),body.item(stack))))
+    }
+}
+fn root_code(body: Bytes) -> Bytes {
+    byte_concat(body,bytes(0xe00741f83f010091000100f900008052e0011fd6))
+}
+pub fn emit_arm64(p: Bytes) -> Bytes {
+    if byte_len(p)<=20 || byte_len(p)>2048 { bytes(0x) } else {
+        let n: Int=byte_at(p,8);
+        if n>8 || byte_slice(p,0,8)!=bytes(0x42494e4149523031) || byte_slice(p,9,20)!=bytes(0x0000000000000000000000) { bytes(0x) } else {
+            let h: Bytes=while s: Bytes=body.word(20); byte_len(s)>0 && byte_len(s)<n+2 { header(p,s) };
+            if byte_len(h)!=n+2 { bytes(0x) } else {
+                let funcs: Bytes=while s: Bytes=byte_concat(byte_slice(h,0,2),bytes(0x00)); byte_len(s)>0 && byte_at(s,2)<n { compile_function(p,h,s) };
+                if byte_len(funcs)<3 { bytes(0x) } else {
+                    let root: Bytes=body.compile_body(p,body.read16(funcs,0));
+                    if byte_len(root)<3 || body.read16(root,0)!=byte_len(p) { bytes(0x) } else {
+                        let main_code: Bytes=root_code(byte_slice(root,2,byte_len(root)));
+                        let all: Bytes=assemble(byte_slice(funcs,3,byte_len(funcs)),n,n*4+byte_len(main_code));
+                        let prologue: Bytes=byte_concat(byte_concat(bytes(0xe80300aae9030091ff0308d1ea0300910b0082d2ef031eaa),bytes(0x0e0080d24c000010)),byte_push(bytes(0x),n+1));
+                        byte_concat(byte_concat(prologue,bytes(0x000014)),byte_concat(byte_slice(all,0,n*4),byte_concat(main_code,byte_slice(all,n*4,byte_len(all)))))
+                    }
+                }
+            }
+        }
+    }
+}
+fn main() -> Bytes { emit_arm64(byte_concat(bytes(0x42494e4149523031000000000000000000000000002a0000),bytes(0x0000000000))) }

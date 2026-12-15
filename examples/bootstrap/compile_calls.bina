@@ -1,0 +1,74 @@
+import output.package_record(kind: Int, data: Bytes) -> Bytes;
+fn read16(b: Bytes,i: Int) -> Int { byte_at(b,i)*256+byte_at(b,i+1) }
+fn quotient256(n: Int) -> Int { while q: Int = 0; (q+1)*256 <= n { q+1 } }
+fn word(n: Int) -> Bytes {
+    let q: Int = quotient256(n);
+    byte_push(byte_push(bytes(0x),q),n-q*256)
+}
+fn push(s: Bytes,t: Int,ir: Bytes) -> Bytes {
+    byte_concat(s,byte_concat(byte_concat(byte_push(bytes(0x),t),ir),word(byte_len(ir)+1)))
+}
+fn top(s: Bytes) -> Int { byte_len(s)-2-read16(s,byte_len(s)-2) }
+fn rest(s: Bytes) -> Bytes { byte_slice(s,0,top(s)) }
+fn ty(s: Bytes) -> Int { byte_at(s,top(s)) }
+fn ir(s: Bytes) -> Bytes { byte_slice(s,top(s)+1,byte_len(s)-2) }
+fn name(src: Bytes, span: Bytes) -> Bytes {
+    byte_slice(src,read16(span,0),read16(span,2))
+}
+fn span(table: Bytes,i: Int) -> Bytes { byte_slice(table,i*9+1,i*9+5) }
+fn id64(id: Int) -> Bytes { byte_concat(bytes(0x000000000000),word(id)) }
+fn qualified(src: Bytes,key: Bytes) -> Bytes {
+    let first: Bytes = name(src,byte_slice(key,0,4));
+    if byte_slice(key,4,8) == bytes(0x00000000) { first } else {
+        byte_concat(byte_concat(first,bytes(0x2e)),name(src,byte_slice(key,4,8)))
+    }
+}
+fn global_find(src: Bytes,globals: Bytes,target: Bytes) -> Int {
+    let p: Int = while i: Int = 0; i < byte_len(globals) && qualified(src,byte_slice(globals,i,i+8)) != target {
+        i+12+byte_at(globals,i+10)
+    };
+    if p == byte_len(globals) { 0-1 } else { p }
+}
+fn gather_args(s: Bytes,count: Int,expected: Bytes,i: Int) -> Bytes {
+    let r: Bytes = while v: Bytes = byte_concat(bytes(0x00),byte_concat(word(byte_len(s)),s));
+        byte_len(v) > 0 && byte_at(v,0) < count {
+        let n: Int = byte_at(v,0);
+        let end: Int = 3+read16(v,1);
+        let stack: Bytes = byte_slice(v,3,end);
+        if byte_len(stack) < 3 || ty(stack) != byte_at(expected,count-1-n) { bytes(0x) } else {
+            let base: Bytes = rest(stack);
+            byte_concat(byte_concat(byte_push(bytes(0x),n+1),word(byte_len(base))),
+                byte_concat(base,byte_concat(ir(stack),byte_slice(v,end,byte_len(v)))))
+        }
+    };
+    if byte_len(r) < 3 { bytes(0x) } else {
+        let end: Int = 3+read16(r,1);
+        let base: Bytes = byte_slice(r,3,end);
+        if byte_len(base) < 3 || ty(base) != 3 || ir(base) != word(i) { bytes(0x) } else { r }
+    }
+}
+pub fn call_finish(src: Bytes,table: Bytes,globals: Bytes,s: Bytes,i: Int) -> Bytes {
+    let pos: Int = global_find(src,globals,qualified(src,byte_slice(table,i*9+1,i*9+9)));
+    if pos < 0 { bytes(0x) } else {
+        let count: Int = byte_at(globals,pos+10);
+        let t: Int = byte_at(globals,pos+11);
+        let id: Int = read16(globals,pos+8);
+        let args: Bytes = gather_args(s,count,byte_slice(globals,pos+12,pos+12+count),i);
+        if byte_len(args) == 0 { args } else {
+            let end: Int = 3+read16(args,1);
+            let base: Bytes = byte_slice(args,3,end);
+            let head: Bytes = output.package_record(9,byte_push(byte_push(id64(id),t),count));
+            push(rest(base),t,byte_concat(head,byte_slice(args,end,byte_len(args))))
+        }
+    }
+}
+pub fn comma_ok(table: Bytes,s: Bytes,i: Int) -> Bool {
+    if (i+1)*9 >= byte_len(table) { false } else {
+        if byte_at(table,(i+1)*9) != 41 { true } else {
+            let marker: Bytes = while stack: Bytes = s; byte_len(stack) >= 3 && ty(stack) != 3 { rest(stack) };
+            byte_len(marker) >= 3 && byte_len(ir(marker)) == 2 && read16(ir(marker),0)*9 < byte_len(table)
+                && (byte_at(table,read16(ir(marker),0)*9) == 86 || byte_at(table,read16(ir(marker),0)*9) == 81)
+        }
+    }
+}
+fn main() -> Int { 0 }

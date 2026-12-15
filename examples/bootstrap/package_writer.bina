@@ -81,3 +81,9 @@ pub fn package_record(kind: Int, data: Bytes) -> Bytes {
     }
 }
 fn main() -> Bytes { package_record(4,bytes(0x000000000000002a)) }
+
+pub fn package_walk(pending: Bytes, children: Bytes) -> Bytes {
+    if byte_len(pending) < 4 || byte_len(children) > 128 { bytes(0x) } else {
+        byte_concat(children,byte_slice(pending,4,byte_len(pending)))
+    }
+}

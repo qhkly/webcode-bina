@@ -185,38 +185,40 @@ impl BinaWriter<'_> {
         let data: Vec<_> = params.chain(std::iter::once(ret)).map(ty).collect();
         self.record(3, &data)
     }
-    fn expr(&mut self, e: &Expr, depth: usize, budget: &mut usize) -> R<()> {
-        if let Expr::Located(_, e) = e { return self.expr(e, depth, budget); }
-        if depth > 128 || *budget == 0 { return Err("IR expression budget".into()); }
-        *budget -= 1;
-        match e {
+    // Expose only the current expression's semantic record and immediate
+    // edges. Bina schedules the next visit; the host never recurses over
+    // those edges to determine the serialization order.
+    fn record_node<'e>(&mut self, e: &'e Expr) -> R<Vec<&'e Expr>> {
+        let mut e = e;
+        while let Expr::Located(_, inner) = e { e = inner; }
+        Ok(match e {
             Expr::Located(..) => unreachable!(),
-            Expr::Lit(Val::Int(n)) => self.record(4, &n.to_be_bytes())?,
-            Expr::Lit(Val::Bool(v)) => self.record(5, &[*v as u8])?,
+            Expr::Lit(Val::Int(n)) => { self.record(4,&n.to_be_bytes())?; vec![] }
+            Expr::Lit(Val::Bool(v)) => { self.record(5,&[*v as u8])?; vec![] }
             Expr::Lit(Val::Bytes(v)) => {
                 let len = u32::try_from(v.as_slice().len()).map_err(|_| "IR count overflow")?;
-                self.record(6, &len.to_be_bytes())?;
-                self.record(7, v.as_slice())?;
+                self.record(6,&len.to_be_bytes())?;
+                self.record(7,v.as_slice())?;
+                vec![]
             }
-            Expr::Ref(id, t) => {
+            Expr::Ref(id,t) => {
                 let mut data = id.0.to_be_bytes().to_vec();
                 data.push(ty(*t));
-                self.record(8, &data)?;
+                self.record(8,&data)?;
+                vec![]
             }
-            Expr::Call(id, t, args) => {
+            Expr::Call(id,t,args) => {
                 let mut data = id.0.to_be_bytes().to_vec();
                 data.push(ty(*t));
                 data.push(u8::try_from(args.len()).map_err(|_| "IR argument limit")?);
-                self.record(9, &data)?;
-                for a in args { self.expr(a,depth+1,budget)?; }
+                self.record(9,&data)?;
+                args.iter().collect()
             }
-            Expr::Let(id, a, b) => {
-                self.record(10, &id.0.to_be_bytes())?;
-                self.expr(a,depth+1,budget)?;
-                self.expr(b,depth+1,budget)?;
+            Expr::Let(id,a,b) => {
+                self.record(10,&id.0.to_be_bytes())?;
+                vec![a,b]
             }
-            Expr::Bin(o, a, b) => {
-                // Semantic rule identifiers shared with the Bina type policy.
+            Expr::Bin(o,a,b) => {
                 let rule = match o {
                     Op::Add => 5, Op::Sub => 6, Op::Mul => 7, Op::Eq => 8, Op::Ne => 9,
                     Op::Lt => 10, Op::Le => 11, Op::Gt => 12, Op::Ge => 13,
@@ -224,38 +226,56 @@ impl BinaWriter<'_> {
                     Op::BytePush => 18,
                 };
                 self.record(11,&[rule])?;
-                self.expr(a,depth+1,budget)?;
-                self.expr(b,depth+1,budget)?;
+                vec![a,b]
             }
-            Expr::If(c,a,b) => {
-                self.record(12,&[])?;
-                self.expr(c,depth+1,budget)?;
-                self.expr(a,depth+1,budget)?;
-                self.expr(b,depth+1,budget)?;
-            }
-            Expr::ByteLen(a) => {
-                self.record(13,&[])?;
-                self.expr(a,depth+1,budget)?;
-            }
+            Expr::If(c,a,b) => { self.record(12,&[])?; vec![c,a,b] }
+            Expr::ByteLen(a) => { self.record(13,&[])?; vec![a] }
             Expr::While(id,init,c,step) => {
                 self.record(14,&id.0.to_be_bytes())?;
-                self.expr(init,depth+1,budget)?;
-                self.expr(c,depth+1,budget)?;
-                self.expr(step,depth+1,budget)?;
+                vec![init,c,step]
             }
-            Expr::ByteSlice(a,b,c) => {
-                self.record(15,&[])?;
-                self.expr(a,depth+1,budget)?;
-                self.expr(b,depth+1,budget)?;
-                self.expr(c,depth+1,budget)?;
+            Expr::ByteSlice(a,b,c) => { self.record(15,&[])?; vec![a,b,c] }
+        })
+    }
+    fn expr(&mut self, e: &Expr, depth: usize, budget: &mut usize) -> R<()> {
+        let mut nodes = vec![Some((e,depth))];
+        let mut pending = super::Bytes::new(&0u32.to_be_bytes())?;
+        let mut remaining = 1usize;
+        while remaining != 0 {
+            let bytes = pending.as_slice();
+            if bytes.len() != remaining * 4 { return Err("invalid Bina traversal state".into()); }
+            let index = u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize;
+            let (node,depth) = nodes.get_mut(index).and_then(Option::take)
+                .ok_or("invalid or repeated Bina traversal identity")?;
+            if depth > 128 || *budget == 0 { return Err("IR expression budget".into()); }
+            *budget -= 1;
+            let children = self.record_node(node)?;
+            if children.len() > 32 { return Err("IR argument limit".into()); }
+            let mut edges = Vec::with_capacity(children.len()*4);
+            remaining = remaining - 1 + children.len();
+            if remaining > *budget { return Err("IR expression budget".into()); }
+            for child in children {
+                let index = u32::try_from(nodes.len()).map_err(|_| "IR expression budget")?;
+                edges.extend_from_slice(&index.to_be_bytes());
+                nodes.push(Some((child,depth+1)));
             }
+            let next = self.policy.call_export("package_walk", &[
+                Val::Bytes(pending), Val::Bytes(super::Bytes::new(&edges)?),
+            ])?;
+            let Val::Bytes(next) = next else { return Err("invalid Bina traversal result".into()); };
+            if next.as_slice().len() != remaining*4 { return Err("invalid Bina traversal state".into()); }
+            pending = next;
         }
+        if nodes.iter().any(Option::is_some) { return Err("incomplete Bina traversal".into()); }
         Ok(())
     }
 }
 fn write_with_bina(p: &Executable, policy: &super::Program) -> R<Vec<u8>> {
     if !policy.exports().iter().any(|f| f.name == "package_record") {
         return Err("Bina package writer unavailable".into());
+    }
+    if !policy.exports().iter().any(|f| f.name == "package_walk") {
+        return Err("Bina package traversal unavailable".into());
     }
     let mut w = BinaWriter { bytes: Vec::new(), policy };
     let mut header = Vec::new();

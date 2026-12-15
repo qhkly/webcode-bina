@@ -1,0 +1,38 @@
+import output.package_record(kind: Int,data: Bytes) -> Bytes;
+fn read16(b: Bytes,i: Int) -> Int { byte_at(b,i)*256+byte_at(b,i+1) }
+fn name(src: Bytes,table: Bytes,i: Int) -> Bytes {
+    let p: Int = i*9+1;
+    byte_slice(src,read16(table,p),read16(table,p+2))
+}
+fn less(a: Bytes,b: Bytes) -> Bool {
+    let i: Int = while i: Int = 0; i < byte_len(a) && i < byte_len(b) && byte_at(a,i) == byte_at(b,i) { i+1 };
+    if i == byte_len(a) { i < byte_len(b) } else { if i == byte_len(b) { false } else { byte_at(a,i) < byte_at(b,i) } }
+}
+fn choose(src: Bytes,table: Bytes,ds: Bytes,last: Bytes) -> Int {
+    let s: Bytes = while s: Bytes = bytes(0x00ff); byte_at(s,0) < byte_len(ds) {
+        let i: Int = byte_at(s,0);
+        let best: Int = byte_at(s,1);
+        let n: Bytes = name(src,table,byte_at(ds,i));
+        let use: Bool = byte_at(ds,i+6) == 1 && less(last,n) && (best == 255 || less(n,name(src,table,byte_at(ds,best))));
+        byte_push(byte_push(bytes(0x),i+7),if use { i } else { best })
+    };
+    byte_at(s,1)
+}
+pub fn export_records(src: Bytes,table: Bytes,ds: Bytes) -> Bytes {
+    let s: Bytes = while s: Bytes = bytes(0x000000); byte_len(s) > 0 && byte_len(s) > 0 && byte_at(s,0) == 0 {
+        let n: Int = byte_at(s,2);
+        let best: Int = choose(src,table,ds,byte_slice(s,3,3+n));
+        let old: Bytes = byte_slice(s,3+n,byte_len(s));
+        if best == 255 { byte_concat(byte_push(bytes(0x01),byte_at(s,1)),old) } else {
+            let name: Bytes = name(src,table,byte_at(ds,best));
+            let id: Bytes = byte_push(bytes(0x00000000000000),byte_at(ds,best+5));
+            let encoded: Bytes = output.package_record(2,name);
+            if byte_len(encoded) == 0 { bytes(0x) } else {
+                let record: Bytes = byte_concat(encoded,output.package_record(1,id));
+                byte_concat(byte_push(byte_push(byte_push(bytes(0x),0),byte_at(s,1)+1),byte_len(name)),byte_concat(name,byte_concat(old,record)))
+            }
+        }
+    };
+    if byte_len(s) == 0 { s } else { byte_slice(s,1,byte_len(s)) }
+}
+fn main() -> Int { 0 }

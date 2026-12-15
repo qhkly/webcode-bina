@@ -3,8 +3,10 @@
 //! Use a private test directory. No real customer, shipment or payment service.
 use binary_core::{Graph, NodeId};
 use binary_grammar_exp::{
-    compiler::{self, Bytes, Program, Val},
+    compiler::{self, Bytes, HostImports, Import, Program, Ty, Val},
+    host_io::StreamEffects,
     persist,
+    graph_io::GraphTransaction,
 };
 use binary_storage::{ChangeSetBuilder, Store};
 use std::{
@@ -56,6 +58,18 @@ fn append(b: &mut ChangeSetBuilder, bits: &[NodeId], values: &[i64]) -> ResultOf
     }
     Ok(())
 }
+fn stage_cell(tx: &mut GraphTransaction<'_>, p: &Program, bits: &[NodeId], cell: NodeId, value: i64) -> ResultOf<()> {
+    let pairs: Vec<_> = bits.iter().map(|&bit| (cell,bit)).collect();
+    let before = tx.read_links(&pairs)?;
+    let plan = bytes(p.call_export("cell_plan", &[Val::Bytes(Bytes::new(&before)?),Val::Int(value)])?)?;
+    let data = plan.as_slice();
+    if data.first() != Some(&1) { return Err("invalid cell plan".into()); }
+    let after = tx.apply_links(&pairs,&data[1..])?;
+    let actual = after.iter().enumerate().fold(0_i64, |n,(i,&bit)| n | (i64::from(bit) << i));
+    if actual != value { return Err("cell plan does not produce requested value".into()); }
+    Ok(())
+}
+
 fn initialize(store: &mut Store, initial: i64) -> ResultOf<()> {
     let mut b = store.builder();
     let bits: Vec<_> = (0..63).map(|_| b.create_node()).collect();
@@ -130,6 +144,26 @@ impl Records {
         }
         Ok(Self { bits, rows })
     }
+    fn put_scoped(&self, tx: &mut GraphTransaction<'_>, p: &Program, key: i64, values: &[i64]) -> ResultOf<()> {
+        if let Some(row) = self.rows.get(&key) {
+            if row.len() != values.len()+1 { return Err("incompatible record".into()); }
+            for (&cell,&value) in row[1..].iter().zip(values) {
+                stage_cell(tx,p,&self.bits,cell.id,value)?;
+            }
+        } else {
+            let mut last = None;
+            for value in std::iter::once(key).chain(values.iter().copied()) {
+                let id = tx.create_node()?;
+                if let Some(previous) = last {
+                    tx.apply_links(&[(previous,id)],&[1,0])?;
+                }
+                stage_cell(tx,p,&self.bits,id,value)?;
+                last = Some(id);
+            }
+        }
+        Ok(())
+    }
+    #[cfg(test)]
     fn put(&self, b: &mut ChangeSetBuilder, key: i64, values: &[i64]) -> ResultOf<()> {
         if let Some(row) = self.rows.get(&key) {
             if row.len() != values.len() + 1 {
@@ -183,8 +217,23 @@ fn strict_graph(source: &str) -> ResultOf<String> {
 
 // Source seeds the rule graph once. Retain the graph next to the mutable
 // business store, never inside an inventory/order transaction.
+fn validate_rules(p: Program) -> ResultOf<Program> {
+    use compiler::Ty;
+    let exports = p.exports();
+    for (name, parameters, returns) in [
+        ("transition", vec![Ty::Int; 7], Ty::Bytes),
+        ("cell_plan", vec![Ty::Bytes,Ty::Int], Ty::Bytes),
+        ("opening_stock", vec![], Ty::Int),
+        ("unit_price", vec![], Ty::Int),
+    ] {
+        if !exports.iter().any(|f| f.name == name && f.parameters == parameters && f.returns == returns) {
+            return Err(format!("incompatible order rules: missing or wrong signature for {name}; rebuild the program artifact, preserve orders").into());
+        }
+    }
+    Ok(p)
+}
 fn rules(dir: &Path) -> ResultOf<Program> {
-    load_program(&dir.join("rules.bnet"), RULES)
+    validate_rules(load_program(&dir.join("rules.bnet"), RULES)?)
 }
 fn load_program(path: &Path, source: &str) -> ResultOf<Program> {
     if !path.try_exists()? {
@@ -198,6 +247,58 @@ fn load_program(path: &Path, source: &str) -> ResultOf<Program> {
     Ok(compiler::check_world(&persist::load(&s)?)?)
 }
 
+// The compiled deployment is explicit and has no seed compiler fallback.
+fn load_checked_program(path: &Path) -> ResultOf<Program> {
+    use std::io::Read;
+    const LIMIT: u64 = 64 * 1024;
+    if !std::fs::metadata(path)?.is_file() {
+        return Err("expected regular checked package".into());
+    }
+    let file = std::fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err("expected regular checked package".into());
+    }
+    let mut data = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > LIMIT {
+        return Err("mall checked package exceeds byte budget".into());
+    }
+    Ok(compiler::load_compiled_package(&data)?)
+}
+fn load_checked_artifact(path: &Path) -> ResultOf<Program> {
+    let program = load_checked_program(path)?;
+    program.require_linked()?;
+    Ok(program)
+}
+fn runtime_rules(dir: &Path, artifacts: Option<&Path>) -> ResultOf<Program> {
+    match artifacts {
+        Some(root) => validate_rules(load_checked_artifact(&root.join("order.bpk"))?),
+        None => rules(dir),
+    }
+}
+fn validate_wire(p: Program) -> ResultOf<Program> {
+    use compiler::Ty;
+    let exports = p.exports();
+    for (name, parameters, returns) in [
+        ("receive_step", vec![Ty::Bytes, Ty::Int], Ty::Int),
+        ("command", vec![Ty::Bytes, Ty::Int], Ty::Int),
+        ("homepage", vec![Ty::Bytes], Ty::Bytes),
+        ("failure", vec![Ty::Int], Ty::Bytes),
+        ("receipt", vec![Ty::Bytes, Ty::Int, Ty::Int, Ty::Int, Ty::Int, Ty::Int, Ty::Int], Ty::Bytes),
+    ] {
+        if !exports.iter().any(|f| f.name == name && f.parameters == parameters && f.returns == returns) {
+            return Err(format!("incompatible HTTP protocol: missing or wrong signature for {name}; rebuild HTTP artifact, preserve orders").into());
+        }
+    }
+    Ok(p)
+}
+fn runtime_wire(dir: &Path, artifacts: Option<&Path>) -> ResultOf<Program> {
+    validate_wire(match artifacts {
+        Some(root) => load_checked_artifact(&root.join("http.bpk"))?,
+        None => load_program(&dir.join("http.bnet"), WIRE)?,
+    })
+}
+
 struct Reply {
     code: i64,
     stock: i64,
@@ -206,6 +307,31 @@ struct Reply {
     total: i64,
     revision: u64,
 }
+// Transient ABI only: a commit flag, result code, and four unsigned
+// 63-bit cells in big-endian order. The graph remains authoritative.
+fn transition(p: &Program, id: i64, event: i64, input: i64, old: [i64; 4]) -> ResultOf<(bool, i64, [i64; 4])> {
+    let [stock, state, quantity, total] = old;
+    let args = [event, id, input, stock, state, quantity, total].map(Val::Int);
+    let result = bytes(p.call_export("transition", &args)?)?;
+    let row = result.as_slice();
+    if row.len() != 34 || row[0] > 1 {
+        return Err("invalid transaction result framing".into());
+    }
+    let mut fields = [0; 4];
+    for (field, chunk) in fields.iter_mut().zip(row[2..].chunks_exact(8)) {
+        *field = i64::from_be_bytes(chunk.try_into()?);
+        if *field < 0 {
+            return Err("negative transaction cell".into());
+        }
+    }
+    let commit = row[0] == 1;
+    let code = i64::from(row[1]);
+    if (commit && code != 0) || (!commit && fields != old) {
+        return Err("inconsistent transaction result".into());
+    }
+    Ok((commit, code, fields))
+}
+
 fn perform(s: &mut Store, p: &Program, id: i64, event: i64, input: i64) -> ResultOf<Reply> {
     if s.graph().node_count() == 0 {
         initialize(s, number(p, "opening_stock", &[])?)?;
@@ -223,19 +349,13 @@ fn perform(s: &mut Store, p: &Program, id: i64, event: i64, input: i64) -> Resul
         Some([_, a, b, c]) => (a.value, b.value, c.value),
         _ => return Err("invalid item record".into()),
     };
-    let mut fields = [stock, state, qty, total];
-    let mut code = 0;
-    if event != 0 {
-        code = number(p, "decide", &[event, id, input, stock, state, qty, total])?;
-        if code == 0 {
-            for (i, v) in fields.iter_mut().enumerate() {
-                *v = number(p, "project", &[i as i64, event, input, stock, qty, total])?;
-            }
-            let mut b = s.builder();
-            view.put(&mut b, 0, &fields[..1])?;
-            view.put(&mut b, id, &fields[1..])?;
-            s.commit(&b.build())?;
-        }
+    let (commit, code, fields) = transition(p, id, event, input, [stock, state, qty, total])?;
+    if commit {
+        let revision = s.commits();
+        let mut tx = GraphTransaction::begin(s,revision,4,512)?;
+        view.put_scoped(&mut tx,p,0,&fields[..1])?;
+        view.put_scoped(&mut tx,p,id,&fields[1..])?;
+        tx.commit()?;
     }
     let [stock, state, quantity, total] = fields;
     Ok(Reply {
@@ -260,6 +380,13 @@ fn bytes(v: Val) -> ResultOf<Bytes> {
 fn receive(wire: &Program, raw: &[u8]) -> ResultOf<(Val, i64)> {
     let data = Val::Bytes(Bytes::new(raw)?);
     let Val::Int(kind) = wire.call_export("receive", std::slice::from_ref(&data))? else {
+        return Err("expected frame status".into());
+    };
+    Ok((data, kind))
+}
+fn receive_step(wire: &Program, raw: &[u8], reads: i64) -> ResultOf<(Val, i64)> {
+    let data = Val::Bytes(Bytes::new(raw)?);
+    let Val::Int(kind) = wire.call_export("receive_step", &[data.clone(), Val::Int(reads)])? else {
         return Err("expected frame status".into());
     };
     Ok((data, kind))
@@ -298,21 +425,133 @@ fn dispatch(
         _ => bytes(wire.call_export("failure", &[Val::Int(kind)])?),
     }
 }
-fn serve(dir: &Path, port: u16) -> ResultOf<()> {
+fn mall_import(import: &Import) -> bool {
+    if import.alias != "mall" { return false; }
+    match import.name.as_str() {
+        "frame" => import.parameters == [Ty::Bytes,Ty::Int] && import.returns == Ty::Int,
+        "home" => import.parameters.is_empty() && import.returns == Ty::Bytes,
+        "checkout" => import.parameters == [Ty::Bytes] && import.returns == Ty::Bytes,
+        "failure" => import.parameters == [Ty::Int] && import.returns == Ty::Bytes,
+        _ => false,
+    }
+}
+
+struct SessionEffects<'a,'b> {
+    streams: StreamEffects<'a>,
+    wire: &'b Program,
+    rules: &'b Program,
+    store: &'b mut Store,
+    response_ready: bool,
+    backend_failed: bool,
+}
+impl HostImports for SessionEffects<'_,'_> {
+    fn supports(&self, import: &Import) -> bool {
+        mall_import(import) || self.streams.supports(import)
+    }
+    fn invoke(&mut self, import: &Import, args: &[Val]) -> Result<Val,String> {
+        if !self.supports(import) { return Err("ungranted mall capability".into()); }
+        if import.alias == "io" {
+            if import.name == "write" && !self.response_ready { return Err("response not ready".into()); }
+            return self.streams.invoke(import,args);
+        }
+        if self.response_ready { return Err("response already prepared".into()); }
+        let result: ResultOf<Val> = (|| {
+            match (import.name.as_str(),args) {
+                ("frame",[Val::Bytes(data),Val::Int(reads)]) => {
+                    Ok(Val::Int(receive_step(self.wire,data.as_slice(),*reads)?.1))
+                }
+                ("home",[]) => Ok(Val::Bytes(dispatch(self.wire,self.rules,self.store,Val::Int(0),1)?)),
+                ("failure",[Val::Int(kind)]) if *kind == -1 || *kind == -2 => {
+                    Ok(Val::Bytes(dispatch(self.wire,self.rules,self.store,Val::Int(0),*kind)?))
+                }
+                ("checkout",[Val::Bytes(data)]) => {
+                    let (raw,kind) = receive(self.wire,data.as_slice())?;
+                    if kind != 2 { return Err("checkout requires a complete validated request".into()); }
+                    Ok(Val::Bytes(dispatch(self.wire,self.rules,self.store,raw,2)?))
+                }
+                _ => Err("invalid mall capability arguments".into()),
+            }
+        })();
+        match result {
+            Ok(value) => {
+                if import.name != "frame" { self.response_ready = true; }
+                Ok(value)
+            }
+            Err(e) => {
+                self.backend_failed = true;
+                Err(e.to_string())
+            }
+        }
+    }
+}
+
+fn validate_session(p: Program) -> ResultOf<Program> {
+    let mut input=std::io::empty();
+    let mut output=std::io::sink();
+    let streams=StreamEffects::new(Some(&mut input),Some(&mut output),0,0);
+    if p.ty() != Ty::Int || p.imports().iter().any(|i| !mall_import(i) && !streams.supports(i)) {
+        return Err("incompatible mall session artifact".into());
+    }
+    Ok(p)
+}
+
+struct DeadlineReader {
+    stream: std::net::TcpStream,
+    deadline: std::time::Instant,
+}
+impl std::io::Read for DeadlineReader {
+    fn read(&mut self, data: &mut [u8]) -> std::io::Result<usize> {
+        let wait=self.deadline.saturating_duration_since(std::time::Instant::now());
+        if wait.is_zero() {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut,"request deadline"));
+        }
+        self.stream.set_read_timeout(Some(wait))?;
+        self.stream.read(data)
+    }
+}
+
+fn run_session(session: &Program, wire: &Program, rules: &Program, store: &mut Store,
+    reader: &mut dyn std::io::Read, writer: &mut dyn std::io::Write) -> (Result<Val,String>,bool) {
+    let mut effects=SessionEffects {
+        streams: StreamEffects::new(Some(reader),Some(writer),64*1024,128),
+        wire,rules,store,response_ready:false,backend_failed:false,
+    };
+    let result=session.run_with_host(&mut effects);
+    (result,effects.backend_failed)
+}
+
+fn serve(dir: &Path, port: u16, artifacts: Option<&Path>) -> ResultOf<()> {
     use std::{
         io::{Read, Write},
         net::TcpListener,
         time::{Duration, Instant},
     };
-    let mut store = Store::open(dir.join("orders"))?;
-    let p = rules(dir)?;
-    let wire = load_program(&dir.join("http.bnet"), WIRE)?;
+    let session = artifacts.map(|root| load_checked_program(&root.join("session.bpk")).and_then(validate_session)).transpose()?;
+    let (mut store, p, wire) = if artifacts.is_some() {
+        let p = runtime_rules(dir, artifacts)?;
+        let wire = runtime_wire(dir, artifacts)?;
+        (Store::open(dir.join("orders"))?, p, wire)
+    } else {
+        let store = Store::open(dir.join("orders"))?;
+        (store, rules(dir)?, runtime_wire(dir, None)?)
+    };
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     println!("http://{}/", listener.local_addr()?);
     std::io::stdout().flush()?;
     for stream in listener.incoming() {
         let mut stream = stream?;
         let deadline = Instant::now() + Duration::from_secs(3);
+        if let Some(session) = &session {
+            let mut reader=DeadlineReader { stream: stream.try_clone()?, deadline };
+            stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+            let (result,backend_failed)=run_session(session,&wire,&p,&mut store,&mut reader,&mut stream);
+            if let Err(error)=result {
+                if backend_failed { return Err(error.into()); }
+                // A disconnected client cannot undo a committed checkout.
+                eprintln!("mall session ended: {error}");
+            }
+            continue;
+        }
         let mut buf = [0u8; 2048];
         let mut used = 0;
         let mut reads = 0;
@@ -329,8 +568,8 @@ fn serve(dir: &Path, port: u16) -> ResultOf<()> {
                 Ok(n) => used += n,
             }
             reads += 1;
-            let (raw, kind) = match receive(&wire, &buf[..used]) {
-                Ok((_, 0)) if used < buf.len() && reads < 32 => continue,
+            let (raw, kind) = match receive_step(&wire, &buf[..used], reads) {
+                Ok((_, 0)) => continue,
                 Ok(pair) => pair,
                 Err(_) => (Val::Int(0), -1),
             };
@@ -346,13 +585,18 @@ fn serve(dir: &Path, port: u16) -> ResultOf<()> {
 
 fn main() -> ResultOf<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if let [dir, action, port] = args.as_slice() {
+    let (artifacts, args) = match args.as_slice() {
+        [flag, path, rest @ ..] if flag == "--compiled" => (Some(Path::new(path)), rest),
+        [flag, ..] if flag == "--compiled" => return Err("missing compiled package directory".into()),
+        other => (None, other),
+    };
+    if let [dir, action, port] = args {
         if action == "serve" {
-            return serve(Path::new(dir), port.parse()?);
+            return serve(Path::new(dir), port.parse()?, artifacts);
         }
     }
-    let [dir, action, key, tail @ ..] = args.as_slice() else {
-        return Err("usage: mall_checkout DATA_DIR get|place|pay|cancel|ship ID [VALUE]".into());
+    let [dir, action, key, tail @ ..] = args else {
+        return Err("usage: mall_checkout [--compiled PACKAGE_DIR] DATA_DIR serve PORT | get|place|pay|cancel|ship ID [VALUE]".into());
     };
     let id = key.parse::<i64>()?;
     if id <= 0 {
@@ -367,8 +611,13 @@ fn main() -> ResultOf<()> {
         _ => return Err("unknown command or wrong argument count".into()),
     };
     let dir = Path::new(dir);
-    let mut store = Store::open(dir.join("orders"))?;
-    let p = rules(dir)?;
+    let (mut store, p) = if artifacts.is_some() {
+        let p = runtime_rules(dir, artifacts)?;
+        (Store::open(dir.join("orders"))?, p)
+    } else {
+        let store = Store::open(dir.join("orders"))?;
+        (store, rules(dir)?)
+    };
     let unit = number(&p, "unit_price", &[])?;
     let r = perform(&mut store, &p, id, event, input)?;
     println!("{{\"id\":{},\"code\":{},\"unit\":{},\"stock\":{},\"state\":{},\"quantity\":{},\"total\":{},\"revision\":{}}}",id,r.code,unit,r.stock,r.state,r.quantity,r.total,r.revision);
@@ -379,6 +628,106 @@ fn main() -> ResultOf<()> {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+    #[test]
+    fn scoped_cell_plans_preserve_bits_and_abort_invalid_writes() -> ResultOf<()> {
+        let seed = compiler::check_source(RULES)?;
+        let loaded = compiler::load_compiled_package(&compiler::compile_package(&seed)?)?;
+        let mut store = Store::in_memory();
+        initialize(&mut store,10)?;
+        for p in [&seed,&loaded] {
+            for value in [0,1,127,128,255,256,65535,65536,1_i64<<56,i64::MAX,0,10] {
+                let view=Records::read(store.graph())?;
+                let cell=view.rows[&0][1];
+                let revision=store.commits();
+                let mut tx=GraphTransaction::begin(&mut store,revision,0,63)?;
+                stage_cell(&mut tx,p,&view.bits,cell.id,value)?;
+                if cell.value!=value { tx.commit()?; } else { drop(tx); }
+                assert_eq!(Records::read(store.graph())?.rows[&0][1].value,value);
+            }
+            assert_eq!(p.call_export("cell_plan",&[Val::Bytes(Bytes::new(&[2;63])?),Val::Int(0)])?,Val::Bytes(Bytes::new(&[])?));
+            assert_eq!(p.call_export("cell_plan",&[Val::Bytes(Bytes::new(&[0;63])?),Val::Int(-1)])?,Val::Bytes(Bytes::new(&[])?));
+        }
+        perform(&mut store,&seed,17,1,1)?;
+        let before=store.export_checkpoint()?;
+        let view=Records::read(store.graph())?;
+        let cell=view.rows[&0][1];
+        for malformed in ["01013f","0102000200","010300","0101","01"] {
+            let bad=compiler::check_source(&format!("pub fn cell_plan(s:Bytes,v:Int)->Bytes{{bytes(0x{malformed})}} fn main()->Int{{0}}"))?;
+            let revision=store.commits();
+            let mut tx=GraphTransaction::begin(&mut store,revision,4,512)?;
+            stage_cell(&mut tx,&seed,&view.bits,cell.id,8)?;
+            assert!(stage_cell(&mut tx,&bad,&view.bits,view.rows[&17][1].id,2).is_err(),"{malformed}");
+            drop(tx);
+            assert_eq!(store.export_checkpoint()?,before);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn transition_preserves_existing_policy_and_integer_range() -> ResultOf<()> {
+        let seed = compiler::check_source(RULES)?;
+        let restored = compiler::load_compiled_package(&compiler::compile_package(&seed)?)?;
+        for p in [&seed, &restored] {
+            for (id, event, input, old) in [
+                (1, 0, 0, [i64::MAX, 4, 1 << 56, i64::MAX]),
+                (1, 0, 0, [0, 0, 0, 0]),
+                (1, 0, 0, [255, 256, 65535, 65536]),
+                (1, 0, 0, [1 << 32, 1 << 40, 1 << 48, 1 << 56]),
+                (1, 1, 3, [10, 0, 0, 0]),
+                (1, 1, 3, [7, 1, 3, 5997]),
+                (1, 1, 2, [7, 1, 3, 5997]),
+                (1, 1, i64::MAX, [7, 0, 0, 0]),
+                (1, 2, 5996, [7, 1, 3, 5997]),
+                (1, 2, 5997, [7, 1, 3, 5997]),
+                (1, 3, 0, [7, 1, 3, 5997]),
+                (1, 4, 0, [7, 2, 3, 5997]),
+                (1, 4, 0, [7, 4, 3, 5997]),
+                (0, 1, 1, [10, 0, 0, 0]),
+                (1, 99, 0, [7, 1, 3, 5997]),
+            ] {
+                let [stock,state,quantity,total] = old;
+                let code = if event == 0 { 0 } else {
+                    number(p, "decide", &[event,id,input,stock,state,quantity,total])?
+                };
+                let commit = event != 0 && code == 0;
+                let mut expected = old;
+                if commit {
+                    for (i,v) in expected.iter_mut().enumerate() {
+                        *v = number(p,"project",&[i as i64,event,input,stock,quantity,total])?;
+                    }
+                }
+                assert_eq!(transition(p,id,event,input,old)?,(commit,code,expected));
+            }
+            assert!(transition(p,1,0,0,[-1,0,0,0]).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_transition_cannot_change_existing_graph() -> ResultOf<()> {
+        let mut store = Store::in_memory();
+        let p = compiler::check_source(RULES)?;
+        perform(&mut store,&p,1,1,3)?;
+        let before = store.export_checkpoint()?;
+        for result in [
+            vec![],
+            vec![2;34],
+            [vec![0,0],vec![0;32]].concat(),
+            [vec![1,7],vec![0;32]].concat(),
+            [vec![1,0,128],vec![0;31]].concat(),
+        ] {
+            let literal = |data: &[u8]| format!("bytes(0x{})",data.iter().map(|v|format!("{v:02x}")).collect::<String>());
+            let mid = result.len().min(17);
+            let expr = format!("byte_concat({},{})",literal(&result[..mid]),literal(&result[mid..]));
+            let source = format!("pub fn transition(e:Int,i:Int,v:Int,s:Int,t:Int,q:Int,n:Int)->Bytes{{{expr}}} fn main()->Int{{0}}");
+            let bad = compiler::check_source(&source)?;
+            assert!(perform(&mut store,&bad,1,2,5997).is_err());
+            assert_eq!(store.export_checkpoint()?,before);
+        }
+        assert!(validate_rules(compiler::check_source("fn main()->Int{0}")?).is_err());
+        Ok(())
+    }
+
     #[test]
     fn storefront_loads_with_no_reference_productions() -> ResultOf<()> {
         for src in [RULES, WIRE] {
@@ -395,6 +744,71 @@ mod tests {
     }
     const HEADER: &str = "POST /checkout HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/octet-stream\r\nContent-Length: 8\r\n\r\n";
     const PLACE: [u8; 8] = [1, 1, 0, 255, 13, 10, 0, 3];
+
+    #[test]
+    fn session_owns_io_and_enforces_commit_order() -> ResultOf<()> {
+        use std::io::{self, Cursor, Read, Write};
+        struct Chunked<R>(R);
+        impl<R: Read> Read for Chunked<R> {
+            fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
+                let n=data.len().min(9);
+                self.0.read(&mut data[..n])
+            }
+        }
+        struct Short(Vec<u8>);
+        impl Write for Short {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                let n=data.len().min(11);
+                self.0.extend_from_slice(&data[..n]);
+                Ok(n)
+            }
+            fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        }
+        struct Disconnected;
+        impl Write for Disconnected {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::BrokenPipe,"test disconnect"))
+            }
+            fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        }
+        let session=validate_session(compiler::check_source(include_str!("../../../examples/mall/session.bina"))?)?;
+        let wire=compiler::check_source(WIRE)?;
+        let rules=compiler::check_source(RULES)?;
+        let mut store=Store::in_memory();
+        let request=[HEADER.as_bytes(),&PLACE].concat();
+        let mut short=Short(Vec::new());
+        let (result,failed)=run_session(&session,&wire,&rules,&mut store,
+            &mut Chunked(Cursor::new(&request[..request.len()-1])),&mut short);
+        assert_eq!(result?,Val::Int(0));
+        assert!(!failed && short.0.is_empty() && store.commits()==0);
+
+        let early=compiler::check_source("import io.write(b:Bytes)->Int; fn main()->Int{io.write(bytes(0x01))}")?;
+        let (result,failed)=run_session(&early,&wire,&rules,&mut store,&mut io::empty(),&mut short);
+        assert!(result.unwrap_err().contains("response not ready"));
+        assert!(!failed && short.0.is_empty() && store.commits()==0);
+
+        // A failed socket write occurs after a successful durable checkout.
+        let (result,failed)=run_session(&session,&wire,&rules,&mut store,
+            &mut Chunked(Cursor::new(&request)),&mut Disconnected);
+        assert!(result.is_err() && !failed);
+        assert_eq!(store.commits(),2);
+        let saved=store.export_checkpoint()?;
+        let (result,failed)=run_session(&session,&wire,&rules,&mut store,
+            &mut Chunked(Cursor::new(&request)),&mut short);
+        assert_eq!(result?,Val::Int(short.0.len() as i64));
+        assert!(!failed);
+        assert!(short.0.ends_with(&[1,1,1,7,3,7,207,23,109,0,255,13,10]));
+        assert_eq!(store.export_checkpoint()?,saved);
+
+        let repeated=compiler::check_source("import io.read(n:Int)->Bytes; import mall.checkout(d:Bytes)->Bytes; fn main()->Int{let d:Bytes=io.read(2048);let r:Bytes=mall.checkout(d);byte_len(mall.checkout(d))}")?;
+        let (result,failed)=run_session(&repeated,&wire,&rules,&mut store,
+            &mut Cursor::new(&request),&mut io::sink());
+        assert!(result.unwrap_err().contains("response already prepared"));
+        assert!(!failed);
+        assert_eq!(store.export_checkpoint()?,saved);
+        assert!(validate_session(compiler::check_source("import io.open(n:Int)->Int; fn main()->Int{io.open(1)}")?).is_err());
+        Ok(())
+    }
 
     #[test]
     fn incomplete_requests_wait_and_replay_cannot_charge_twice() -> ResultOf<()> {
@@ -415,6 +829,19 @@ mod tests {
                 .ends_with(&[1, code, 1, 7, 3, 7, 207, 23, 109, 0, 255, 13, 10]));
             assert_eq!(store.commits(), 2, "initialization and one order only");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn framing_budget_is_owned_by_bina() -> ResultOf<()> {
+        let wire = validate_wire(compiler::check_source(WIRE)?)?;
+        assert!(validate_wire(compiler::check_source("fn main()->Int{0}")?).is_err());
+        assert_eq!(receive_step(&wire, b"GET /", 31)?.1, 0);
+        assert_eq!(receive_step(&wire, b"GET /", 32)?.1, -1);
+        assert_eq!(receive_step(&wire, &vec![b'x'; 2048], 1)?.1, -1);
+        assert_eq!(receive_step(&wire, b"GET / HTTP/1.1\r\n\r\n", 32)?.1, 1);
+        let request = [HEADER.as_bytes(), &PLACE].concat();
+        assert_eq!(receive_step(&wire, &request, 32)?.1, 2);
         Ok(())
     }
 

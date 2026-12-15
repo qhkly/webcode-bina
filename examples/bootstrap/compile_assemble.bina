@@ -1,0 +1,106 @@
+import output.package_record(kind: Int,data: Bytes) -> Bytes;
+fn read16(b: Bytes,i: Int) -> Int { byte_at(b,i)*256+byte_at(b,i+1) }
+fn quotient256(n: Int) -> Int {
+    let a: Int = if n >= 32768 { 128 } else { 0 };
+    let b: Int = a+if n-a*256 >= 16384 { 64 } else { 0 };
+    let c: Int = b+if n-b*256 >= 8192 { 32 } else { 0 };
+    let d: Int = c+if n-c*256 >= 4096 { 16 } else { 0 };
+    let e: Int = d+if n-d*256 >= 2048 { 8 } else { 0 };
+    let f: Int = e+if n-e*256 >= 1024 { 4 } else { 0 };
+    let g: Int = f+if n-f*256 >= 512 { 2 } else { 0 };
+    g+if n-g*256 >= 256 { 1 } else { 0 }
+}
+fn word(n: Int) -> Bytes {
+    let q: Int = quotient256(n);
+    byte_push(byte_push(bytes(0x),q),n-q*256)
+}
+
+
+fn id64(id: Int) -> Bytes { byte_concat(bytes(0x000000000000),word(id)) }
+fn name(src: Bytes,table: Bytes,p: Int) -> Bytes {
+    byte_slice(src,read16(table,p),read16(table,p+2))
+}
+fn signature(table: Bytes,d: Bytes) -> Bytes {
+    let start: Int = read16(d,0)+4;
+    let ts: Bytes = while out: Bytes = bytes(0x); byte_len(out) < byte_at(d,6) {
+        byte_push(out,byte_at(table,(start+4*byte_len(out))*9)-88)
+    };
+    output.package_record(3,byte_push(ts,byte_at(d,7)))
+}
+fn param_ids(d: Bytes) -> Bytes {
+    while out: Bytes = bytes(0x); byte_len(out) < byte_at(d,6)*8 {
+        let i: Int = while i: Int = 1; (i-1)*8 < byte_len(out) { i+1 };
+        byte_concat(out,output.package_record(1,id64(i)))
+    }
+}
+fn function_header(table: Bytes,d: Bytes) -> Bytes {
+    byte_concat(byte_concat(output.package_record(1,id64(read16(d,9))),signature(table,d)),param_ids(d))
+}
+fn import_header(src: Bytes,table: Bytes,d: Bytes,locals: Int) -> Bytes {
+    let p: Int = read16(d,0)*9+1;
+    let alias: Bytes = output.package_record(2,name(src,table,p));
+    let target: Bytes = output.package_record(2,name(src,table,p+4));
+    if byte_len(alias) == 0 || byte_len(target) == 0 { bytes(0x) } else {
+        byte_concat(byte_concat(output.package_record(1,id64(locals+read16(d,9))),byte_concat(alias,target)),signature(table,d))
+    }
+}
+fn less(a: Bytes,b: Bytes) -> Bool {
+    let i: Int = while i: Int = 0; i < byte_len(a) && i < byte_len(b) && byte_at(a,i) == byte_at(b,i) { i+1 };
+    if i == byte_len(a) { i < byte_len(b) } else { if i == byte_len(b) { false } else { byte_at(a,i) < byte_at(b,i) } }
+}
+fn add_export(src: Bytes,table: Bytes,d: Bytes,old: Bytes) -> Bytes {
+    let n: Bytes = name(src,table,read16(d,0)*9+1);
+    let encoded: Bytes = output.package_record(2,n);
+    if byte_len(encoded) == 0 { bytes(0x) } else {
+        let i: Int = while i: Int = 0; i < byte_len(old) && less(byte_slice(old,i+1,i+1+byte_at(old,i)),n) { i+9+byte_at(old,i) };
+        let record: Bytes = byte_concat(encoded,output.package_record(1,id64(read16(d,9))));
+        byte_concat(byte_slice(old,0,i),byte_concat(record,byte_slice(old,i,byte_len(old))))
+    }
+}
+fn state(cursor: Int,count: Int,f: Bytes,im: Bytes,e: Bytes,b: Bytes,entry: Bytes) -> Bytes {
+    let sizes: Bytes = byte_concat(byte_concat(word(byte_len(f)),word(byte_len(im))),byte_concat(word(byte_len(e)),word(byte_len(b))));
+    byte_concat(byte_concat(word(cursor),byte_concat(word(count),sizes)),byte_concat(f,byte_concat(im,byte_concat(e,byte_concat(b,entry)))))
+}
+pub fn assemble_step(src: Bytes,table: Bytes,index: Bytes,ir: Bytes,previous: Bytes) -> Bytes {
+    let s: Bytes = if byte_len(previous) == 0 { bytes(0x000d00000000000000000000) } else { previous };
+    let cursor: Int = read16(s,0);
+    if cursor+11 > byte_len(index) { bytes(0x) } else {
+        let d: Bytes = byte_slice(index,cursor,cursor+11);
+        let kind: Int = byte_at(d,8);
+        let id: Int = read16(d,9);
+        let f: Int = 12+read16(s,4);
+        let im: Int = f+read16(s,6);
+        let e: Int = im+read16(s,8);
+        let b: Int = e+read16(s,10);
+        let old_f: Bytes = byte_slice(s,12,f);
+        let old_im: Bytes = byte_slice(s,f,im);
+        let old_e: Bytes = byte_slice(s,im,e);
+        let old_b: Bytes = byte_slice(s,e,b);
+        let old_entry: Bytes = byte_slice(s,b,byte_len(s));
+        let count: Int = read16(s,2);
+        if kind == 2 {
+            let header: Bytes = import_header(src,table,d,read16(index,8));
+            if byte_len(ir) != 0 || byte_len(header) == 0 { bytes(0x) } else {
+                state(cursor+11,count,old_f,byte_concat(old_im,header),old_e,old_b,old_entry)
+            }
+        } else {
+            if byte_len(ir) == 0 { bytes(0x) } else {
+                if id == 0 {
+                    if byte_len(old_entry) != 0 { bytes(0x) } else { state(cursor+11,count,old_f,old_im,old_e,old_b,ir) }
+                } else {
+                    let exports: Bytes = if kind == 1 { add_export(src,table,d,old_e) } else { old_e };
+                    if kind == 1 && byte_len(exports) == 0 { bytes(0x) } else {
+                        state(cursor+11,count+if kind == 1 { 1 } else { 0 },byte_concat(old_f,function_header(table,d)),old_im,exports,byte_concat(old_b,ir),old_entry)
+                    }
+                }
+            }
+        }
+    }
+}
+pub fn assemble_result(index: Bytes,s: Bytes) -> Bytes {
+    if byte_len(s) < 13 || read16(s,0) != byte_len(index) || 12+read16(s,4)+read16(s,6)+read16(s,8)+read16(s,10) >= byte_len(s) { bytes(0x) } else {
+        let data: Bytes = byte_concat(byte_concat(bytes(0x0000),byte_slice(index,8,10)),byte_concat(byte_concat(bytes(0x0000),byte_slice(index,10,12)),byte_concat(bytes(0x0000),byte_slice(s,2,4))));
+        byte_concat(output.package_record(0,data),byte_slice(s,12,byte_len(s)))
+    }
+}
+fn main() -> Int { 0 }

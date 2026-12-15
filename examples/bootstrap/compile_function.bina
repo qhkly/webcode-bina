@@ -1,0 +1,92 @@
+import syntax.parse_expression_v6(tokens: Bytes,state: Bytes) -> Bytes;
+import lowering.lower_resume(table: Bytes,ast: Bytes,src: Bytes,params: Bytes,globals: Bytes,previous: Bytes) -> Bytes;
+import lowering.lower_result(r: Bytes,expected: Int,params: Bytes) -> Bytes;
+fn read16(b: Bytes,i: Int) -> Int { byte_at(b,i)*256+byte_at(b,i+1) }
+fn quotient256(n: Int) -> Int {
+    let a: Int = if n >= 32768 { 128 } else { 0 };
+    let b: Int = a+if n-a*256 >= 16384 { 64 } else { 0 };
+    let c: Int = b+if n-b*256 >= 8192 { 32 } else { 0 };
+    let d: Int = c+if n-c*256 >= 4096 { 16 } else { 0 };
+    let e: Int = d+if n-d*256 >= 2048 { 8 } else { 0 };
+    let f: Int = e+if n-e*256 >= 1024 { 4 } else { 0 };
+    let g: Int = f+if n-f*256 >= 512 { 2 } else { 0 };
+    g+if n-g*256 >= 256 { 1 } else { 0 }
+}
+fn word(n: Int) -> Bytes {
+    let q: Int = quotient256(n);
+    byte_push(byte_push(bytes(0x),q),n-q*256)
+}
+
+
+fn at(t: Bytes,i: Int) -> Int { if i*9 < byte_len(t) { byte_at(t,i*9) } else { 0 } }
+fn codes_step(body: Bytes,s: Bytes) -> Bytes {
+    let i: Int = byte_len(s);
+    let c: Int = at(body,i);
+    byte_push(s,if c >= 88 && c <= 90 { 89 } else {
+        if c >= 16 && c <= 18 { 87 } else {
+            if c == 83 || ((c == 86 || c == 81) && at(body,i+1) == 40) { 67 } else { c }
+        }
+    })
+}
+fn span(table: Bytes,i: Int) -> Bytes { byte_slice(table,i*9+1,i*9+5) }
+fn name(src: Bytes,table: Bytes,i: Int) -> Bytes {
+    let p: Bytes = span(table,i);
+    byte_slice(src,read16(p,0),read16(p,2))
+}
+fn duplicate(src: Bytes,table: Bytes,first: Int,n: Int) -> Bool {
+    let i: Int = while i: Int = 0; i < n && name(src,table,first+4*i) != name(src,table,first+4*n) { i+1 };
+    i < n
+}
+fn params(src: Bytes,table: Bytes,d: Bytes) -> Bytes {
+    let first: Int = read16(d,0)+2;
+    let count: Int = byte_at(d,6);
+    while s: Bytes = bytes(0x01); byte_len(s) > 0 && byte_len(s) < 1+11*count {
+        let n: Int = while n: Int = 0; 1+11*n < byte_len(s) { n+1 };
+        let i: Int = first+4*n;
+        if duplicate(src,table,first,n) { bytes(0x) } else {
+            byte_concat(s,byte_concat(byte_concat(bytes(0xffff),span(table,i)),byte_concat(word(n+1),byte_push(bytes(0x0000),at(table,i+2)-88))))
+        }
+    }
+}
+fn parse_phase(body: Bytes,s: Bytes) -> Bytes {
+    let n: Int = read16(s,1);
+    let codes: Bytes = byte_slice(s,3,3+n);
+    let ast: Bytes = syntax.parse_expression_v6(codes,byte_slice(s,3+n,byte_len(s)));
+    if byte_len(ast) == 0 { ast } else {
+        if byte_at(ast,0) == 2 {
+            byte_concat(bytes(0x02),byte_concat(word(byte_len(ast)),ast))
+        } else { byte_concat(byte_slice(s,0,3+n),ast) }
+    }
+}
+fn lower_phase(src: Bytes,table: Bytes,body: Bytes,d: Bytes,globals: Bytes,s: Bytes) -> Bytes {
+    let n: Int = read16(s,1);
+    let ast: Bytes = byte_slice(s,3,3+n);
+    let p: Bytes = params(src,table,d);
+    if byte_len(p) == 0 { p } else {
+        let env: Bytes = byte_slice(p,1,byte_len(p));
+        let r: Bytes = lowering.lower_resume(body,ast,src,env,globals,byte_slice(s,3+n,byte_len(s)));
+        if byte_len(r) == 0 { r } else {
+            if read16(r,0) >= n {
+                let result: Bytes = lowering.lower_result(r,byte_at(d,7),env);
+                if byte_len(result) == 0 { result } else { byte_concat(bytes(0x03),result) }
+            } else { byte_concat(byte_slice(s,0,3+n),r) }
+        }
+    }
+}
+pub fn function_resume(src: Bytes,table: Bytes,d: Bytes,globals: Bytes,previous: Bytes) -> Bytes {
+    if byte_len(d) != 11 || byte_at(d,8) == 2 || read16(d,2) >= read16(d,4) || read16(d,4)*9 > byte_len(table) { bytes(0x) } else {
+        let body: Bytes = byte_slice(table,read16(d,2)*9,read16(d,4)*9);
+        let s: Bytes = if byte_len(previous) == 0 { bytes(0x00) } else { previous };
+        let phase: Int = byte_at(s,0);
+        if phase == 0 {
+            let old: Bytes = byte_slice(s,1,byte_len(s));
+            let out: Bytes = while codes: Bytes = old; byte_len(codes)*9 < byte_len(body) && byte_len(codes) < byte_len(old)+32 { codes_step(body,codes) };
+            if byte_len(out)*9 == byte_len(body) { byte_concat(bytes(0x01),byte_concat(word(byte_len(out)),out)) } else { byte_concat(bytes(0x00),out) }
+        } else {
+            if phase == 1 { parse_phase(body,s) } else {
+                if phase == 2 { lower_phase(src,table,body,d,globals,s) } else { if phase == 3 { s } else { bytes(0x) } }
+            }
+        }
+    }
+}
+fn main() -> Int { 0 }

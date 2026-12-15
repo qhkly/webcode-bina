@@ -621,3 +621,34 @@ A deliberately altered addition result (Bool instead of Int) causes
 the parent let initializer check to reject the program. A missing
 export and malformed result are rejected. This does not yet establish
 independent Bina compiler self-hosting.
+
+
+### Bina-owned canonical compiler identities
+
+compile_package_with_bina_ids uses the trusted canonical_ids.bina
+policy instead of reference identity allocation and lookup in actual
+checked package generation. The policy receives an eight-byte opaque
+original ID, a bounded state (next 64-bit little-endian ID followed
+by 16-byte old/new binding pairs), and an enter/lookup/leave event.
+It returns the selected ID and updated state, or rejects the event.
+The host checks response framing and nonzero identities, detects
+global identity collisions, and preserves existing resource limits.
+The Bina path has its own bounded byte-state/VM budget; exceeding it
+is an error rather than a reference fallback.
+
+Bina chooses canonical IDs for functions/imports/exports, call
+targets, parameters and lexical declarations/references. Scope exit
+does not recycle canonical identities. Full-width source IDs are
+opaque bytes, avoiding signed integer truncation. The reference
+package encoder retains its original numbering behavior; both paths
+share the host structural traversal and BINAIR01 byte writer.
+
+Tests cover nested scopes, missing/duplicate identities, invalid
+state, 64-bit carry and overflow, real packages with imports and
+exports, and package reload. A changed Bina allocator changes
+actual artifact bytes while preserving execution. Three generations
+rebuild the scanner, parser, type policy and identity policy, compare
+packages with the reference and previous generation, and run the
+order/HTTP examples from reloaded packages. Host graph construction,
+structural traversal, type annotations, IR layout/serialization and
+native code generation remain; this is not complete self-hosting.

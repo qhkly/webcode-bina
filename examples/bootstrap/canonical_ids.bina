@@ -1,0 +1,45 @@
+fn advance(id: Bytes) -> Bytes {
+    let pos: Int = while i: Int = 0; i < 8 && byte_at(id,i) == 255 { i+1 };
+    if pos == 8 { bytes(0x) } else {
+        let zeros: Bytes = byte_slice(bytes(0x0000000000000000),0,pos);
+        byte_concat(byte_push(zeros,byte_at(id,pos)+1),byte_slice(id,pos+1,8))
+    }
+}
+fn valid_state(state: Bytes) -> Bool {
+    let size: Int = byte_len(state);
+    if size < 8 || size > 65512 { false } else {
+        let end: Int = while i: Int = size; i > 8 { i-16 };
+        end == 8 && byte_slice(state,0,8) != bytes(0x0000000000000000)
+    }
+}
+fn find_id(old: Bytes, state: Bytes) -> Int {
+    let end: Int = while pos: Int = byte_len(state);
+        pos > 8 && byte_slice(state,pos-16,pos-8) != old { pos-16 };
+    if end > 8 { end-16 } else { 0-1 }
+}
+pub fn canonical_step(kind: Int, old: Bytes, state: Bytes) -> Bytes {
+    if byte_len(old) != 8 || old == bytes(0x0000000000000000) || valid_state(state) == false { bytes(0x) } else {
+        let found: Int = find_id(old,state);
+        if kind == 0 {
+            if found >= 0 { bytes(0x) } else {
+                let id: Bytes = byte_slice(state,0,8);
+                let next: Bytes = advance(id);
+                if byte_len(next) == 0 { bytes(0x) } else {
+                    byte_concat(byte_concat(id,next),byte_concat(byte_slice(state,8,byte_len(state)),byte_concat(old,id)))
+                }
+            }
+        } else {
+            if found < 0 { bytes(0x) } else {
+                let id: Bytes = byte_slice(state,found+8,found+16);
+                if kind == 1 { byte_concat(id,state) } else {
+                    if kind == 2 && found+16 == byte_len(state) {
+                        byte_concat(id,byte_slice(state,0,found))
+                    } else { bytes(0x) }
+                }
+            }
+        }
+    }
+}
+fn main() -> Bytes {
+    canonical_step(0,bytes(0x2a00000000000000),bytes(0x0100000000000000))
+}

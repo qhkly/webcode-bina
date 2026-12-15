@@ -355,6 +355,11 @@ pub const COMPILED_MAGIC: &[u8; 8] = b"BINAIR01";
 pub fn compile_package(program: &Program) -> R<Vec<u8>> {
     compiled::encode(&program.0)
 }
+/// Use a trusted Bina identity allocator/resolver during actual checked
+/// package generation. Graph traversal and byte serialization remain host.
+pub fn compile_package_with_bina_ids(program: &Program, policy: &Program) -> R<Vec<u8>> {
+    compiled::encode_with_ids(&program.0, Some(policy))
+}
 pub fn load_compiled_package(bytes: &[u8]) -> R<Program> {
     Ok(Program(compiled::decode(bytes)?))
 }

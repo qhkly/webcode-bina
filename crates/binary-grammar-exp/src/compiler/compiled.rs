@@ -157,89 +157,133 @@ impl Writer {
         Ok(())
     }
 }
+// The alternate compiler owns identity allocation, lookup, and scope exit.
+// Rust transports opaque 64-bit graph IDs and validates reply framing.
+enum CanonicalIds<'a> {
+    Reference { ids: BTreeMap<NodeId, NodeId>, next: u64 },
+    Bina { policy: &'a super::Program, state: super::Bytes },
+}
+impl<'a> CanonicalIds<'a> {
+    fn new(policy: Option<&'a super::Program>) -> R<Self> {
+        Ok(match policy {
+            Some(policy) => Self::Bina { policy, state: super::Bytes::new(&1u64.to_le_bytes())? },
+            None => Self::Reference { ids: BTreeMap::new(), next: 1 },
+        })
+    }
+    fn step(&mut self, kind: i64, old: NodeId) -> R<NodeId> {
+        match self {
+            Self::Reference { ids, next } => match kind {
+                0 => {
+                    let id = NodeId(*next);
+                    *next = next.checked_add(1).ok_or("IR identity overflow")?;
+                    if ids.insert(old,id).is_some() { return Err("duplicate IR identity".into()); }
+                    Ok(id)
+                }
+                1 => ids.get(&old).copied().ok_or("missing canonical identity".into()),
+                2 => ids.remove(&old).ok_or("missing canonical identity".into()),
+                _ => Err("invalid canonical event".into()),
+            },
+            Self::Bina { policy, state } => {
+                let result = policy.call_export("canonical_step", &[
+                    Val::Int(kind),
+                    Val::Bytes(super::Bytes::new(&old.0.to_le_bytes())?),
+                    Val::Bytes(state.clone()),
+                ])?;
+                let Val::Bytes(reply) = result else { return Err("invalid Bina canonical reply".into()); };
+                let reply = reply.as_slice();
+                let expected = match kind {
+                    0 => state.as_slice().len().checked_add(24),
+                    1 => state.as_slice().len().checked_add(8),
+                    2 => state.as_slice().len().checked_sub(8),
+                    _ => None,
+                }.ok_or("invalid Bina canonical event")?;
+                if reply.len() != expected || reply.len() < 16 || (reply.len()-16)%16 != 0 {
+                    return Err("invalid Bina canonical reply".into());
+                }
+                let id = u64::from_le_bytes(reply[..8].try_into().unwrap());
+                if id == 0 { return Err("invalid Bina canonical identity".into()); }
+                *state = super::Bytes::new(&reply[8..])?;
+                Ok(NodeId(id))
+            }
+        }
+    }
+}
+fn normalize(e: &mut Expr, globals: &mut CanonicalIds<'_>, locals: &mut CanonicalIds<'_>) -> R<()> {
+    match e {
+        Expr::Located(_, expr) => normalize(expr, globals, locals)?,
+        Expr::Ref(id, _) => *id = locals.step(1,*id)?,
+        Expr::Call(id, _, args) => {
+            *id = globals.step(1,*id)?;
+            for a in args { normalize(a, globals, locals)?; }
+        }
+        Expr::Let(id, a, b) => {
+            normalize(a, globals, locals)?;
+            let old = *id;
+            *id = locals.step(0,old)?;
+            normalize(b, globals, locals)?;
+            locals.step(2,old)?;
+        }
+        Expr::While(id, init, condition, step) => {
+            normalize(init, globals, locals)?;
+            let old = *id;
+            *id = locals.step(0,old)?;
+            normalize(condition, globals, locals)?;
+            normalize(step, globals, locals)?;
+            locals.step(2,old)?;
+        }
+        Expr::Bin(_, a, b) => {
+            normalize(a, globals, locals)?;
+            normalize(b, globals, locals)?;
+        }
+        Expr::If(c, a, b) | Expr::ByteSlice(c, a, b) => {
+            normalize(c, globals, locals)?;
+            normalize(a, globals, locals)?;
+            normalize(b, globals, locals)?;
+        }
+        Expr::ByteLen(a) => normalize(a, globals, locals)?,
+        Expr::Lit(_) => {}
+    }
+    Ok(())
+}
 pub(super) fn encode(p: &Executable) -> R<Vec<u8>> {
+    encode_with_ids(p,None)
+}
+pub(super) fn encode_with_ids(p: &Executable, policy: Option<&super::Program>) -> R<Vec<u8>> {
     if p.functions.len() + p.imports.len() > MAX_FUNCTIONS {
         return Err("IR function limit".into());
     }
-    // Normalize call IDs so the compiled artifact does not expose graph IDs.
+    if let Some(policy) = policy {
+        if !policy.exports().iter().any(|f| f.name == "canonical_step") {
+            return Err("Bina canonical identity policy unavailable".into());
+        }
+    }
     let mut p = p.clone();
-    let ids: BTreeMap<_, _> = p
-        .functions
-        .keys()
-        .chain(p.imports.keys())
-        .enumerate()
-        .map(|(i, id)| (*id, NodeId(i as u64 + 1)))
-        .collect();
-    p.main.remap_calls(&ids)?;
+    let function_count = p.functions.len();
+    let import_count = p.imports.len();
+    let mut globals = CanonicalIds::new(policy)?;
+    for id in p.functions.keys().chain(p.imports.keys()) {
+        globals.step(0,*id)?;
+    }
+    normalize(&mut p.main, &mut globals, &mut CanonicalIds::new(policy)?)?;
     p.functions = std::mem::take(&mut p.functions)
         .into_iter()
         .map(|(id, mut f)| {
-            f.body.remap_calls(&ids)?;
-            Ok((ids[&id], f))
+            let id = globals.step(1,id)?;
+            let mut locals = CanonicalIds::new(policy)?;
+            for (id, _) in &mut f.params { *id = locals.step(0,*id)?; }
+            normalize(&mut f.body, &mut globals, &mut locals)?;
+            Ok((id, f))
         })
         .collect::<R<_>>()?;
     p.imports = std::mem::take(&mut p.imports)
         .into_iter()
-        .map(|(id, i)| (ids[&id], i))
-        .collect();
-    for id in p.exports.values_mut() {
-        *id = ids[id];
+        .map(|(id, i)| Ok((globals.step(1,id)?, i)))
+        .collect::<R<_>>()?;
+    if p.functions.len() != function_count || p.imports.len() != import_count
+        || p.functions.keys().any(|id| p.imports.contains_key(id)) {
+        return Err("canonical function identity collision".into());
     }
-    // Lexical identities are private to each function. Normalize them too.
-    fn normalize(e: &mut Expr, env: &mut BTreeMap<NodeId, NodeId>, next: &mut u64) -> R<()> {
-        match e {
-            Expr::Located(_, expr) => normalize(expr, env, next)?,
-            Expr::Ref(id, _) => *id = *env.get(id).ok_or("missing lexical binding")?,
-            Expr::Call(_, _, args) => {
-                for a in args {
-                    normalize(a, env, next)?;
-                }
-            }
-            Expr::Let(id, a, b) => {
-                normalize(a, env, next)?;
-                let old = *id;
-                *id = NodeId(*next);
-                *next += 1;
-                env.insert(old, *id);
-                normalize(b, env, next)?;
-                env.remove(&old);
-            }
-            Expr::While(id, init, condition, step) => {
-                normalize(init, env, next)?;
-                let old = *id;
-                *id = NodeId(*next);
-                *next += 1;
-                env.insert(old, *id);
-                normalize(condition, env, next)?;
-                normalize(step, env, next)?;
-                env.remove(&old);
-            }
-            Expr::Bin(_, a, b) => {
-                normalize(a, env, next)?;
-                normalize(b, env, next)?;
-            }
-            Expr::If(c, a, b) | Expr::ByteSlice(c, a, b) => {
-                normalize(c, env, next)?;
-                normalize(a, env, next)?;
-                normalize(b, env, next)?;
-            }
-            Expr::ByteLen(a) => normalize(a, env, next)?,
-            Expr::Lit(_) => {}
-        }
-        Ok(())
-    }
-    normalize(&mut p.main, &mut BTreeMap::new(), &mut 1)?;
-    for f in p.functions.values_mut() {
-        let mut env = BTreeMap::new();
-        let mut next = 1;
-        for (id, _) in &mut f.params {
-            let old = *id;
-            *id = NodeId(next);
-            next += 1;
-            env.insert(old, *id);
-        }
-        normalize(&mut f.body, &mut env, &mut next)?;
-    }
+    for id in p.exports.values_mut() { *id = globals.step(1,*id)?; }
     let mut w = Writer(COMPILED_MAGIC.to_vec());
     w.u32(p.functions.len())?;
     w.u32(p.imports.len())?;

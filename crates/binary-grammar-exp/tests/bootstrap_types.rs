@@ -119,6 +119,8 @@ fn three_generations_with_type_policy() -> Result<(), String> {
     let mut scanner = compiler::check_source(&scan)?;
     let mut parser = compiler::check_source(STREAM)?;
     let mut policy = compiler::check_source(TYPES)?;
+    let ids_source = include_str!("../../../examples/bootstrap/canonical_ids.bina");
+    let mut ids = compiler::check_source(ids_source)?;
     let mut previous = None;
     for generation in 1..=3 {
         let rebuild = |source: &str| -> Result<Vec<u8>, String> {
@@ -126,13 +128,16 @@ fn three_generations_with_type_policy() -> Result<(), String> {
             assert!(report.no_reference_fallback() && report.no_reference_name_lookup());
             assert!(checks > 0);
             assert!(report.bina_result_types > 0);
-            compiler::compile_package(&checked)
+            let actual = compiler::compile_package_with_bina_ids(&checked, &ids)?;
+            assert_eq!(actual, compiler::compile_package(&checked)?);
+            Ok(actual)
         };
-        let next = (rebuild(&scan)?, rebuild(STREAM)?, rebuild(TYPES)?);
+        let next = (rebuild(&scan)?, rebuild(STREAM)?, rebuild(TYPES)?, rebuild(ids_source)?);
         if let Some(ref old) = previous { assert_eq!(old, &next, "generation {generation}"); }
         scanner = compiler::load_compiled_package(&next.0)?;
         parser = compiler::load_compiled_package(&next.1)?;
         policy = compiler::load_compiled_package(&next.2)?;
+        ids = compiler::load_compiled_package(&next.3)?;
         previous = Some(next);
     }
     for (source, expected) in [
@@ -144,7 +149,9 @@ fn three_generations_with_type_policy() -> Result<(), String> {
         assert!(report.no_reference_fallback() && report.no_reference_name_lookup());
         assert!(checks > 0);
             assert!(report.bina_result_types > 0);
-        assert_eq!(program.run()?, expected);
+        let package = compiler::compile_package_with_bina_ids(&program, &ids)?;
+        assert_eq!(package, compiler::compile_package(&program)?);
+        assert_eq!(compiler::load_compiled_package(&package)?.run()?, expected);
     }
     Ok(())
 }

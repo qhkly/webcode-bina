@@ -17,9 +17,15 @@ fn name(src: Bytes, span: Bytes) -> Bytes {
 }
 fn span(table: Bytes,i: Int) -> Bytes { byte_slice(table,i*9+1,i*9+5) }
 fn id64(id: Int) -> Bytes { byte_concat(bytes(0x000000000000),word(id)) }
+fn qualified(src: Bytes,key: Bytes) -> Bytes {
+    let first: Bytes = name(src,byte_slice(key,0,4));
+    if byte_slice(key,4,8) == bytes(0x00000000) { first } else {
+        byte_concat(byte_concat(first,bytes(0x2e)),name(src,byte_slice(key,4,8)))
+    }
+}
 fn global_find(src: Bytes,globals: Bytes,target: Bytes) -> Int {
-    let p: Int = while i: Int = 0; i < byte_len(globals) && name(src,byte_slice(globals,i,i+4)) != target {
-        i+7+byte_at(globals,i+5)
+    let p: Int = while i: Int = 0; i < byte_len(globals) && qualified(src,byte_slice(globals,i,i+8)) != target {
+        i+11+byte_at(globals,i+9)
     };
     if p == byte_len(globals) { 0-1 } else { p }
 }
@@ -42,12 +48,12 @@ fn gather_args(s: Bytes,count: Int,expected: Bytes,i: Int) -> Bytes {
     }
 }
 pub fn call_finish(src: Bytes,table: Bytes,globals: Bytes,s: Bytes,i: Int) -> Bytes {
-    let pos: Int = global_find(src,globals,name(src,span(table,i)));
+    let pos: Int = global_find(src,globals,qualified(src,byte_slice(table,i*9+1,i*9+9)));
     if pos < 0 { bytes(0x) } else {
-        let count: Int = byte_at(globals,pos+5);
-        let t: Int = byte_at(globals,pos+6);
-        let id: Int = byte_at(globals,pos+4);
-        let args: Bytes = gather_args(s,count,byte_slice(globals,pos+7,pos+7+count),i);
+        let count: Int = byte_at(globals,pos+9);
+        let t: Int = byte_at(globals,pos+10);
+        let id: Int = byte_at(globals,pos+8);
+        let args: Bytes = gather_args(s,count,byte_slice(globals,pos+11,pos+11+count),i);
         if byte_len(args) == 0 { args } else {
             let end: Int = 3+read16(args,1);
             let base: Bytes = byte_slice(args,3,end);
@@ -61,7 +67,7 @@ pub fn comma_ok(table: Bytes,s: Bytes,i: Int) -> Bool {
         if byte_at(table,(i+1)*9) != 41 { true } else {
             let marker: Bytes = while stack: Bytes = s; byte_len(stack) >= 3 && ty(stack) != 3 { rest(stack) };
             byte_len(marker) >= 3 && byte_len(ir(marker)) == 2 && read16(ir(marker),0)*9 < byte_len(table)
-                && byte_at(table,read16(ir(marker),0)*9) == 86
+                && (byte_at(table,read16(ir(marker),0)*9) == 86 || byte_at(table,read16(ir(marker),0)*9) == 81)
         }
     }
 }

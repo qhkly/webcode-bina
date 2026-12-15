@@ -100,7 +100,7 @@ fn bytes_code(t: Bytes) -> Int {
     }
 }
 fn local_code(t: Bytes) -> Int {
-    if t == bytes(0x707562) { 80 } else {
+    if t == bytes(0x707562) { 80 } else { if t == bytes(0x696d706f7274) { 79 } else { if t == bytes(0x2e) { 46 } else {
     if t == bytes(0x6c6574) { 68 } else {
         if t == bytes(0x7768696c65) { 74 } else {
             if t == bytes(0x3a) { 58 } else {
@@ -113,6 +113,8 @@ fn local_code(t: Bytes) -> Int {
                 }
             }
         }
+    }
+    }
     }
     }
 }
@@ -147,6 +149,23 @@ fn scan_step(src: Bytes,s: Bytes) -> Bytes {
         }
     }
 }
+fn qualify(table: Bytes) -> Bytes {
+    let result: Bytes = while s: Bytes = bytes(0x0000); byte_len(s) > 0 && read16(s,0) < byte_len(table) {
+        let i: Int = read16(s,0);
+        let c: Int = byte_at(table,i);
+        let dot: Bool = i+9 < byte_len(table) && byte_at(table,i+9) == 46;
+        let out: Bytes = byte_slice(s,2,byte_len(s));
+        if dot {
+            if c != 86 || i+27 > byte_len(table) || byte_at(table,i+18) != 86 { bytes(0x) } else {
+                let q: Bytes = byte_concat(byte_push(bytes(0x),81),byte_concat(byte_slice(table,i+1,i+5),byte_slice(table,i+19,i+23)));
+                byte_concat(word(i+27),byte_concat(out,q))
+            }
+        } else {
+            if c == 46 { bytes(0x) } else { byte_concat(word(i+9),byte_concat(out,byte_slice(table,i,i+9))) }
+        }
+    };
+    if byte_len(result) == 0 { result } else { byte_slice(result,2,byte_len(result)) }
+}
 pub fn scan_body(src: Bytes) -> Bytes {
     if byte_len(src) == 0 || byte_len(src) > 512 { bytes(0x) } else {
         let r: Bytes = while s: Bytes = bytes(0x0000ffff);
@@ -174,6 +193,6 @@ fn compile_table(table: Bytes,expected: Int,src: Bytes) -> Bytes {
 }
 pub fn compile_body(src: Bytes,expected: Int) -> Bytes { compile_table(scan_body(src),expected,src) }
 pub fn compile_source(src: Bytes) -> Bytes {
-    module.compile_module(scan_body(src),src)
+    module.compile_module(qualify(scan_body(src)),src)
 }
-fn main() -> Bytes { compile_source(byte_concat(byte_concat(byte_concat(byte_concat(bytes(0x666e2067726f7728623a4279746573292d3e42797465737b),bytes(0x7768696c65206e3a42797465733d623b627974655f6c656e)),bytes(0x286e293c347b627974655f70757368286e2c323535297d7d)),bytes(0x20666e206d61696e28292d3e42797465737b67726f772862)),bytes(0x79746573283078303129297d))) }
+fn main() -> Bytes { compile_source(byte_concat(byte_concat(byte_concat(byte_concat(byte_concat(bytes(0x696d706f7274206c69622e67657428292d3e42797465733b),bytes(0x2070756220666e2067726f7728623a4279746573292d3e42)),bytes(0x797465737b7768696c65206e3a42797465733d623b627974)),bytes(0x655f6c656e286e293c347b627974655f70757368286e2c32)),bytes(0x3535297d7d20666e206d61696e28292d3e42797465737b67)),bytes(0x726f77286c69622e6765742829297d))) }

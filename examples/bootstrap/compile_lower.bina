@@ -224,8 +224,8 @@ fn event(src: Bytes,table: Bytes,globals: Bytes,s: Bytes,k: Int,i: Int) -> Bytes
         let env: Bytes = byte_slice(s,4,end);
         let stack: Bytes = byte_slice(s,end,byte_len(s));
         let c: Int = byte_at(table,i*9);
-        if k == 1 && c == 86 { state(next,env,push(stack,3,word(i))) } else {
-        if k == 4 && c == 86 {
+        if k == 1 && (c == 86 || c == 81) { state(next,env,push(stack,3,word(i))) } else {
+        if k == 4 && (c == 86 || c == 81) {
             let out: Bytes = calls.call_finish(src,table,globals,stack,i);
             if byte_len(out) == 0 { out } else { state(next,env,out) }
         } else {

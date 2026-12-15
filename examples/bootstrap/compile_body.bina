@@ -4,7 +4,16 @@ import syntax.parse_expression_v6(tokens: Bytes, state: Bytes) -> Bytes;
 import lowering.lower_body(table: Bytes, ast: Bytes, expected: Int, src: Bytes) -> Bytes;
 
 fn read16(b: Bytes,i: Int) -> Int { byte_at(b,i)*256+byte_at(b,i+1) }
-fn quotient256(n: Int) -> Int { while q: Int = 0; (q+1)*256 <= n { q+1 } }
+fn quotient256(n: Int) -> Int {
+    let a: Int = if n >= 32768 { 128 } else { 0 };
+    let b: Int = a+if n-a*256 >= 16384 { 64 } else { 0 };
+    let c: Int = b+if n-b*256 >= 8192 { 32 } else { 0 };
+    let d: Int = c+if n-c*256 >= 4096 { 16 } else { 0 };
+    let e: Int = d+if n-d*256 >= 2048 { 8 } else { 0 };
+    let f: Int = e+if n-e*256 >= 1024 { 4 } else { 0 };
+    let g: Int = f+if n-f*256 >= 512 { 2 } else { 0 };
+    g+if n-g*256 >= 256 { 1 } else { 0 }
+}
 fn word(n: Int) -> Bytes {
     let q: Int = quotient256(n);
     byte_push(byte_push(bytes(0x),q),n-q*256)
@@ -149,9 +158,9 @@ fn scan_step(src: Bytes,s: Bytes) -> Bytes {
         }
     }
 }
-fn qualify(table: Bytes) -> Bytes {
-    let result: Bytes = while s: Bytes = bytes(0x0000); byte_len(s) > 0 && read16(s,0) < byte_len(table) {
-        let i: Int = read16(s,0);
+fn qualify_step(table: Bytes,s: Bytes) -> Bytes {
+    let i: Int = read16(s,0);
+    if i+9 > byte_len(table) { bytes(0x) } else {
         let c: Int = byte_at(table,i);
         let dot: Bool = i+9 < byte_len(table) && byte_at(table,i+9) == 46;
         let out: Bytes = byte_slice(s,2,byte_len(s));
@@ -163,8 +172,42 @@ fn qualify(table: Bytes) -> Bytes {
         } else {
             if c == 46 { bytes(0x) } else { byte_concat(word(i+9),byte_concat(out,byte_slice(table,i,i+9))) }
         }
+    }
+}
+fn qualify(table: Bytes) -> Bytes {
+    let result: Bytes = while s: Bytes = bytes(0x0000); byte_len(s) > 0 && read16(s,0) < byte_len(table) {
+        qualify_step(table,s)
     };
     if byte_len(result) == 0 { result } else { byte_slice(result,2,byte_len(result)) }
+}
+pub fn scan_resume(src: Bytes,previous: Bytes) -> Bytes {
+    let n: Int = byte_len(src);
+    let s: Bytes = if byte_len(previous) == 0 { bytes(0x0000ffff) } else { previous };
+    if n == 0 || n > 65534 || byte_len(s) < 4 || byte_len(s) > 36868 { bytes(0x) } else {
+        let offset: Int = read16(s,0);
+        let pending: Int = read16(s,2);
+        if offset > n || (pending != 65535 && pending >= offset) { bytes(0x) } else {
+            let result: Bytes = while r: Bytes = s;
+                byte_len(r) != 0 && read16(r,0) < n && read16(r,0) < offset+16 && byte_len(r) <= 36868 {
+                scan_step(src,r)
+            };
+            if byte_len(result) == 0 || byte_len(result) > 36868 { bytes(0x) } else {
+                if read16(result,0) == n && read16(result,2) != 65535 { bytes(0x) } else { result }
+            }
+        }
+    }
+}
+pub fn qualify_resume(table: Bytes,previous: Bytes) -> Bytes {
+    let s: Bytes = if byte_len(previous) == 0 { bytes(0x0000) } else { previous };
+    if byte_len(table) > 36864 || byte_len(s) < 2 || byte_len(s) > 36866 { bytes(0x) } else {
+        let offset: Int = read16(s,0);
+        if offset > byte_len(table) || byte_len(s)-2 > offset { bytes(0x) } else {
+            while r: Bytes = s;
+                byte_len(r) != 0 && read16(r,0) < byte_len(table) && read16(r,0) < offset+144 {
+                qualify_step(table,r)
+            }
+        }
+    }
 }
 pub fn scan_body(src: Bytes) -> Bytes {
     if byte_len(src) == 0 || byte_len(src) > 512 { bytes(0x) } else {

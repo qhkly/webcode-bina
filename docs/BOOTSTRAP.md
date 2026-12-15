@@ -892,3 +892,39 @@ resumable compilation, not by claiming full compiler self-hosting.
 The ten compiler modules have not yet been compiled from their
 own source by the direct compiler. Authorized file IO and independent
 stage1 -> stage2 -> stage3 self-compilation remain outstanding.
+
+
+### Resumable direct compiler scanning
+
+The direct compiler exposes scan_resume(source, previous) and
+qualify_resume(raw_table, previous). An empty previous value starts
+the corresponding phase; an empty result signals failure. Otherwise
+scan state contains a big-endian 16-bit source cursor, a pending word
+start (65535 means none), and the accumulated nine-byte token records.
+Completion is cursor == source length with no pending word.
+Qualification state contains a 16-bit raw-table cursor and accumulated
+qualified records; completion is cursor == raw-table length.
+
+Each scan invocation advances through at most sixteen source-byte
+positions before stopping (a word chunk may cross the stop boundary).
+Qualification advances through at most sixteen record positions before
+stopping (a qualified name can consume three records). These transitions
+use Bina's existing lexer and token encodings, with the original VM
+fuel and depth guards. Offset encoding now uses eight bounded tests
+rather than a quotient loop proportional to the offset. The resumable
+scan accepts up to 65,534 source bytes and 4,096 raw tokens, within the
+existing Bytes capacity and seed token guard. State is an opaque
+continuation for a trusted caller, not an authenticated checkpoint
+or a general untrusted-state decoder; the same immutable source/table
+must be supplied at every step.
+
+Tests exercise real type_rules (575 tokens), parser_stream (2,520),
+compile_lower (3,810) and compile_body source files, including exact
+token counts and identifier/hex spans against the seed-hosted lexer,
+qualified names across resume boundaries, long identifiers and invalid
+syntax. Both original and reloaded compiler packages pass. Short
+inputs produce the same token table as the previous one-shot scanner.
+This does not yet remove the 512-byte/64-token limit of compile_source:
+the next stages need wider declaration indices and resumable
+declaration collection, per-function lowering and package assembly.
+The existing Node/Link and checked package formats are unchanged.

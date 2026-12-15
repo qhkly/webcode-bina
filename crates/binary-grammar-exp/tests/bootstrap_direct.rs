@@ -414,3 +414,92 @@ fn direct_imports_match_seed_and_link() -> Result<(),String> {
     std::fs::remove_dir_all(dir).unwrap();
     Ok(())
 }
+
+#[test]
+fn resumable_scan_accepts_real_compiler_sources() -> Result<(),String> {
+    let (p,dir)=linked();
+    let seed_scanner=compiler::check_source(&scanner_source())?;
+    let restored=compiler::load_compiled_package(&compiler::compile_package(&p)?)?;
+    let word=|v:&[u8],i:usize|u16::from_be_bytes([v[i],v[i+1]]) as usize;
+    for policy in [&p,&restored] {
+        for src in [
+            "fn main()->Int{let this_is_a_long_identifier_that_spans_chunks:Int=42;this_is_a_long_identifier_that_spans_chunks}",
+            "import lib . inc(x:Int)->Int; fn main()->Int{lib . inc(41)}",
+            include_str!("../../../examples/bootstrap/type_rules.bina"),
+            include_str!("../../../examples/bootstrap/parser_stream.bina"),
+            include_str!("../../../examples/bootstrap/compile_lower.bina"),
+            include_str!("../../../examples/bootstrap/compile_body.bina"),
+        ] {
+            let input=Val::Bytes(Bytes::new(src.as_bytes())?);
+            let tokens=compiler::source_tokens_with_bina_lexer(src,&seed_scanner)?;
+            let mut state=Bytes::new(&[])?;
+            let mut pos=0;
+            let mut rounds=0;
+            loop {
+                let Val::Bytes(next)=policy.call_export("scan_resume",&[input.clone(),Val::Bytes(state)])? else { return Err("expected Bytes".into()); };
+                let data=next.as_slice();
+                assert!(data.len()>=4,"scan rejected source at {pos}, length {}",src.len());
+                let end=word(data,0);
+                assert!(end>pos && end<=src.len() && end-pos<=31,"scan progress {pos}->{end}");
+                assert_eq!((data.len()-4)%9,0);
+                pos=end;
+                rounds+=1;
+                state=next;
+                if end==src.len() { break; }
+            }
+            assert_eq!(word(state.as_slice(),2),65535);
+            let table=&state.as_slice()[4..];
+            assert_eq!(table.len(),9*tokens.len(),"source length {}",src.len());
+            for (rec,tok) in table.chunks_exact(9).zip(&tokens) {
+                if rec[0]==86 || rec[0]==72 {
+                    assert_eq!(&src.as_bytes()[word(rec,1)..word(rec,3)],tok.as_bytes());
+                }
+            }
+            if src.len()>512 { assert!(rounds>16); }
+            if src.len()<=512 {
+                let Val::Bytes(old)=policy.call_export("scan_body",&[input.clone()])? else { return Err("expected Bytes".into()); };
+                assert_eq!(table,old.as_slice());
+            }
+            let raw=Val::Bytes(Bytes::new(table)?);
+            let mut q=Bytes::new(&[])?;
+            let mut cursor=0;
+            loop {
+                let Val::Bytes(next)=policy.call_export("qualify_resume",&[raw.clone(),Val::Bytes(q)])? else { return Err("expected Bytes".into()); };
+                let data=next.as_slice();
+                assert!(data.len()>=2,"qualify rejected at {cursor}");
+                let end=word(data,0);
+                assert!(end>cursor && end<=table.len() && end-cursor<=162);
+                cursor=end;
+                q=next;
+                if end==table.len() { break; }
+            }
+            let expected=tokens.iter().filter(|t|t.as_str()==".").count();
+            let qualified=&q.as_slice()[2..];
+            assert_eq!(qualified.len(),table.len()-expected*18);
+            assert_eq!(qualified.chunks_exact(9).filter(|r|r[0]==81).count(),expected);
+            for r in qualified.chunks_exact(9).filter(|r|r[0]==81) {
+                let a=&src[word(r,1)..word(r,3)];
+                let b=&src[word(r,5)..word(r,7)];
+                assert!(!a.is_empty() && !b.is_empty());
+                assert!(src[word(r,3)..word(r,5)].contains('.'));
+            }
+            eprintln!("resumable source {} bytes, {} tokens, {} scan steps",src.len(),tokens.len(),rounds);
+        }
+        for bad in ["fn main()->Int{1@2}","fn main()->Int{a..b()}"] {
+            let input=Val::Bytes(Bytes::new(bad.as_bytes())?);
+            let mut s=Bytes::new(&[])?;
+            loop {
+                let Val::Bytes(next)=policy.call_export("scan_resume",&[input.clone(),Val::Bytes(s)])? else { return Err("expected Bytes".into()); };
+                if next.as_slice().is_empty() { assert!(bad.contains('@')); break; }
+                if word(next.as_slice(),0)==bad.len() {
+                    let Val::Bytes(q)=policy.call_export("qualify_resume",&[Val::Bytes(Bytes::new(&next.as_slice()[4..])?),Val::Bytes(Bytes::new(&[])?)] )? else { return Err("expected Bytes".into()); };
+                    assert!(q.as_slice().is_empty());
+                    break;
+                }
+                s=next;
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    Ok(())
+}

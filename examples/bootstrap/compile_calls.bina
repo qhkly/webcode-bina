@@ -25,7 +25,7 @@ fn qualified(src: Bytes,key: Bytes) -> Bytes {
 }
 fn global_find(src: Bytes,globals: Bytes,target: Bytes) -> Int {
     let p: Int = while i: Int = 0; i < byte_len(globals) && qualified(src,byte_slice(globals,i,i+8)) != target {
-        i+11+byte_at(globals,i+9)
+        i+12+byte_at(globals,i+10)
     };
     if p == byte_len(globals) { 0-1 } else { p }
 }
@@ -50,10 +50,10 @@ fn gather_args(s: Bytes,count: Int,expected: Bytes,i: Int) -> Bytes {
 pub fn call_finish(src: Bytes,table: Bytes,globals: Bytes,s: Bytes,i: Int) -> Bytes {
     let pos: Int = global_find(src,globals,qualified(src,byte_slice(table,i*9+1,i*9+9)));
     if pos < 0 { bytes(0x) } else {
-        let count: Int = byte_at(globals,pos+9);
-        let t: Int = byte_at(globals,pos+10);
-        let id: Int = byte_at(globals,pos+8);
-        let args: Bytes = gather_args(s,count,byte_slice(globals,pos+11,pos+11+count),i);
+        let count: Int = byte_at(globals,pos+10);
+        let t: Int = byte_at(globals,pos+11);
+        let id: Int = read16(globals,pos+8);
+        let args: Bytes = gather_args(s,count,byte_slice(globals,pos+12,pos+12+count),i);
         if byte_len(args) == 0 { args } else {
             let end: Int = 3+read16(args,1);
             let base: Bytes = byte_slice(args,3,end);

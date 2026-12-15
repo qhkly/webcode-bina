@@ -12,12 +12,9 @@ fn scanner_source() -> String {
         without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
         include_str!("../../../examples/bootstrap/lexer_tokens.bina"))
 }
-fn linked() -> (Program, PathBuf) {
-    let dir=std::env::temp_dir().join(format!("bina-direct-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let mut store=PackageStore::open(&dir.join("cache")).unwrap();
-    let mut spec=String::from("BINA-LOCK 1\n");
-    for (name,src) in [
+const COMPILER_DEPS: &str = "root app driver\ndep driver lexer lexer\ndep driver assemble assemble\ndep assemble output output\ndep driver functions functions\ndep functions syntax syntax\ndep functions lowering lowering\ndep driver globals globals\ndep driver index index\ndep index syntax syntax\ndep driver syntax syntax\ndep driver lowering lowering\ndep driver module module\ndep module syntax syntax\ndep module declarations declarations\ndep declarations syntax syntax\ndep module lowering lowering\ndep module output output\ndep module exports exports\ndep exports output output\ndep lowering types types\ndep lowering output output\ndep lowering calls calls\ndep calls output output\n";
+fn compiler_sources() -> Vec<(&'static str,String)> {
+    vec![
         ("lexer", scanner_source()),
         ("syntax",include_str!("../../../examples/bootstrap/parser_stream.bina").to_owned()),
         ("types",include_str!("../../../examples/bootstrap/type_rules.bina").to_owned()),
@@ -28,8 +25,18 @@ fn linked() -> (Program, PathBuf) {
         ("declarations",include_str!("../../../examples/bootstrap/compile_declarations.bina").to_owned()),
         ("module",include_str!("../../../examples/bootstrap/compile_module.bina").to_owned()),
         ("index",include_str!("../../../examples/bootstrap/compile_index.bina").to_owned()),
+        ("globals",include_str!("../../../examples/bootstrap/compile_globals.bina").to_owned()),
+        ("functions",include_str!("../../../examples/bootstrap/compile_function.bina").to_owned()),
+        ("assemble",include_str!("../../../examples/bootstrap/compile_assemble.bina").to_owned()),
         ("driver",include_str!("../../../examples/bootstrap/compile_body.bina").to_owned()),
-    ] {
+    ]
+}
+fn linked() -> (Program, PathBuf) {
+    let dir=std::env::temp_dir().join(format!("bina-direct-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut store=PackageStore::open(&dir.join("cache")).unwrap();
+    let mut spec=String::from("BINA-LOCK 1\n");
+    for (name,src) in compiler_sources() {
         let path=dir.join(format!("{name}.bnet"));
         let graph=compiler::source_to_graph(&src).unwrap_or_else(|e|panic!("{name}: {e}"));
         let w=compiler::parse_graph(&graph).unwrap();
@@ -39,7 +46,7 @@ fn linked() -> (Program, PathBuf) {
         let hash=store.publish(&path).unwrap();
         spec.push_str(&format!("package {name} {name} 1.0.0 {hash}\n"));
     }
-    spec.push_str("root app driver\ndep driver lexer lexer\ndep driver index index\ndep index syntax syntax\ndep driver syntax syntax\ndep driver lowering lowering\ndep driver module module\ndep module syntax syntax\ndep module declarations declarations\ndep declarations syntax syntax\ndep module lowering lowering\ndep module output output\ndep module exports exports\ndep exports output output\ndep lowering types types\ndep lowering output output\ndep lowering calls calls\ndep calls output output\n");
+    spec.push_str(COMPILER_DEPS);
     let lock=PackageLock::parse(&spec).unwrap();
     std::fs::write(dir.join("bina.lock"),lock.encode().unwrap()).unwrap();
     let program=store.link(&lock,None,"app").unwrap();
@@ -141,7 +148,7 @@ fn native_direct_compiler_runs_without_source_or_package_store() -> Result<(),St
     drop(p);
     std::fs::remove_dir_all(cache).unwrap();
     std::fs::remove_file(lock).unwrap();
-    for name in ["lexer","syntax","types","output","calls","lowering","exports","declarations","module","index","driver"] {
+    for name in ["lexer","syntax","types","output","calls","lowering","exports","declarations","module","index","globals","functions","assemble","driver"] {
         std::fs::remove_file(dir.join(format!("{name}.bnet"))).unwrap();
     }
     let run=Command::new(&exe).current_dir(&dir).output().unwrap();
@@ -484,7 +491,7 @@ fn resumable_scan_accepts_real_compiler_sources() -> Result<(),String> {
                 assert!(!a.is_empty() && !b.is_empty());
                 assert!(src[word(r,3)..word(r,5)].contains('.'));
             }
-            verify_declaration_index(policy,qualified,&tokens)?;
+            verify_declaration_index(policy,src,qualified,&tokens)?;
             eprintln!("resumable source {} bytes, {} tokens, {} scan steps",src.len(),tokens.len(),rounds);
         }
         for bad in ["fn main()->Int{1@2}","fn main()->Int{a..b()}"] {
@@ -506,7 +513,7 @@ fn resumable_scan_accepts_real_compiler_sources() -> Result<(),String> {
     Ok(())
 }
 
-fn verify_declaration_index(policy:&Program,qualified:&[u8],raw:&[String])->Result<(),String> {
+fn verify_declaration_index(policy:&Program,src:&str,qualified:&[u8],raw:&[String])->Result<(),String> {
     let word=|v:&[u8],i:usize|u16::from_be_bytes([v[i],v[i+1]]) as usize;
     let mut tokens=Vec::new();
     let mut i=0;
@@ -591,6 +598,7 @@ fn verify_declaration_index(policy:&Program,qualified:&[u8],raw:&[String])->Resu
         assert!(data[13..].chunks_exact(11).any(|d|word(d,0)>255));
         assert!(rounds>16);
     }
+    verify_global_table(policy,src,qualified,&state)?;
     eprintln!("indexed {} tokens, {} declarations in {} bounded steps",tokens.len(),records,rounds);
     Ok(())
 }
@@ -633,6 +641,215 @@ fn resumable_index_rejects_incomplete_declarations() -> Result<(),String> {
             }
             assert!(rejected,"accepted {source}");
         }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    Ok(())
+}
+
+fn verify_global_table(policy:&Program,src:&str,table:&[u8],index:&Bytes)->Result<(),String> {
+    let word=|v:&[u8],i:usize|u16::from_be_bytes([v[i],v[i+1]]) as usize;
+    let input=Val::Bytes(Bytes::new(src.as_bytes())?);
+    let tokens=Val::Bytes(Bytes::new(table)?);
+    let idx=Val::Bytes(index.clone());
+    let mut state=Bytes::new(&[])?;
+    let mut rounds=0;
+    let mut cursor=13;
+    let mut previous_compare=0;
+    loop {
+        let Val::Bytes(next)=policy.call_export("globals_resume",&[input.clone(),tokens.clone(),idx.clone(),Val::Bytes(state)])? else { return Err("expected global continuation".into()); };
+        let data=next.as_slice();
+        assert!(data.len()>=4,"global stage rejected {cursor}");
+        let c=word(data,0);
+        let compare=word(data,2);
+        assert!(c>cursor || (c==cursor && compare>previous_compare));
+        assert!(c<=index.as_slice().len());
+        cursor=c;
+        previous_compare=compare;
+        rounds+=1;
+        assert!(rounds<10000);
+        state=next;
+        if c==index.as_slice().len() { break; }
+    }
+    let data=state.as_slice();
+    let mut pos=4;
+    let local=word(index.as_slice(),8);
+    for d in index.as_slice()[13..].chunks_exact(11) {
+        let id=word(d,9);
+        if id==0 { continue; }
+        let n=word(d,0)*9;
+        let count=d[6] as usize;
+        let record=&data[pos..pos+12+count];
+        assert_eq!(&record[..8],&table[n+1..n+9]);
+        assert_eq!(word(record,8),id+if d[8]==2{local}else{0});
+        assert_eq!(record[10],d[6]);
+        assert_eq!(record[11],d[7]);
+        for j in 0..count {
+            assert_eq!(record[12+j],table[(word(d,0)+4+4*j)*9]-88);
+        }
+        pos+=12+count;
+    }
+    assert_eq!(pos,data.len());
+    if src==include_str!("../../../examples/bootstrap/type_rules.bina") || src==include_str!("../../../examples/bootstrap/parser_stream.bina") || src==include_str!("../../../examples/bootstrap/compile_lower.bina") || src==include_str!("../../../examples/bootstrap/compile_body.bina") {
+        let package=compile_wide_functions(policy,src,table,index,&data[4..])?;
+        let reference=compiler::check_source(src)?;
+        assert_eq!(package.as_slice(),compiler::compile_package(&reference)?.as_slice());
+        let actual=compiler::load_compiled_package(package.as_slice())?;
+        assert_eq!(actual.run(),reference.run());
+        assert_eq!(actual.exports(),reference.exports());
+    }
+    eprintln!("resolved {} global signatures in {} bounded steps",local+word(index.as_slice(),10),rounds);
+    Ok(())
+}
+
+#[test]
+fn resumable_globals_reject_duplicate_symbols() -> Result<(),String> {
+    let (p,dir)=linked();
+    for source in [
+        "fn f()->Int{1} fn f()->Int{2} fn main()->Int{0}",
+        "import a.f()->Int; import a . f()->Int; fn main()->Int{0}",
+    ] {
+        let src=Val::Bytes(Bytes::new(source.as_bytes())?);
+        let Val::Bytes(raw)=p.call_export("scan_body",&[src.clone()])? else {return Err("expected scan".into())};
+        let mut q=Bytes::new(&[])?;
+        loop {
+            let Val::Bytes(next)=p.call_export("qualify_resume",&[Val::Bytes(raw.clone()),Val::Bytes(q)])? else {return Err("expected qualify".into())};
+            let end=u16::from_be_bytes([next.as_slice()[0],next.as_slice()[1]]) as usize;
+            q=next;
+            if end==raw.as_slice().len(){break;}
+        }
+        let table=Val::Bytes(Bytes::new(&q.as_slice()[2..])?);
+        let mut index=Bytes::new(&[])?;
+        loop {
+            let Val::Bytes(next)=p.call_export("index_resume",&[table.clone(),Val::Bytes(index)])? else {return Err("expected index".into())};
+            let end=u16::from_be_bytes([next.as_slice()[0],next.as_slice()[1]]) as usize;
+            index=next;
+            if end*9==q.as_slice().len()-2 {break;}
+        }
+        let Val::Bytes(result)=p.call_export("globals_resume",&[src,table,Val::Bytes(index),Val::Bytes(Bytes::new(&[])?)] )? else {return Err("expected globals".into())};
+        assert!(result.as_slice().is_empty(),"{source}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    Ok(())
+}
+
+
+fn compile_wide_functions(policy:&Program,src:&str,table:&[u8],index:&Bytes,globals:&[u8])->Result<Bytes,String> {
+    let input=Val::Bytes(Bytes::new(src.as_bytes())?);
+    let tokens=Val::Bytes(Bytes::new(table)?);
+    let globals=Val::Bytes(Bytes::new(globals)?);
+    let mut assembly=Bytes::new(&[])?;
+    for d in index.as_slice()[13..].chunks_exact(11) {
+        let desc=Val::Bytes(Bytes::new(d)?);
+        let mut state=Bytes::new(&[])?;
+        let mut steps=0;
+        let ir=if d[8]==2 { Bytes::new(&[])? } else {
+            loop {
+                let Val::Bytes(next)=policy.call_export("function_resume",&[input.clone(),tokens.clone(),desc.clone(),globals.clone(),Val::Bytes(state)])? else {return Err("expected function state".into())};
+                let data=next.as_slice();
+                if data.is_empty() { return Err(format!("function {:?} rejected at step {steps}",d)); }
+                steps+=1;
+                if steps>=2000 { return Err("function continuation budget exceeded".into()); }
+                if data[0]==3 { if data.len()<=1 { return Err("empty function result".into()); } break Bytes::new(&data[1..])?; }
+                state=next;
+            }
+        };
+        let Val::Bytes(next)=policy.call_export("assemble_step",&[input.clone(),tokens.clone(),Val::Bytes(index.clone()),Val::Bytes(ir),Val::Bytes(assembly)])? else { return Err("expected assembly state".into()) };
+        if next.as_slice().is_empty() { return Err(format!("assembly rejected {:?}",d)); }
+        assembly=next;
+        eprintln!("compiled descriptor {:?} in {} steps",d,steps);
+    }
+    let Val::Bytes(package)=policy.call_export("assemble_result",&[Val::Bytes(index.clone()),Val::Bytes(assembly)])? else { return Err("expected complete package".into()) };
+    eprintln!("directly compiled actual module {} bytes to {} checked package bytes",src.len(),package.as_slice().len());
+    Ok(package)
+}
+
+fn wide_compile(policy:&Program,src:&str)->Result<Bytes,String> {
+    let input=Val::Bytes(Bytes::new(src.as_bytes())?);
+    let mut state=Bytes::new(&[])?;
+    let raw=loop {
+        let Val::Bytes(next)=policy.call_export("scan_resume",&[input.clone(),Val::Bytes(state.clone())])? else {return Err("scan result type".into())};
+        if next.as_slice().len()<4 || next==state {return Err("scan rejected or stalled".into())}
+        let end=u16::from_be_bytes([next.as_slice()[0],next.as_slice()[1]]) as usize;
+        if end==src.len() {break Bytes::new(&next.as_slice()[4..])?}
+        state=next;
+    };
+    let mut state=Bytes::new(&[])?;
+    let table=loop {
+        let Val::Bytes(next)=policy.call_export("qualify_resume",&[Val::Bytes(raw.clone()),Val::Bytes(state.clone())])? else {return Err("qualification result type".into())};
+        if next.as_slice().len()<2 || next==state {return Err("qualification rejected or stalled".into())}
+        let end=u16::from_be_bytes([next.as_slice()[0],next.as_slice()[1]]) as usize;
+        if end==raw.as_slice().len() {break Bytes::new(&next.as_slice()[2..])?}
+        state=next;
+    };
+    let mut state=Bytes::new(&[])?;
+    let index=loop {
+        let Val::Bytes(next)=policy.call_export("index_resume",&[Val::Bytes(table.clone()),Val::Bytes(state.clone())])? else {return Err("index result type".into())};
+        if next.as_slice().len()<13 || next==state {return Err("index rejected or stalled".into())}
+        let end=u16::from_be_bytes([next.as_slice()[0],next.as_slice()[1]]) as usize;
+        if end*9==table.as_slice().len() {break next}
+        state=next;
+    };
+    let mut state=Bytes::new(&[])?;
+    let globals=loop {
+        let Val::Bytes(next)=policy.call_export("globals_resume",&[input.clone(),Val::Bytes(table.clone()),Val::Bytes(index.clone()),Val::Bytes(state.clone())])? else {return Err("global result type".into())};
+        if next.as_slice().len()<4 || next==state {return Err("global resolution rejected or stalled".into())}
+        let end=u16::from_be_bytes([next.as_slice()[0],next.as_slice()[1]]) as usize;
+        if end==index.as_slice().len() {break Bytes::new(&next.as_slice()[4..])?}
+        state=next;
+    };
+    compile_wide_functions(policy,src,table.as_slice(),&index,globals.as_slice())
+}
+
+#[test]
+fn direct_compiler_three_generations() -> Result<(),String> {
+    let (mut current,dir)=linked();
+    let sources=compiler_sources();
+    let mut last=Vec::<Vec<u8>>::new();
+    for generation in 1..=3 {
+        let root=dir.join(format!("stage-{generation}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut store=PackageStore::open(&root.join("cache"))?;
+        let mut spec=String::from("BINA-LOCK 1\n");
+        let mut artifacts=Vec::new();
+        for (i,(name,source)) in sources.iter().enumerate() {
+            let bytes=wide_compile(&current,source).map_err(|e|format!("generation {generation} {name}: {e}"))?;
+            if generation==1 {
+                let expected=compiler::compile_package(&compiler::check_source(source)?)?;
+                assert_eq!(bytes.as_slice(),expected.as_slice(),"seed parity for {name}");
+            } else {
+                assert_eq!(bytes.as_slice(),last[i].as_slice(),"generation {generation} {name}");
+            }
+            let path=root.join(format!("{name}.bpk"));
+            std::fs::write(&path,bytes.as_slice()).unwrap();
+            let hash=store.publish(&path)?;
+            std::fs::remove_file(&path).unwrap();
+            spec.push_str(&format!("package {name} {name} 1.0.0 {hash}\n"));
+            eprintln!("generation {generation}: {name} {} bytes, {hash}",bytes.as_slice().len());
+            artifacts.push(bytes.as_slice().to_vec());
+        }
+        spec.push_str(COMPILER_DEPS);
+        let lock=PackageLock::parse(&spec)?;
+        current=store.link(&lock,None,"app")?;
+        for (sample,expected) in [
+            ("fn main()->Int{let x:Int=40;x+2}",Val::Int(42)),
+            ("fn f(n:Int)->Int{if n==0{1}else{n*f(n-1)}} fn main()->Int{f(5)}",Val::Int(120)),
+            ("fn main()->Bytes{while b:Bytes=bytes(0x);byte_len(b)<4{byte_push(b,255)}}",Val::Bytes(Bytes::new(&[255;4])?)),
+            ("fn main()->Bool{false&&byte_at(bytes(0x),0)==0}",Val::Bool(false)),
+        ] {
+            let compiled=wide_compile(&current,sample)?;
+            assert_eq!(compiler::load_compiled_package(compiled.as_slice())?.run()?,expected);
+        }
+        for invalid in [
+            "fn main()->Int{let x:Int=true;x}",
+            "fn main()->Int{missing()}",
+            "fn f(x:Int)->Int{x} fn main()->Int{f(false)}",
+            "fn f()->Int{1} fn f()->Int{2} fn main()->Int{0}",
+            "fn main()->Int{1",
+        ] {
+            assert!(wide_compile(&current,invalid).is_err(),"generation {generation} accepted {invalid}");
+        }
+        last=artifacts;
+        eprintln!("generation {generation} linked exclusively from Bina-produced packages; sample=42");
     }
     std::fs::remove_dir_all(dir).unwrap();
     Ok(())

@@ -1,0 +1,71 @@
+fn read16(b: Bytes,i: Int) -> Int { byte_at(b,i)*256+byte_at(b,i+1) }
+fn quotient256(n: Int) -> Int {
+    let a: Int = if n >= 32768 { 128 } else { 0 };
+    let b: Int = a+if n-a*256 >= 16384 { 64 } else { 0 };
+    let c: Int = b+if n-b*256 >= 8192 { 32 } else { 0 };
+    let d: Int = c+if n-c*256 >= 4096 { 16 } else { 0 };
+    let e: Int = d+if n-d*256 >= 2048 { 8 } else { 0 };
+    let f: Int = e+if n-e*256 >= 1024 { 4 } else { 0 };
+    let g: Int = f+if n-f*256 >= 512 { 2 } else { 0 };
+    g+if n-g*256 >= 256 { 1 } else { 0 }
+}
+fn word(n: Int) -> Bytes {
+    let q: Int = quotient256(n);
+    byte_push(byte_push(bytes(0x),q),n-q*256)
+}
+
+
+fn name(src: Bytes,key: Bytes) -> Bytes {
+    let first: Bytes = byte_slice(src,read16(key,0),read16(key,2));
+    if read16(key,4) == 0 && read16(key,6) == 0 { first } else {
+        byte_concat(byte_concat(first,bytes(0x2e)),byte_slice(src,read16(key,4),read16(key,6)))
+    }
+}
+fn key(table: Bytes,i: Int) -> Bytes {
+    byte_slice(table,i*9+1,i*9+9)
+}
+fn params(table: Bytes,d: Bytes) -> Bytes {
+    let n: Int = byte_at(d,6);
+    let start: Int = read16(d,0)+4;
+    while out: Bytes = bytes(0x); byte_len(out) < n {
+        byte_push(out,byte_at(table,(start+4*byte_len(out))*9)-88)
+    }
+}
+fn record(table: Bytes,d: Bytes,local: Int) -> Bytes {
+    let kind: Int = byte_at(d,8);
+    let id: Int = read16(d,9)+if kind == 2 { local } else { 0 };
+    let head: Bytes = byte_concat(key(table,read16(d,0)),word(id));
+    byte_concat(byte_push(byte_push(head,byte_at(d,6)),byte_at(d,7)),params(table,d))
+}
+fn step(src: Bytes,table: Bytes,index: Bytes,s: Bytes) -> Bytes {
+    let cursor: Int = read16(s,0);
+    let compare: Int = read16(s,2);
+    let g: Bytes = byte_slice(s,4,byte_len(s));
+    let d: Bytes = byte_slice(index,cursor,cursor+11);
+    let id: Int = read16(d,9);
+    if id == 0 {
+        byte_concat(byte_concat(word(cursor+11),bytes(0x0000)),g)
+    } else {
+        let target: Bytes = name(src,key(table,read16(d,0)));
+        if compare == byte_len(g) {
+            byte_concat(byte_concat(word(cursor+11),bytes(0x0000)),byte_concat(g,record(table,d,read16(index,8))))
+        } else {
+            if name(src,byte_slice(g,compare,compare+8)) == target { bytes(0x) } else {
+                byte_concat(byte_concat(word(cursor),word(compare+12+byte_at(g,compare+10))),g)
+            }
+        }
+    }
+}
+pub fn globals_resume(src: Bytes,table: Bytes,index: Bytes,previous: Bytes) -> Bytes {
+    let s: Bytes = if byte_len(previous) == 0 { bytes(0x000d0000) } else { previous };
+    if byte_len(index) < 13 || read16(index,0)*9 != byte_len(table) || byte_at(index,12) != 1
+        || byte_len(s) < 4 || read16(s,0) < 13 || read16(s,0) > byte_len(index) || read16(s,2) > byte_len(s)-4 { bytes(0x) } else {
+        let r: Bytes = while state: Bytes = byte_concat(bytes(0x00),s);
+            byte_len(state) > 0 && byte_at(state,0) < 16 && read16(state,1) < byte_len(index) {
+            let next: Bytes = step(src,table,index,byte_slice(state,1,byte_len(state)));
+            if byte_len(next) == 0 { next } else { byte_concat(byte_push(bytes(0x),byte_at(state,0)+1),next) }
+        };
+        if byte_len(r) == 0 { r } else { byte_slice(r,1,byte_len(r)) }
+    }
+}
+fn main() -> Int { 0 }

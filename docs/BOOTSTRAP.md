@@ -963,3 +963,44 @@ entry point still has its original short-source limit. Next:
 consume wide descriptors in resumable global resolution and
 per-function lowering, and assemble canonical packages. The
 full compiler self-compilation gate remains outstanding.
+
+
+### Three generations of the direct checked-package compiler
+
+The resumable compiler now consumes the wide declaration index,
+collects a complete global signature table with 16-bit identities,
+parses and lowers each function incrementally, and assembles the
+canonical checked package in Bina. Global collection compares at
+most sixteen records per invocation; function processing retains
+token normalization, parser and typed lowering continuations.
+Assembly emits local and import headers, sorted export records,
+function bodies and main in canonical order. The host test harness
+only schedules the exported stages and publishes/links artifacts;
+it does not supply compiler decisions or seed-generated records.
+
+The direct_compiler_three_generations regression starts with the
+seed-linked compiler (stage zero). For each of three successive
+generations it compiles all fourteen actual compiler modules from
+the same source, publishes the resulting checked packages to a
+separate content-addressed store, deletes the original artifact
+files and links only those packages as the next compiler.
+Generation one matches the seed's checked packages byte for byte;
+generations two and three match their predecessors byte for byte.
+Each rebuilt compiler compiles and runs integer, recursion,
+Bytes-loop and short-circuit samples and rejects invalid type,
+missing function, duplicate function and incomplete source samples.
+The dedicated three-generation test completed successfully.
+
+This establishes compiler self-hosting at the checked-package
+level for the exercised compiler source and language subset.
+The existing Rust checked reader, execution engine, package linker,
+and trusted stage scheduler remain the bootstrap/runtime boundary.
+Native machine-code generation, general authorized file IO, a
+standalone resumable compiler CLI, wider language coverage and
+diagnostics remain separate work. The old compile_source entry
+point is still limited to short sources; the new resumable stages
+use the existing 65,534 source-byte/4,096-token and Bytes capacity
+guards. Continuations require trusted callers and immutable inputs.
+No new persistent representation or relaxation of VM guards is
+introduced. This result does not claim arbitrary-source compilation,
+a self-hosted native backend, or a production-ready toolchain.

@@ -1,3 +1,7 @@
+import assemble.assemble_step(src: Bytes,table: Bytes,index: Bytes,ir: Bytes,previous: Bytes) -> Bytes;
+import assemble.assemble_result(index: Bytes,s: Bytes) -> Bytes;
+import functions.function_resume(src: Bytes,table: Bytes,d: Bytes,globals: Bytes,previous: Bytes) -> Bytes;
+import globals.globals_resume(src: Bytes,table: Bytes,index: Bytes,previous: Bytes) -> Bytes;
 import index.index_resume(table: Bytes,previous: Bytes) -> Bytes;
 import module.compile_module(table: Bytes,src: Bytes) -> Bytes;
 import lexer.scan(data: Bytes, offset: Int, continued: Bool) -> Int;
@@ -240,4 +244,8 @@ pub fn compile_source(src: Bytes) -> Bytes {
     module.compile_module(qualify(scan_body(src)),src)
 }
 pub fn index_resume(table: Bytes,previous: Bytes) -> Bytes { index.index_resume(table,previous) }
+pub fn globals_resume(src: Bytes,table: Bytes,index: Bytes,previous: Bytes) -> Bytes { globals.globals_resume(src,table,index,previous) }
+pub fn function_resume(src: Bytes,table: Bytes,d: Bytes,globals: Bytes,previous: Bytes) -> Bytes { functions.function_resume(src,table,d,globals,previous) }
+pub fn assemble_step(src: Bytes,table: Bytes,index: Bytes,ir: Bytes,previous: Bytes) -> Bytes { assemble.assemble_step(src,table,index,ir,previous) }
+pub fn assemble_result(index: Bytes,s: Bytes) -> Bytes { assemble.assemble_result(index,s) }
 fn main() -> Bytes { compile_source(byte_concat(byte_concat(byte_concat(byte_concat(byte_concat(bytes(0x696d706f7274206c69622e67657428292d3e42797465733b),bytes(0x2070756220666e2067726f7728623a4279746573292d3e42)),bytes(0x797465737b7768696c65206e3a42797465733d623b627974)),bytes(0x655f6c656e286e293c347b627974655f70757368286e2c32)),bytes(0x3535297d7d20666e206d61696e28292d3e42797465737b67)),bytes(0x726f77286c69622e6765742829297d))) }

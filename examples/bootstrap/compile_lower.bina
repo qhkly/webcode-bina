@@ -242,21 +242,28 @@ fn event(src: Bytes,table: Bytes,globals: Bytes,s: Bytes,k: Int,i: Int) -> Bytes
     }
 }
 fn param_count(params: Bytes) -> Int { while n: Int = 0; n*11 < byte_len(params) { n+1 } }
+pub fn lower_resume(table: Bytes,ast: Bytes,src: Bytes,params: Bytes,globals: Bytes,previous: Bytes) -> Bytes {
+    let initial: Bytes = if byte_len(previous) == 0 { byte_concat(bytes(0x0001),state(1+param_count(params),params,bytes(0x))) } else { previous };
+    let stop: Int = read16(initial,0)+12;
+    while s: Bytes = initial; byte_len(s) > 0 && read16(s,0) < byte_len(ast) && read16(s,0) < stop {
+        let p: Int = read16(s,0);
+        if p+2 >= byte_len(ast) { bytes(0x) } else {
+            let next: Bytes = event(src,table,globals,byte_slice(s,2,byte_len(s)),byte_at(ast,p),read16(ast,p+1));
+            if byte_len(next) == 0 { next } else { byte_concat(word(p+3),next) }
+        }
+    }
+}
+pub fn lower_result(r: Bytes,expected: Int,params: Bytes) -> Bytes {
+    if byte_len(r) < 9 { bytes(0x) } else {
+        let s: Bytes = byte_slice(r,6+read16(r,4),byte_len(r));
+        if read16(r,4) == byte_len(params) && byte_len(s) >= 3 && top(s) == 0 && ty(s) == expected { ir(s) } else { bytes(0x) }
+    }
+}
 pub fn lower_expression(table: Bytes,ast: Bytes,expected: Int,src: Bytes,params: Bytes,globals: Bytes) -> Bytes {
     if byte_len(table) == 0 || byte_len(ast) < 4 || byte_at(ast,0) != 2 || expected < 0 || expected > 2 { bytes(0x) } else {
-        let initial: Bytes = byte_concat(bytes(0x0001),state(1+param_count(params),params,bytes(0x)));
-        let r: Bytes = while s: Bytes = initial;
-            byte_len(s) > 0 && read16(s,0) < byte_len(ast) {
-            let p: Int = read16(s,0);
-            if p+2 >= byte_len(ast) { bytes(0x) } else {
-                let next: Bytes = event(src,table,globals,byte_slice(s,2,byte_len(s)),byte_at(ast,p),read16(ast,p+1));
-                if byte_len(next) == 0 { next } else { byte_concat(word(p+3),next) }
-            }
-        };
-        if byte_len(r) < 9 { bytes(0x) } else {
-            let s: Bytes = byte_slice(r,6+read16(r,4),byte_len(r));
-            if read16(r,4) == byte_len(params) && byte_len(s) >= 3 && top(s) == 0 && ty(s) == expected { ir(s) } else { bytes(0x) }
-        }
+        let r: Bytes = while s: Bytes = lower_resume(table,ast,src,params,globals,bytes(0x));
+            byte_len(s) > 0 && read16(s,0) < byte_len(ast) { lower_resume(table,ast,src,params,globals,s) };
+        lower_result(r,expected,params)
     }
 }
 pub fn lower_body(table: Bytes,ast: Bytes,expected: Int,src: Bytes) -> Bytes {

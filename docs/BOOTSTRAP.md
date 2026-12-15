@@ -1237,6 +1237,42 @@ case tests the native arena limit against successful interpreter execution. Othe
 platforms test generation and rejection only.
 
 This remains a bounded native subset, not a fully self-hosted native
-compiler. Dynamic arena capacity, imported effects, public Bytes ABI,
+compiler. Dynamic arena capacity, imported effects, a general public ABI,
 object-file generation and a standalone native runtime
 remain to be implemented.
+
+### Native execution of an actual compiler component
+
+The unchanged bootstrap UTF-8 decoder (utf8.bina) can now execute
+natively with runtime inputs. The checked-package export API
+compiler::emit_arm64_bytes_int_export validates a closed module and a
+named export of signature (Bytes, Int) -> Int. The generated ABI is
+int function(int64_t *out, const uint64_t *bytes, int64_t offset).
+The caller supplies a readable aligned immutable buffer containing an
+eight-byte length followed by its bytes and keeps that buffer alive
+throughout the call. A null buffer or length above 65536 is rejected;
+the caller is responsible for pointer validity and sufficient stack.
+The result cannot be a borrowed pointer. Status 1 leaves out unchanged.
+This is a specialized borrowed-input ABI, not a general native package
+or effects ABI.
+
+Bina prepares the checked module, lowers one function per bounded
+interpreter call, then assembles the selected export entry and function
+table. The host only validates the export signature and schedules at
+most eight function steps, without a Rust code-generation fallback.
+Offset division uses fixed binary digit decisions rather than repeated
+subtraction. Export mode accepts up to 8192 input bytes, 16384 output
+bytes, and 192 prefix records per body. The original scalar closed-root
+API retains its 2048-byte input and 4096-byte output ceilings.
+The native execution call/loop budget, depth, frame and arena limits
+are unchanged.
+
+The 2001-byte UTF-8 checked package produces 6404-byte native code for
+each of its scalar and width exports. Both seed and third-generation
+compiler regressions compare 264 runtime invocations against checked-IR
+results, including valid one- through four-byte UTF-8, malformed and
+truncated sequences, boundaries and offsets. The generated executable
+contains no interpreter and receives actual input through the C ABI.
+The existing 96 native execution cases also remain green. This is a
+first real compiler component running natively, not full native
+self-hosting.

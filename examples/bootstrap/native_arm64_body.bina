@@ -18,7 +18,17 @@ pub fn div8(n: Int) -> Int {
     let e: Int = if n-a-b-c-d >= 8 { 1 } else { 0 };
     (if a>0 {16} else {0})+(if b>0 {8} else {0})+(if c>0 {4} else {0})+(if d>0 {2} else {0})+e
 }
-pub fn div256(n: Int) -> Int { while q: Int = 0; (q+1)*256 <= n { q+1 } }
+pub fn div256(n:Int)->Int {
+    let a:Int=if n>=32768{128}else{0};
+    let b:Int=a+if n-a*256>=16384{64}else{0};
+    let c:Int=b+if n-b*256>=8192{32}else{0};
+    let d:Int=c+if n-c*256>=4096{16}else{0};
+    let e:Int=d+if n-d*256>=2048{8}else{0};
+    let f:Int=e+if n-e*256>=1024{4}else{0};
+    let g:Int=f+if n-f*256>=512{2}else{0};
+    let h:Int=g+if n-g*256>=256{1}else{0};
+    h
+}
 pub fn word(n: Int) -> Bytes {
     let q: Int = div256(n);
     byte_push(byte_push(bytes(0x),q),n-q*256)
@@ -93,7 +103,7 @@ fn loop_code(id: Int,init: Bytes,c: Bytes,step: Bytes,t:Int) -> Bytes {
     let cycle: Bytes = byte_concat(head,byte_concat(branch(byte_len(body)+8,0),byte_concat(body,back)));
     byte_concat(mem.scope_begin(),byte_concat(init,byte_concat(store,byte_concat(cycle,load))))
 }
-fn call_code(id: Int,n: Int) -> Bytes {
+pub fn call_code(id: Int,n: Int) -> Bytes {
     let guard: Bytes = byte_concat(bytes(0xdf8100f1830000543f01009120008052e0011fd68b0000b5),bytes(0x3f01009120008052e0011fd66b0500d1ce050091));
     let target: Bytes = byte_concat(byte_push(bytes(0x8d),1+(id-1)*4),bytes(0x40b98d010d8ba0013fd6ce0500d1));
     let cleanup: Bytes = if n==0 { bytes(0x) } else { byte_concat(byte_push(byte_push(bytes(0xff),if n==4 {3} else {n*64+3}),if n==4 {1} else {0}),bytes(0x91)) };
@@ -160,7 +170,7 @@ fn generate(p:Bytes,records: Bytes,s: Bytes) -> Bytes {
     let i: Int = read16(s,0)-9;
     let stack: Bytes = byte_slice(s,2,byte_len(s));
     let reduced: Bytes = reduce(p,byte_slice(records,i,i+9),stack);
-    if byte_len(reduced) == 0 || byte_len(reduced) > 4096 { bytes(0x) } else { byte_concat(word(i),reduced) }
+    if byte_len(reduced) == 0 || byte_len(reduced) > 16384 { bytes(0x) } else { byte_concat(word(i),reduced) }
 }
 pub fn compile_body(p: Bytes,i: Int) -> Bytes {
     let scan: Bytes=while s: Bytes=byte_concat(bytes(0x01),word(i)); byte_len(s)>0 && byte_at(s,0)>0 { scan.pending_step(p,s) };

@@ -295,5 +295,123 @@ pub fn verify_arm64(
             examples.len() + arena_cases.len()
         );
     }
+    verify_native_utf8(policy, &compile, dir)?;
+    Ok(())
+}
+
+/// The unchanged real bootstrap UTF-8 module, compiled once, then called with
+/// runtime inputs from C. The interpreter is used only to establish expected
+/// results, never by the generated executable.
+pub fn verify_native_utf8(
+    policy: &Program,
+    compile: impl Fn(&str) -> Result<Vec<u8>, String>,
+    dir: &std::path::Path,
+) -> Result<(), String> {
+    let src = include_str!("../../../../examples/bootstrap/utf8.bina");
+    let pkg = compile(src)?;
+    let checked = compiler::load_compiled_package(&pkg)?;
+    println!("native UTF-8 module: {} checked bytes", pkg.len());
+    let mut asm = String::from(".text\n");
+    let mut c = String::from("#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\n");
+    let mut checks = String::new();
+    let inputs: &[&[u8]] = &[
+        b"",
+        b"hello",
+        b"fn main()",
+        "中".as_bytes(),
+        "é".as_bytes(),
+        "🦀".as_bytes(),
+        "Bina语言🦀".as_bytes(),
+        &[0, 127, 128, 255],
+        &[0xc0, 0x80],
+        &[0xc2],
+        &[0xe0, 0x80, 0x80],
+        &[0xed, 0xa0, 0x80],
+        &[0xe2, 0x82],
+        &[0xf0, 0x80, 0x80, 0x80],
+        &[0xf4, 0x90, 0x80, 0x80],
+        &[0xf4, 0x8f, 0xbf, 0xbf],
+        &[0xf5, 0x80, 0x80, 0x80],
+        &[0xf0, 0x9f, 0x92],
+        &[0xe4, 0xb8, 0xad, 0x41],
+    ];
+    let mut cases = 0;
+    for name in ["scalar", "width"] {
+        let code = compiler::emit_arm64_bytes_int_export(policy, &pkg, name)
+            .map_err(|e| format!("UTF-8 export {name}: {e}"))?;
+        println!(
+            "native UTF-8 export {name}: {} instruction/data bytes",
+            code.len()
+        );
+        let symbol = if cfg!(target_os = "macos") {
+            format!("_utf8_{name}")
+        } else {
+            format!("utf8_{name}")
+        };
+        asm.push_str(&format!(
+            ".p2align 2\n.globl {symbol}\n{symbol}:\n.byte {}\n",
+            code.iter()
+                .map(|b| b.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        ));
+        c.push_str(&format!(
+            "extern int utf8_{name}(int64_t*,const uint64_t*,int64_t);\n"
+        ));
+        for data in inputs {
+            let bytes = binary_grammar_exp::compiler::Bytes::new(data)?;
+            for offset in -1..=(data.len() as i64 + 1) {
+                let Val::Int(expected) =
+                    checked.call_export(name, &[Val::Bytes(bytes.clone()), Val::Int(offset)])?
+                else {
+                    return Err("unexpected UTF-8 result".into());
+                };
+                // The native call receives runtime data through the borrowed
+                // buffer ABI, not data baked into the emitted instructions.
+                checks.push_str(&format!("{{ struct {{uint64_t n; unsigned char b[32];}} in = {{{},{{{}}}}}; int64_t out=777; if(utf8_{name}(&out,&in.n,{offset})!=0 || out!={expected}){{fprintf(stderr,\"UTF-8 {name} case {cases} failed: %lld\\n\",(long long)out);return 1;}} }}\n",data.len(),if data.is_empty(){"0".to_owned()}else{data.iter().map(|b|b.to_string()).collect::<Vec<_>>().join(",")}));
+                cases += 1;
+            }
+        }
+        checks.push_str(&format!("{{ int64_t out=777; uint64_t bad=65537; if(utf8_{name}(&out,0,0)!=1 || out!=777 || utf8_{name}(&out,&bad,0)!=1 || out!=777) return 2; }}\n"));
+    }
+    assert!(compiler::emit_arm64_bytes_int_export(policy, &pkg, "missing").is_err());
+    let wrong = compile("pub fn f(x:Int)->Int{x} fn main()->Int{0}")?;
+    assert!(compiler::emit_arm64_bytes_int_export(policy, &wrong, "f").is_err());
+    if cfg!(all(
+        target_arch = "aarch64",
+        any(target_os = "macos", target_os = "linux")
+    )) {
+        let asm_path = dir.join("bina-utf8.s");
+        let c_path = dir.join("bina-utf8.c");
+        let exe = dir.join("bina-utf8");
+        c.push_str(&format!(
+            "int main(void){{{checks} puts(\"Native UTF-8 passed\");return 0;}}\n"
+        ));
+        std::fs::write(&asm_path, asm).map_err(|e| e.to_string())?;
+        std::fs::write(&c_path, c).map_err(|e| e.to_string())?;
+        let build = std::process::Command::new("clang")
+            .arg(&asm_path)
+            .arg(&c_path)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !build.status.success() {
+            return Err(String::from_utf8_lossy(&build.stderr).into_owned());
+        }
+        let run = std::process::Command::new(&exe)
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert!(
+            run.status.success(),
+            "native UTF-8: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).trim(),
+            "Native UTF-8 passed"
+        );
+        println!("ARM64: {cases} real compiler UTF-8 calls with runtime inputs passed");
+    }
     Ok(())
 }

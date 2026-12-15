@@ -1,5 +1,16 @@
+fn div256(n:Int)->Int {
+    let a:Int=if n>=32768{128}else{0};
+    let b:Int=a+if n-a*256>=16384{64}else{0};
+    let c:Int=b+if n-b*256>=8192{32}else{0};
+    let d:Int=c+if n-c*256>=4096{16}else{0};
+    let e:Int=d+if n-d*256>=2048{8}else{0};
+    let f:Int=e+if n-e*256>=1024{4}else{0};
+    let g:Int=f+if n-f*256>=512{2}else{0};
+    let h:Int=g+if n-g*256>=256{1}else{0};
+    h
+}
 fn word(n:Int)->Bytes {
-    let h:Int=while q:Int=0;(q+1)*256<=n{q+1};
+    let h:Int=div256(n);
     byte_push(byte_push(bytes(0x),h),n-h*256)
 }
 fn read16(b:Bytes,i:Int)->Int { byte_at(b,i)*256+byte_at(b,i+1) }
@@ -10,7 +21,7 @@ fn scan_step(p: Bytes,s: Bytes) -> Bytes {
     let i: Int = read16(s,0);
     let records: Bytes = byte_slice(s,2,byte_len(s));
     let tag: Int = byte_at(p,i);
-    if byte_len(records) >= 576 { bytes(0x) } else {
+    if byte_len(records) >= 1728 { bytes(0x) } else {
         if tag == 7 && i+5<=byte_len(p) && byte_slice(p,i+3,i+5)==bytes(0x0000) {
             let n:Int=byte_at(p,i+1)+256*byte_at(p,i+2);
             if i+5+n>byte_len(p) { bytes(0x) } else { scanned(i+5+n,records,byte_concat(bytes(0x14),byte_concat(word(i+5),byte_concat(word(n),bytes(0x00000000))))) }

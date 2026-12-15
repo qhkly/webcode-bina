@@ -386,6 +386,43 @@ pub fn emit_arm64_subset(policy: &Program, package: &[u8]) -> R<Vec<u8>> {
     }
 }
 
+/// Emit a callable ARM64 export with signature (Bytes, Int) -> Int.
+/// ABI: int fn(int64_t *out, const uint64_t *bytes, int64_t offset).
+/// The aligned, immutable borrowed buffer contains an eight-byte length then
+/// that many bytes, and must remain readable for the complete invocation.
+/// Only trusted generated code may be executed; this is not a sandbox.
+pub fn emit_arm64_bytes_int_export(policy: &Program, package: &[u8], name: &str) -> R<Vec<u8>> {
+    if package.len() > 8192 { return Err("ARM64 export input budget".into()); }
+    let program=load_compiled_package(package)?;
+    if !program.0.imports.is_empty() { return Err("ARM64 export requires a closed module".into()); }
+    let id=program.0.exports.get(name).ok_or("unknown ARM64 export")?;
+    let f=&program.0.functions[id];
+    if f.params.iter().map(|(_,ty)| *ty).collect::<Vec<_>>() != [Ty::Bytes,Ty::Int]
+        || f.body.ty()!=Ty::Int { return Err("ARM64 export requires (Bytes, Int) -> Int".into()); }
+    let id=i64::try_from(id.0).map_err(|_| "ARM64 export ID overflow")?;
+    // Each Bina stage has the ordinary interpreter budget. The host schedules
+    // at most eight function steps; it does not lower or assemble instructions.
+    let input=Val::Bytes(Bytes::new(package)?);
+    let header=policy.call_export("emit_export_begin",&[input.clone(),Val::Int(id)])?;
+    let Val::Bytes(h)=&header else { return Err("invalid ARM64 export header".into()) };
+    if h.as_slice().len()!=program.0.functions.len()+2 || program.0.functions.len()>8 {
+        return Err("unsupported ARM64 export header".into());
+    }
+    let mut state=Val::Bytes(Bytes::new(&[])?);
+    for k in 0..program.0.functions.len() {
+        state=policy.call_export("emit_export_step",&[input.clone(),header.clone(),state])
+            .map_err(|e|format!("ARM64 export function {k}: {e}"))?;
+        let Val::Bytes(s)=&state else {return Err("invalid ARM64 export state".into())};
+        if s.as_slice().len()<3 || s.as_slice().len()>16384 || s.as_slice()[2]!=k as u8+1 {
+            return Err("unsupported ARM64 export function".into());
+        }
+    }
+    match policy.call_export("emit_export_finish",&[input,state,Val::Int(id)])? {
+        Val::Bytes(code) if !code.as_slice().is_empty() && code.as_slice().len()<=16384 && code.as_slice().len()%4==0 => Ok(code.as_slice().to_vec()),
+        _=>Err("unsupported ARM64 export or invalid emitter output".into()),
+    }
+}
+
 pub fn load_compiled_package(bytes: &[u8]) -> R<Program> {
     Ok(Program(compiled::decode(bytes)?))
 }

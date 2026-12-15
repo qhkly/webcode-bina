@@ -118,6 +118,80 @@ impl<'a> GraphTransaction<'a> {
     }
 }
 
+/// Language-level capability for one scoped link plan per execution.
+/// Reads return the projected state; only a successful guest return may commit.
+struct GraphEffects<'a, 'b> {
+    tx: &'a mut GraphTransaction<'b>,
+    pairs: &'a [(NodeId, NodeId)],
+    state: Vec<u8>,
+    calls: usize,
+    applied: bool,
+    changed: bool,
+}
+
+impl crate::compiler::HostImports for GraphEffects<'_, '_> {
+    fn supports(&self, import: &crate::compiler::Import) -> bool {
+        use crate::compiler::Ty;
+        import.alias == "graph"
+            && match import.name.as_str() {
+                "read" => import.parameters.is_empty() && import.returns == Ty::Bytes,
+                "apply" => import.parameters == [Ty::Bytes] && import.returns == Ty::Bytes,
+                _ => false,
+            }
+    }
+
+    fn invoke(
+        &mut self,
+        import: &crate::compiler::Import,
+        args: &[crate::compiler::Val],
+    ) -> R<crate::compiler::Val> {
+        use crate::compiler::{Bytes, Val};
+        if !self.supports(import) {
+            return Err("ungranted graph capability".into());
+        }
+        self.calls = self
+            .calls
+            .checked_sub(1)
+            .ok_or("graph call budget exceeded")?;
+        match (import.name.as_str(), args) {
+            ("read", []) => {}
+            ("apply", [Val::Bytes(plan)]) if !self.applied => {
+                self.state = self.tx.apply_links(self.pairs, plan.as_slice())?;
+                self.applied = true;
+                self.changed = !plan.as_slice().is_empty();
+            }
+            _ => return Err("invalid or repeated graph invocation".into()),
+        }
+        Ok(Val::Bytes(Bytes::new(&self.state)?))
+    }
+}
+
+/// The host supplies the scope, revision and budgets. No guest-visible
+/// node IDs or commit authority. Any guest error drops all staged changes.
+pub fn run_graph(
+    program: &crate::compiler::Program,
+    store: &mut Store,
+    revision: u64,
+    pairs: &[(NodeId, NodeId)],
+    max_ops: usize,
+    max_calls: usize,
+) -> R<(crate::compiler::Val, Option<CommitInfo>)> {
+    let mut tx = GraphTransaction::begin(store, revision, 0, max_ops)?;
+    let state = tx.read_links(pairs)?;
+    let mut effects = GraphEffects {
+        tx: &mut tx,
+        pairs,
+        state,
+        calls: max_calls,
+        applied: false,
+        changed: false,
+    };
+    let value = program.run_with_host(&mut effects)?;
+    let changed = effects.changed;
+    let commit = if changed { Some(tx.commit()?) } else { None };
+    Ok((value, commit))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

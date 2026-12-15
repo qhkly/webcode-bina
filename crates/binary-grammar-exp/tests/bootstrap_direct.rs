@@ -821,6 +821,19 @@ fn direct_compiler_three_generations() -> Result<(),String> {
         // Exercise the public CLI using only the Bina-produced compiler
         // packages, without any seed graph or reference compiler call.
         if generation == 3 {
+            // The third-generation compiler emits the guest graph program.
+            let graph_src="import graph.read()->Bytes; import graph.apply(p:Bytes)->Bytes; fn main()->Int{let p:Bytes=graph.apply(bytes(0x0100));byte_at(graph.read(),0)}";
+            let graph_pkg=wide_compile(&current,graph_src)?;
+            let graph_program=compiler::load_compiled_package(graph_pkg.as_slice())?;
+            let mut graph_store=Store::in_memory();
+            let mut builder=graph_store.builder();
+            let a=builder.create_node();
+            let b=builder.create_node();
+            graph_store.commit(&builder.build()).map_err(|e|e.to_string())?;
+            let rev=graph_store.commits();
+            let (result,commit)=binary_grammar_exp::graph_io::run_graph(&graph_program,&mut graph_store,rev,&[(a,b)],1,2)?;
+            assert_eq!(result,Val::Int(1));
+            assert!(commit.is_some() && graph_store.graph().exists(a,b));
             let lock_path=root.join("bina.lock");
             std::fs::write(&lock_path,lock.encode().unwrap()).unwrap();
             let source=root.join("source.bina");

@@ -1126,3 +1126,15 @@ partial transfers and a real loopback TCP stream.
 The interpreter and operating-system adapters remain trusted Rust
 runtime code. Native code generation for host imports and general
 language-level graph effects are not implemented by this change.
+
+### Scoped graph imports
+
+A checked guest can import `graph.read()->Bytes` and
+`graph.apply(p:Bytes)->Bytes` through the host's `run_graph` API.
+The host supplies the revision, directed link slots, operation and call
+budgets. One plan is allowed per invocation, using the existing pairs
+of opcode and slot bytes. Reads after applying a plan see its projected
+state. The host commits only after successful execution; failed runs
+discard staged changes, and read-only runs do not create a commit.
+Node allocation remains host-controlled. The third-generation compiler
+regression exercises these imports without a reference compiler fallback.

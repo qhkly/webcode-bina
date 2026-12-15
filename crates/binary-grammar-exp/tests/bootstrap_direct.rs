@@ -27,6 +27,7 @@ fn linked() -> (Program, PathBuf) {
         ("exports",include_str!("../../../examples/bootstrap/compile_exports.bina").to_owned()),
         ("declarations",include_str!("../../../examples/bootstrap/compile_declarations.bina").to_owned()),
         ("module",include_str!("../../../examples/bootstrap/compile_module.bina").to_owned()),
+        ("index",include_str!("../../../examples/bootstrap/compile_index.bina").to_owned()),
         ("driver",include_str!("../../../examples/bootstrap/compile_body.bina").to_owned()),
     ] {
         let path=dir.join(format!("{name}.bnet"));
@@ -38,7 +39,7 @@ fn linked() -> (Program, PathBuf) {
         let hash=store.publish(&path).unwrap();
         spec.push_str(&format!("package {name} {name} 1.0.0 {hash}\n"));
     }
-    spec.push_str("root app driver\ndep driver lexer lexer\ndep driver syntax syntax\ndep driver lowering lowering\ndep driver module module\ndep module syntax syntax\ndep module declarations declarations\ndep declarations syntax syntax\ndep module lowering lowering\ndep module output output\ndep module exports exports\ndep exports output output\ndep lowering types types\ndep lowering output output\ndep lowering calls calls\ndep calls output output\n");
+    spec.push_str("root app driver\ndep driver lexer lexer\ndep driver index index\ndep index syntax syntax\ndep driver syntax syntax\ndep driver lowering lowering\ndep driver module module\ndep module syntax syntax\ndep module declarations declarations\ndep declarations syntax syntax\ndep module lowering lowering\ndep module output output\ndep module exports exports\ndep exports output output\ndep lowering types types\ndep lowering output output\ndep lowering calls calls\ndep calls output output\n");
     let lock=PackageLock::parse(&spec).unwrap();
     std::fs::write(dir.join("bina.lock"),lock.encode().unwrap()).unwrap();
     let program=store.link(&lock,None,"app").unwrap();
@@ -140,7 +141,7 @@ fn native_direct_compiler_runs_without_source_or_package_store() -> Result<(),St
     drop(p);
     std::fs::remove_dir_all(cache).unwrap();
     std::fs::remove_file(lock).unwrap();
-    for name in ["lexer","syntax","types","output","calls","lowering","exports","declarations","module","driver"] {
+    for name in ["lexer","syntax","types","output","calls","lowering","exports","declarations","module","index","driver"] {
         std::fs::remove_file(dir.join(format!("{name}.bnet"))).unwrap();
     }
     let run=Command::new(&exe).current_dir(&dir).output().unwrap();
@@ -483,6 +484,7 @@ fn resumable_scan_accepts_real_compiler_sources() -> Result<(),String> {
                 assert!(!a.is_empty() && !b.is_empty());
                 assert!(src[word(r,3)..word(r,5)].contains('.'));
             }
+            verify_declaration_index(policy,qualified,&tokens)?;
             eprintln!("resumable source {} bytes, {} tokens, {} scan steps",src.len(),tokens.len(),rounds);
         }
         for bad in ["fn main()->Int{1@2}","fn main()->Int{a..b()}"] {
@@ -498,6 +500,138 @@ fn resumable_scan_accepts_real_compiler_sources() -> Result<(),String> {
                 }
                 s=next;
             }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    Ok(())
+}
+
+fn verify_declaration_index(policy:&Program,qualified:&[u8],raw:&[String])->Result<(),String> {
+    let word=|v:&[u8],i:usize|u16::from_be_bytes([v[i],v[i+1]]) as usize;
+    let mut tokens=Vec::new();
+    let mut i=0;
+    while i<raw.len() {
+        if i+2<raw.len() && raw[i+1]=="." {
+            tokens.push(format!("{}.{}",raw[i],raw[i+2]));
+            i+=3;
+        } else {
+            tokens.push(raw[i].clone());
+            i+=1;
+        }
+    }
+    assert_eq!(tokens.len()*9,qualified.len());
+    let input=Val::Bytes(Bytes::new(qualified)?);
+    let mut state=Bytes::new(&[])?;
+    let mut cursor=0;
+    let mut rounds=0;
+    loop {
+        let Val::Bytes(next)=policy.call_export("index_resume",&[input.clone(),Val::Bytes(state)])? else {
+            return Err("expected declaration continuation".into());
+        };
+        let data=next.as_slice();
+        assert!(data.len()>=13,"index rejected at {cursor}/{}",tokens.len());
+        let end=word(data,0);
+        assert!(end>cursor && end<=tokens.len() && end-cursor<=16);
+        cursor=end;
+        state=next;
+        rounds+=1;
+        if cursor==tokens.len() { break; }
+    }
+    let data=state.as_slice();
+    assert_eq!(word(data,2),tokens.len());
+    assert_eq!(word(data,4),65535);
+    assert_eq!(word(data,6),0);
+    assert_eq!(data[12],1);
+    assert_eq!((data.len()-13)%11,0);
+    // Independent reference: walk the seed lexer token list and compare
+    // every signature/body boundary, rather than running the Bina indexer
+    // a second time as its own oracle.
+    let (mut pos,mut local,mut external)=(0,0,0);
+    let mut records=0;
+    for d in data[13..].chunks_exact(11) {
+        let public=tokens[pos]=="pub";
+        let head=pos+usize::from(public);
+        let imported=tokens[head]=="import";
+        assert!(imported || tokens[head]=="fn");
+        let name=head+1;
+        assert_eq!(word(d,0),name);
+        let close_paren=(name+2..tokens.len()).find(|&j|tokens[j]==")").unwrap();
+        let param_count=tokens[name+2..close_paren].iter().filter(|t|t.as_str()==":").count();
+        assert_eq!(d[6] as usize,param_count);
+        assert_eq!(tokens[close_paren+1],"->");
+        let ret=match tokens[close_paren+2].as_str() { "Int"=>0,"Bool"=>1,"Bytes"=>2,_=>panic!("unknown return type") };
+        assert_eq!(d[7],ret);
+        let open=close_paren+3;
+        assert_eq!(word(d,2),open+1);
+        let end=if imported {
+            assert_eq!(tokens[open],";");
+            open
+        } else {
+            assert_eq!(tokens[open],"{");
+            let mut depth=1;
+            let mut j=open+1;
+            while depth>0 {
+                if tokens[j]=="{" { depth+=1; }
+                if tokens[j]=="}" { depth-=1; }
+                j+=1;
+            }
+            j-1
+        };
+        assert_eq!(word(d,4),end);
+        assert_eq!(d[8],if imported{2}else if public{1}else{0});
+        let id=if imported { external+=1; external } else if tokens[name]=="main" { 0 } else { local+=1; local };
+        assert_eq!(word(d,9),id);
+        pos=end+1;
+        records+=1;
+    }
+    assert_eq!(pos,tokens.len());
+    assert_eq!(word(data,8),local);
+    assert_eq!(word(data,10),external);
+    if tokens.len()>256 {
+        assert!(data[13..].chunks_exact(11).any(|d|word(d,0)>255));
+        assert!(rounds>16);
+    }
+    eprintln!("indexed {} tokens, {} declarations in {} bounded steps",tokens.len(),records,rounds);
+    Ok(())
+}
+
+#[test]
+fn resumable_index_rejects_incomplete_declarations() -> Result<(),String> {
+    let (p,dir)=linked();
+    let restored=compiler::load_compiled_package(&compiler::compile_package(&p)?)?;
+    for policy in [&p,&restored] {
+        for source in [
+            "fn main()->Int{1",
+            "fn f()->Int{1}",
+            "fn main()->Int{1} fn main()->Int{2}",
+            "pub fn main()->Int{0}",
+            "fn main(x:Int)->Int{x}",
+            "fn main()->Int{}",
+            "fn main()->Int{1} fn f(x:Int)->Int{",
+            "fn main()->Int{1} import a.f()->Int",
+            "pub import a.f()->Int; fn main()->Int{0}",
+            "fn f(a.b:Int)->Int{0} fn main()->Int{1}",
+            "fn main()->Int; ",
+        ] {
+            let Val::Bytes(raw)=policy.call_export("scan_body",&[Val::Bytes(Bytes::new(source.as_bytes())?)])? else { return Err("expected token table".into()); };
+            assert!(!raw.as_slice().is_empty(),"{source}: lexer rejected");
+            let mut q=Bytes::new(&[])?;
+            loop {
+                let Val::Bytes(next)=policy.call_export("qualify_resume",&[Val::Bytes(raw.clone()),Val::Bytes(q)])? else { return Err("expected qualification".into()); };
+                assert!(!next.as_slice().is_empty(),"{source}: qualification rejected");
+                let end=u16::from_be_bytes([next.as_slice()[0],next.as_slice()[1]]) as usize;
+                q=next;
+                if end==raw.as_slice().len() { break; }
+            }
+            let input=Val::Bytes(Bytes::new(&q.as_slice()[2..])?);
+            let mut state=Bytes::new(&[])?;
+            let mut rejected=false;
+            for _ in 0..64 {
+                let Val::Bytes(next)=policy.call_export("index_resume",&[input.clone(),Val::Bytes(state)])? else { return Err("expected index".into()); };
+                if next.as_slice().is_empty() { rejected=true; break; }
+                state=next;
+            }
+            assert!(rejected,"accepted {source}");
         }
     }
     std::fs::remove_dir_all(dir).unwrap();

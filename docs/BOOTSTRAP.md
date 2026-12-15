@@ -928,3 +928,38 @@ This does not yet remove the 512-byte/64-token limit of compile_source:
 the next stages need wider declaration indices and resumable
 declaration collection, per-function lowering and package assembly.
 The existing Node/Link and checked package formats are unchanged.
+
+
+### Resumable wide declaration index
+
+compile_index.bina adds a Bina-owned index_resume entry point over
+the qualified nine-byte token table. Its opaque continuation is
+a 13-byte header (cursor, declaration start, opening brace or
+65535, brace depth, local count, import count, main count) followed
+by eleven-byte descriptors: name token index, body start, body
+end, arity, return type, visibility/import flag, and identity.
+All token positions and identities in the descriptors are 16-bit.
+Import identities are ordinal within imports; the final canonical
+identity is local count plus import ordinal.
+
+Each invocation advances at most sixteen tokens. Nested brace
+tracking is resumed rather than restarting at the declaration
+start; complete headers use the existing Bina signature parser.
+Exactly one parameterless, nonpublic main is required. The stage
+rejects incomplete declarations, missing or duplicate main and
+qualified parameter names. Duplicate non-entry symbols and body
+semantics belong to later compiler stages. Continuations are for
+the same immutable qualified table, not an untrusted checkpoint
+format. The original lexer, Bytes, VM and seed token limits remain.
+
+The original and reloaded direct compiler index real type_rules
+(575 qualified tokens, 4 declarations), parser_stream (2520, 22),
+compile_lower (3766, 37) and compile_body (3045, 31) sources.
+An independent walk of the seed lexer tokens verifies each
+descriptor's boundaries, signature, kind, and identity ordinal.
+The largest tested index takes 236 bounded steps. This stage
+does not yet lower or assemble those modules. The old compile_source
+entry point still has its original short-source limit. Next:
+consume wide descriptors in resumable global resolution and
+per-function lowering, and assemble canonical packages. The
+full compiler self-compilation gate remains outstanding.

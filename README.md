@@ -2,7 +2,9 @@
 
 **Simple. Correct. Evolvable.**
 
-A graph-native experimental programming language for humans and AI.
+**The best programming language for the AI era** — our design goal.
+
+Bina replaces traditional memory-address pointers with location-independent node references, representing data, relationships and programs in a unified binary-relation network with native persistence. Designed as both a programming language and an evolvable database, Bina makes programs easier for AI to understand, write and modify, reducing development complexity and accelerating software iteration.
 
 [中文说明](README.zh-CN.md) · [Design rationale](docs/DESIGN.md) · [Roadmap](ROADMAP.md) · [Language reference](docs/LANGUAGE.md) · [Contributing](CONTRIBUTING.md)
 
@@ -14,7 +16,7 @@ Bina (suggested pronunciation: BEE-nuh) takes its name from binary relationships
 
 Think of Bina as a programming language with a built-in database, designed for both people and AI.
 
-- **Like source code:** a persisted binary-relation network is the program itself. Text is a human-friendly representation; AI Studio (AS99) is the IDE, and MCP lets AI inspect and edit each project's own network.
+- **Like source code:** a persisted binary-relation network is the program itself. Text is a human-friendly representation; WebCode AI Studio is Bina’s first IDE, and MCP lets AI inspect and edit each project's own network.
 - **Like Node.js:** distribute the program network with a compatible Bina runtime. Authorized developers or AI can modify the network, validate it, save it and run the next version.
 - **Like Rust:** compile the network into a native executable without distributing the original source network. Direct source-network editing is no longer available; upgrades use a new executable and compatible data migrations.
 - **Like a language and database in one:** instead of maintaining classes, ORM mappings and SQL tables separately, define types, properties and relationships once. The same engine is intended to persist application data, embedded or as a Docker service.
@@ -82,6 +84,14 @@ Bina aims to unite programming and data storage: classes, properties, instances 
 This is a roadmap goal, not a feature claim for the current alpha. See [native persistence and evolution](docs/PERSISTENCE.md) and the [roadmap](ROADMAP.md).
 
 ## Ecosystem
+
+[Official website](https://bina.qhkly.com/)
+
+Three independent products for the AI era:
+
+- [**WebCode Bina**](https://bina.qhkly.com/) — The best programming language for the AI era. Make programs easier for AI to understand, write and modify, accelerating software iteration.
+- [**WebCode AI Studio**](https://ai-studio.qhkly.com/) — The best programming IDE for the AI era. Bina’s first IDE (integration in development), amplifying individual developers through multi-agent collaboration.
+- [**WebClaw**](https://webclaw.qhkly.com/) — The best personal operating system for the AI era. Give everyone’s AI an independent, secure computer of its own.
 
 Bina's language, compiler, runtime, necessary graph storage, standard library and public extension interfaces are intended to be open. WebCode AI Studio is a separate commercial IDE; using it will not be required. The current preview is MIT-licensed.
 

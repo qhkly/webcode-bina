@@ -56,6 +56,38 @@ pub fn verify_arm64(
             "fn main()->Int{let x:Int=7;(if false{2}else{x})-3}",
             Some(4),
         ),
+        ("fn main()->Int{while i:Int=0;i<42{i+1}}", Some(42)),
+        (
+            "fn main()->Int{while i:Int=42;false{9223372036854775807+1}}",
+            Some(42),
+        ),
+        ("fn main()->Int{while i:Int=0;i<4096{i+1}}", Some(4096)),
+        ("fn main()->Int{while i:Int=0;i<4097{i+1}}", None),
+        ("fn main()->Int{while i:Int=0;true{i}}", None),
+        (
+            "fn main()->Int{while i:Int=0;i<4{let j:Int=while j:Int=0;j<3{j+1};i+j}}",
+            Some(6),
+        ),
+        (
+            "fn main()->Int{let a:Int=while i:Int=0;i<2048{i+1};while j:Int=a;j<4096{j+1}}",
+            Some(4096),
+        ),
+        (
+            "fn main()->Int{let a:Int=while i:Int=0;i<2048{i+1};while j:Int=a;j<4097{j+1}}",
+            None,
+        ),
+        (
+            "fn main()->Int{while i:Int=9223372036854775807;true{i+1}}",
+            None,
+        ),
+        (
+            "fn main()->Int{while i:Int=0;9223372036854775807+1==0{i+1}}",
+            None,
+        ),
+        (
+            "fn main()->Int{if while b:Bool=true;b{false}{0}else{42}}",
+            Some(42),
+        ),
     ];
     let mut asm = String::from(".text\n");
     let mut c = String::from("#include <stdint.h>\n#include <stdio.h>\n");
@@ -73,10 +105,10 @@ pub fn verify_arm64(
             assert_eq!(
                 code,
                 vec![
-                    0xe8, 3, 0, 0xaa, 0xe9, 3, 0, 0x91, 0xff, 3, 8, 0xd1, 0xea, 3, 0, 0x91, 0x40,
-                    5, 0x80, 0xd2, 0, 0, 0xa0, 0xf2, 0, 0, 0xc0, 0xf2, 0, 0, 0xe0, 0xf2, 0xe0,
-                    0x0f, 0x1f, 0xf8, 0xe0, 7, 0x41, 0xf8, 0x3f, 1, 0, 0x91, 0, 1, 0, 0xf9, 0, 0,
-                    0x80, 0x52, 0xc0, 3, 0x5f, 0xd6
+                    0xe8, 3, 0, 0xaa, 0xe9, 3, 0, 0x91, 0xff, 3, 8, 0xd1, 0xea, 3, 0, 0x91, 0x0b,
+                    0, 0x82, 0xd2, 0x40, 5, 0x80, 0xd2, 0, 0, 0xa0, 0xf2, 0, 0, 0xc0, 0xf2, 0, 0,
+                    0xe0, 0xf2, 0xe0, 0x0f, 0x1f, 0xf8, 0xe0, 7, 0x41, 0xf8, 0x3f, 1, 0, 0x91, 0,
+                    1, 0, 0xf9, 0, 0, 0x80, 0x52, 0xc0, 3, 0x5f, 0xd6
                 ]
             );
         }
@@ -99,7 +131,6 @@ pub fn verify_arm64(
     }
     for src in [
         "fn main()->Bool{true}",
-        "fn main()->Int{while i:Int=0;i<4{i+1}}",
         "fn main()->Int{byte_len(bytes(0x01))}",
         "fn f()->Int{1} fn main()->Int{f()}",
         "import io.read(n:Int)->Int; fn main()->Int{io.read(1)}",

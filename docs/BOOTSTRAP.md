@@ -1157,7 +1157,7 @@ backend. It consumes the canonical BINAIR01 representation, with empty
 function/import/export tables and a closed Int-result expression. The
 supported subset includes signed 64-bit literals, addition, subtraction,
 multiplication, Bool literals, scalar comparisons, local Int/Bool
-bindings and references, conditional expressions and lazy &&/||.
+bindings and references, conditional expressions, lazy &&/|| and stateful while expressions.
 Unsupported constructs are rejected rather than falling back.
 
 A bounded prefix scan and reverse structural reduction produce chunks
@@ -1169,6 +1169,11 @@ values use aligned 16-byte stack slots. The independently checked IR
 ensures lexical binding validity; the emitter rejects out-of-range
 IDs. No dynamic machine-code patching or executable-memory mapping is
 needed. Branch offsets are computed in Bina from emitted chunk sizes.
+
+A shared native fuel register starts at 4096 and is decremented before each
+loop update, after evaluating its condition, matching the checked interpreter.
+Nested and consecutive loops share the budget. A backward branch is encoded
+in Bina; budget exhaustion returns status 1 without writing the result.
 
 The leaf function preserves stack alignment and restores SP on success
 or failure. Only volatile registers are used. Signed arithmetic overflow
@@ -1188,13 +1193,14 @@ The regression compiles the emitter itself and all test inputs using the
 third-generation Bina compiler, feeds the emitted bytes unchanged into
 an assembly .byte section, and uses clang solely to assemble/link a C
 test harness and those bytes. On ARM64 macOS/Linux, the resulting native
-executable checks 23 cases against checked-IR semantics: literal bit
+executable checks 34 cases against checked-IR semantics: literal bit
 patterns, nested arithmetic, subtraction order, negative multiplication,
 signed bounds and overflow, nested bindings and shadowing, all scalar
 comparisons, nested conditionals, skipped overflowing branches, lazy
-Boolean operators and evaluated overflow. Invalid packages, imports,
-calls, loops, Bytes and non-Int results are rejected. On other
+Boolean operators, evaluated overflow, nested loops, zero iterations,
+exactly 4096 updates, shared fuel exhaustion and infinite-loop rejection.
+Invalid packages, imports, calls, Bytes and non-Int results are rejected. On other
 architectures only code generation and rejection are tested.
 This is a direct native subset, not a complete self-hosted native
-compiler. Loops, calls, Bytes, effects, object format and standalone
+compiler. Calls, Bytes, effects, object format and standalone
 runtime still need implementation.

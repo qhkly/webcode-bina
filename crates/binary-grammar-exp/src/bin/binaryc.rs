@@ -42,6 +42,26 @@ fn cli() -> R<()> {
         println!("built checked compiler {}", a.last().unwrap());
         return Ok(());
     }
+    if a[0] == "run-io" {
+        if a.len() != 4 {
+            return Err("usage: bina run-io <program.bpk> <input-file> <new-output-file>".into());
+        }
+        let path = Path::new(&a[1]);
+        if !fs::metadata(path).map_err(|e|e.to_string())?.is_file() {
+            return Err("expected regular checked package".into());
+        }
+        let file = fs::File::open(path).map_err(|e|e.to_string())?;
+        if !file.metadata().map_err(|e|e.to_string())?.is_file() {
+            return Err("expected regular checked package".into());
+        }
+        let mut data = Vec::new();
+        file.take(1024*1024+1).read_to_end(&mut data).map_err(|e|e.to_string())?;
+        if data.len() > 1024*1024 { return Err("checked package exceeds IO loader budget".into()); }
+        let program = compiler::load_compiled_package(&data)?;
+        let value = binary_grammar_exp::host_io::run_io_file(&program,Path::new(&a[2]),Path::new(&a[3]))?;
+        println!("{value}");
+        return Ok(());
+    }
     if a[0] == "package-compile-direct" {
         if a.len() != 6 {
             return Err("usage: bina package-compile-direct <cache> <lock> <compiler-alias> <source.bina> <new.bpk>".into());

@@ -12,7 +12,7 @@ use crate::{grammar::World, wml};
 pub use bootstrap_lexer::source_tokens_with_bina_lexer;
 pub use ir::{
     Bytes, DebugEvent, DebugFault, DebugFrame, DebugHook, ExecutionStats, FunctionSignature,
-    Import, Ty, Val,
+    HostImports, Import, Ty, Val,
 };
 type R<T> = Result<T, String>;
 
@@ -25,6 +25,10 @@ impl Program {
     }
     pub fn run(&self) -> R<Val> {
         self.0.run()
+    }
+    /// Execute with explicitly granted host imports. Ordinary run() remains pure.
+    pub fn run_with_host(&self, capabilities: &mut dyn HostImports) -> R<Val> {
+        self.0.run_with_host(capabilities)
     }
     /// Measure the interpreter directly, without debugger snapshots or pauses.
     /// The instrumented run has its own one-million-expression budget.

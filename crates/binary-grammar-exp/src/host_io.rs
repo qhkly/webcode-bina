@@ -30,7 +30,7 @@ impl ByteBudget {
     }
     /// An empty successful result denotes EOF. Errors conservatively consume
     /// the reservation; no claim is made about external side effects.
-    pub fn read_chunk(&mut self, stream: &mut impl Read, len: usize) -> io::Result<Vec<u8>> {
+    pub fn read_chunk(&mut self, stream: &mut (impl Read + ?Sized), len: usize) -> io::Result<Vec<u8>> {
         self.reserve(len)?;
         let mut bytes = vec![0; len];
         let n = stream.read(&mut bytes)?;
@@ -45,7 +45,7 @@ impl ByteBudget {
         Ok(bytes)
     }
     /// Returns actual written bytes; callers explicitly handle short writes.
-    pub fn write_chunk(&mut self, stream: &mut impl Write, bytes: &[u8]) -> io::Result<usize> {
+    pub fn write_chunk(&mut self, stream: &mut (impl Write + ?Sized), bytes: &[u8]) -> io::Result<usize> {
         self.reserve(bytes.len())?;
         let n = stream.write(bytes)?;
         if n > bytes.len() {
@@ -180,4 +180,69 @@ pub fn compile_direct_file(
     let package = crate::compiler::compile_source_direct(compiler, source)?;
     crate::packages::write_new(output, &package).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// The guest may use only these already-opened streams. There is no path,
+/// address, descriptor number, open, seek, or ambient network capability.
+/// A failed transfer aborts guest execution; it cannot roll back an external
+/// stream. Use a staged writer when all-or-nothing publication is required.
+pub struct StreamEffects<'a> {
+    reader: Option<&'a mut dyn Read>,
+    writer: Option<&'a mut dyn Write>,
+    budget: ByteBudget,
+    calls: usize,
+}
+impl<'a> StreamEffects<'a> {
+    pub fn new(reader: Option<&'a mut dyn Read>, writer: Option<&'a mut dyn Write>, bytes: usize, calls: usize) -> Self {
+        Self { reader, writer, budget: ByteBudget::new(bytes), calls }
+    }
+    pub fn remaining_bytes(&self) -> usize { self.budget.remaining() }
+}
+impl crate::compiler::HostImports for StreamEffects<'_> {
+    fn supports(&self, import: &crate::compiler::Import) -> bool {
+        use crate::compiler::Ty;
+        import.alias == "io" && match import.name.as_str() {
+            "read" => self.reader.is_some() && import.parameters == [Ty::Int] && import.returns == Ty::Bytes,
+            "write" => self.writer.is_some() && import.parameters == [Ty::Bytes] && import.returns == Ty::Int,
+            _ => false,
+        }
+    }
+    fn invoke(&mut self, import: &crate::compiler::Import, args: &[crate::compiler::Val]) -> Result<crate::compiler::Val, String> {
+        use crate::compiler::{Bytes, Val};
+        if !self.supports(import) { return Err("ungranted stream capability".into()); }
+        self.calls = self.calls.checked_sub(1).ok_or("stream call budget exceeded")?;
+        match (import.name.as_str(), args) {
+            ("read", [Val::Int(n)]) => {
+                let n = usize::try_from(*n).map_err(|_| "invalid read size")?;
+                let reader = self.reader.as_deref_mut().ok_or("read capability absent")?;
+                let data = self.budget.read_chunk(reader,n).map_err(|e| e.to_string())?;
+                Ok(Val::Bytes(Bytes::new(&data)?))
+            }
+            ("write", [Val::Bytes(data)]) => {
+                let writer = self.writer.as_deref_mut().ok_or("write capability absent")?;
+                let n = self.budget.write_chunk(writer,data.as_slice()).map_err(|e|e.to_string())?;
+                Ok(Val::Int(n as i64))
+            }
+            _ => Err("invalid stream arguments".into()),
+        }
+    }
+}
+
+/// A bounded file invocation. Guest output is staged until a successful
+/// return, then published with the same no-overwrite operation as packages.
+pub fn run_io_file(program: &crate::compiler::Program, input: &std::path::Path, output: &std::path::Path) -> Result<crate::compiler::Val,String> {
+    use std::fs::{self,File};
+    const BUDGET: usize = 128*1024;
+    if !fs::metadata(input).map_err(|e|e.to_string())?.is_file() {
+        return Err("expected regular input file".into());
+    }
+    if output.symlink_metadata().is_ok() { return Err("output already exists".into()); }
+    let mut file = File::open(input).map_err(|e|e.to_string())?;
+    if !file.metadata().map_err(|e|e.to_string())?.is_file() {
+        return Err("expected regular input file".into());
+    }
+    let mut staged=Vec::new();
+    let result=program.run_with_host(&mut StreamEffects::new(Some(&mut file),Some(&mut staged),BUDGET,1024))?;
+    crate::packages::write_new(output,&staged).map_err(|e|e.to_string())?;
+    Ok(result)
 }

@@ -298,6 +298,7 @@ impl Expr {
         fuel: &mut usize,
         debug: &mut Option<DebugContext<'_>>,
         profile: &mut Option<ExecutionStats>,
+        host: &mut Option<HostContext<'_>>,
     ) -> R<Val> {
         if let Self::Located(node, expr) = self {
             if let Some(stats) = profile {
@@ -306,7 +307,7 @@ impl Expr {
             if let Some(observer) = debug {
                 observer.observe(env, expr.kind(), Some(*node), *fuel)?;
             }
-            let result = expr.eval_inner(env, functions, depth, fuel, debug, profile);
+            let result = expr.eval_inner(env, functions, depth, fuel, debug, profile, host);
             if let (Err(message), Some(observer)) = (&result, debug) {
                 if observer.fault.is_none() && !observer.hook_failed {
                     observer.fault = Some(DebugFault {
@@ -325,7 +326,7 @@ impl Expr {
         if let Some(observer) = debug {
             observer.observe(env, self.kind(), None, *fuel)?;
         }
-        self.eval_inner(env, functions, depth, fuel, debug, profile)
+        self.eval_inner(env, functions, depth, fuel, debug, profile, host)
     }
     fn eval_inner(
         &self,
@@ -335,14 +336,40 @@ impl Expr {
         fuel: &mut usize,
         debug: &mut Option<DebugContext<'_>>,
         profile: &mut Option<ExecutionStats>,
+        host: &mut Option<HostContext<'_>>,
     ) -> R<Val> {
         match self {
             Self::Located(..) => unreachable!("locations handled by eval"),
             Self::Call(id, _, args) => {
+                if !functions.contains_key(id) {
+                    let import = host.as_ref().and_then(|h| h.imports.get(id)).cloned()
+                        .ok_or("missing checked function or host grant")?;
+                    if depth >= MAX_DEPTH || *fuel == 0 {
+                        return Err("call budget exceeded".into());
+                    }
+                    *fuel -= 1;
+                    if args.len() != import.parameters.len() {
+                        return Err("host argument count mismatch".into());
+                    }
+                    let mut values = Vec::with_capacity(args.len());
+                    for (arg, ty) in args.iter().zip(&import.parameters) {
+                        let value = arg.eval(env, functions, depth, fuel, debug, profile, host)?;
+                        if !value_has_type(&value, *ty) {
+                            return Err("host argument type mismatch".into());
+                        }
+                        values.push(value);
+                    }
+                    let result = host.as_mut().ok_or("host grant absent")?
+                        .capabilities.invoke(&import, &values)?;
+                    if !value_has_type(&result, import.returns) {
+                        return Err("host result type mismatch".into());
+                    }
+                    return Ok(result);
+                }
                 let f = functions.get(id).ok_or("missing checked function")?;
                 let mut callee = BTreeMap::new();
                 for ((param, _), arg) in f.params.iter().zip(args) {
-                    let val = arg.eval(env, functions, depth, fuel, debug, profile)?;
+                    let val = arg.eval(env, functions, depth, fuel, debug, profile, host)?;
                     callee.insert(*param, val);
                 }
                 if depth >= MAX_DEPTH || *fuel == 0 {
@@ -366,7 +393,7 @@ impl Expr {
                 }
                 let result = f
                     .body
-                    .eval(&mut callee, functions, depth + 1, fuel, debug, profile);
+                    .eval(&mut callee, functions, depth + 1, fuel, debug, profile, host);
                 if let Some(stats) = profile {
                     stats.suspended_bindings -= env.len();
                 }
@@ -380,31 +407,31 @@ impl Expr {
                 .cloned()
                 .ok_or("unbound runtime variable".into()),
             Self::Let(id, init, body) => {
-                let value = init.eval(env, functions, depth, fuel, debug, profile)?;
+                let value = init.eval(env, functions, depth, fuel, debug, profile, host)?;
                 if env.contains_key(id) {
                     return Err("duplicate active binding".into());
                 }
                 env.insert(*id, value);
-                let result = body.eval(env, functions, depth, fuel, debug, profile);
+                let result = body.eval(env, functions, depth, fuel, debug, profile, host);
                 env.remove(id);
                 result
             }
             Self::While(id, init, condition, step) => {
-                let value = init.eval(env, functions, depth, fuel, debug, profile)?;
+                let value = init.eval(env, functions, depth, fuel, debug, profile, host)?;
                 if env.contains_key(id) {
                     return Err("duplicate active binding".into());
                 }
                 env.insert(*id, value);
                 let result = (|| -> R<Val> {
                     loop {
-                        match condition.eval(env, functions, depth, fuel, debug, profile)? {
+                        match condition.eval(env, functions, depth, fuel, debug, profile, host)? {
                             Val::Bool(false) => return env.get(id).cloned().ok_or("unbound loop state".into()),
                             Val::Bool(true) => {}
                             _ => return Err("invalid loop condition".into()),
                         }
                         if *fuel == 0 { return Err("loop budget exceeded".into()); }
                         *fuel -= 1;
-                        let next = step.eval(env, functions, depth, fuel, debug, profile)?;
+                        let next = step.eval(env, functions, depth, fuel, debug, profile, host)?;
                         env.insert(*id, next);
                     }
                 })();
@@ -412,14 +439,14 @@ impl Expr {
                 result
             }
             Self::Lit(v) => Ok(v.clone()),
-            Self::ByteLen(a) => match a.eval(env, functions, depth, fuel, debug, profile)? {
+            Self::ByteLen(a) => match a.eval(env, functions, depth, fuel, debug, profile, host)? {
                 Val::Bytes(b) => Ok(Val::Int(b.as_slice().len() as i64)),
                 _ => Err("expected Bytes".into()),
             },
             Self::ByteSlice(a, b, c) => {
-                let value = a.eval(env, functions, depth, fuel, debug, profile)?;
-                let start = b.eval(env, functions, depth, fuel, debug, profile)?;
-                let end = c.eval(env, functions, depth, fuel, debug, profile)?;
+                let value = a.eval(env, functions, depth, fuel, debug, profile, host)?;
+                let start = b.eval(env, functions, depth, fuel, debug, profile, host)?;
+                let end = c.eval(env, functions, depth, fuel, debug, profile, host)?;
                 let (Val::Bytes(value), Val::Int(start), Val::Int(end)) = (value, start, end) else {
                     return Err("invalid byte slice types".into());
                 };
@@ -427,23 +454,23 @@ impl Expr {
                 let end = usize::try_from(end).map_err(|_| "byte slice out of bounds")?;
                 Ok(Val::Bytes(Bytes::new(value.as_slice().get(start..end).ok_or("byte slice out of bounds")?)?))
             }
-            Self::If(c, a, b) => match c.eval(env, functions, depth, fuel, debug, profile)? {
-                Val::Bool(true) => a.eval(env, functions, depth, fuel, debug, profile),
-                Val::Bool(false) => b.eval(env, functions, depth, fuel, debug, profile),
+            Self::If(c, a, b) => match c.eval(env, functions, depth, fuel, debug, profile, host)? {
+                Val::Bool(true) => a.eval(env, functions, depth, fuel, debug, profile, host),
+                Val::Bool(false) => b.eval(env, functions, depth, fuel, debug, profile, host),
                 _ => Err("invalid condition".into()),
             },
             Self::Bin(op, a, b) => {
-                let a = a.eval(env, functions, depth, fuel, debug, profile)?;
+                let a = a.eval(env, functions, depth, fuel, debug, profile, host)?;
                 // Boolean operators are short-circuiting in both backends.
                 match (op, &a) {
                     (Op::And, Val::Bool(false)) => return Ok(Val::Bool(false)),
                     (Op::Or, Val::Bool(true)) => return Ok(Val::Bool(true)),
                     (Op::And | Op::Or, Val::Bool(_)) => {
-                        return b.eval(env, functions, depth, fuel, debug, profile)
+                        return b.eval(env, functions, depth, fuel, debug, profile, host)
                     }
                     _ => {}
                 }
-                let b = b.eval(env, functions, depth, fuel, debug, profile)?;
+                let b = b.eval(env, functions, depth, fuel, debug, profile, host)?;
                 if matches!(op, Op::Eq | Op::Ne) {
                     return Ok(Val::Bool(if matches!(op, Op::Eq) {
                         a == b
@@ -605,6 +632,21 @@ pub struct Import {
     pub returns: Ty,
 }
 
+/// Explicit trusted capabilities for an interpreted invocation. Implementors
+/// must match complete signatures and enforce their own resource budgets.
+pub trait HostImports {
+    fn supports(&self, import: &Import) -> bool;
+    fn invoke(&mut self, import: &Import, args: &[Val]) -> R<Val>;
+}
+
+struct HostContext<'a> {
+    imports: &'a BTreeMap<NodeId, Import>,
+    capabilities: &'a mut dyn HostImports,
+}
+fn value_has_type(value: &Val, ty: Ty) -> bool {
+    matches!((value, ty), (Val::Int(_), Ty::Int) | (Val::Bool(_), Ty::Bool) | (Val::Bytes(_), Ty::Bytes))
+}
+
 #[derive(Clone)]
 pub(super) struct Executable {
     pub main: Expr,
@@ -628,7 +670,18 @@ impl Executable {
             &mut fuel,
             &mut None,
             &mut None,
+            &mut None,
         )
+    }
+    pub fn run_with_host(&self, capabilities: &mut dyn HostImports) -> R<Val> {
+        for import in self.imports.values() {
+            if !capabilities.supports(import) {
+                return Err(format!("ungranted host import {}.{}", import.alias, import.name));
+            }
+        }
+        let mut fuel = MAX_CALLS;
+        self.main.eval(&mut BTreeMap::new(), &self.functions, 0, &mut fuel,
+            &mut None, &mut None, &mut Some(HostContext { imports: &self.imports, capabilities }))
     }
     pub fn profile_run(&self) -> (R<Val>, ExecutionStats) {
         if !self.imports.is_empty() {
@@ -646,6 +699,7 @@ impl Executable {
             &mut fuel,
             &mut None,
             &mut profile,
+            &mut None,
         );
         (result, profile.unwrap_or_default())
     }
@@ -677,6 +731,7 @@ impl Executable {
             0,
             &mut fuel,
             &mut debug,
+            &mut None,
             &mut None,
         );
         (result, debug.and_then(|d| d.fault))
@@ -730,6 +785,7 @@ impl Executable {
             &self.functions,
             1,
             &mut fuel,
+            &mut None,
             &mut None,
             &mut None,
         )

@@ -2,7 +2,9 @@
 
 **Simple. Correct. Evolvable.**
 
-A graph-native experimental programming language for humans and AI.
+**The best programming language for the AI era** — our design goal.
+
+Bina replaces traditional memory-address pointers with location-independent node references, representing data, relationships and programs in a unified binary-relation network with native persistence. Designed as both a programming language and an evolvable database, Bina makes programs easier for AI to understand, write and modify, reducing development complexity and accelerating software iteration.
 
 [中文说明](README.zh-CN.md) · [Design rationale](docs/DESIGN.md) · [Roadmap](ROADMAP.md) · [Language reference](docs/LANGUAGE.md) · [Contributing](CONTRIBUTING.md)
 
@@ -14,7 +16,7 @@ Bina (suggested pronunciation: BEE-nuh) takes its name from binary relationships
 
 Think of Bina as a programming language with a built-in database, designed for both people and AI.
 
-- **Like source code:** a persisted binary-relation network is the program itself. Text is a human-friendly representation; AI Studio (AS99) is the IDE, and MCP lets AI inspect and edit each project's own network.
+- **Like source code:** a persisted binary-relation network is the program itself. Text is a human-friendly representation; WebCode AI Studio is Bina’s first IDE, and MCP lets AI inspect and edit each project's own network.
 - **Like Node.js:** distribute the program network with a compatible Bina runtime. Authorized developers or AI can modify the network, validate it, save it and run the next version.
 - **Like Rust:** compile the network into a native executable without distributing the original source network. Direct source-network editing is no longer available; upgrades use a new executable and compatible data migrations.
 - **Like a language and database in one:** instead of maintaining classes, ORM mappings and SQL tables separately, define types, properties and relationships once. The same engine is intended to persist application data, embedded or as a Docker service.

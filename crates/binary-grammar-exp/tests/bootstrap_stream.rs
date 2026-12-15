@@ -43,6 +43,10 @@ fn stream_reads_complete_programs() -> Result<(), String> {
         ("rules", RULES),
         ("http", HTTP),
         ("evaluator", EVAL),
+        (
+            "emitter",
+            include_str!("../../../examples/bootstrap/graph_emit.bina"),
+        ),
         ("parser_v5", PRIOR),
         ("parser_v6", STREAM),
         ("scanner", &scanner_source()),

@@ -512,3 +512,174 @@ fn network_native_and_interpreted_match() {
     }
     std::fs::remove_dir(dir).unwrap();
 }
+
+// The package adapter only installs and links Bina programs. Source text
+// crosses into Bina as bytes. Neither the parser's output nor any graph
+// edges pass through the Rust reference builder on the way to execution.
+fn graph_compiler(dir: &std::path::Path) -> Program {
+    use binary_grammar_exp::{
+        packages::{PackageLock, PackageStore},
+        persist,
+    };
+    let mut store = PackageStore::open(&dir.join("cache")).unwrap();
+    let mut spec = String::from("BINA-LOCK 1\n");
+    for (name, src) in [
+        (
+            "syntax",
+            include_str!("../../../examples/bootstrap/parser_stream.bina"),
+        ),
+        ("machine", NETWORK_EVAL),
+        (
+            "output",
+            include_str!("../../../examples/bootstrap/graph_emit.bina"),
+        ),
+        (
+            "driver",
+            include_str!("../../../examples/bootstrap/graph_compile.bina"),
+        ),
+    ] {
+        let path = dir.join(format!("{name}.bnet"));
+        let w = compiler::parse_graph(&compiler::source_to_graph(src).unwrap()).unwrap();
+        let mut s = Store::in_memory();
+        persist::install(&mut s, &w).unwrap();
+        s.save_final_state(&path).unwrap();
+        let hash = store.publish(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        spec.push_str(&format!("package {name} {name} 1.0.0 {hash}\n"));
+    }
+    spec.push_str("root app driver\ndep driver syntax syntax\ndep driver machine machine\ndep driver output output\n");
+    let lock = PackageLock::parse(&spec).unwrap();
+    std::fs::write(dir.join("bina.lock"), lock.encode().unwrap()).unwrap();
+    store.link(&lock, None, "app").unwrap()
+}
+
+// Decode only after the Bina-to-Bina path has executed, to independently
+// check every degree and edge and to exercise the real checkpoint codec.
+fn graph_from_rows(bytes: &[u8]) -> Graph {
+    assert!(!bytes.is_empty() && bytes.len() % 3 == 0 && bytes.len() <= 765);
+    let mut graph = Graph::new();
+    let ids: Vec<_> = bytes.chunks_exact(3).map(|_| graph.create_node()).collect();
+    for (id, row) in ids.iter().zip(bytes.chunks_exact(3)) {
+        assert_ne!(row[1], 0);
+        assert_ne!(row[1], row[2]);
+        for &dst in &row[1..] {
+            if dst != 0 {
+                graph.connect(*id, ids[usize::from(dst) - 1]).unwrap();
+            }
+        }
+    }
+    for (id, row) in ids.iter().zip(bytes.chunks_exact(3)) {
+        assert_eq!(
+            graph.in_degree(*id),
+            usize::from(row[0]),
+            "wrong in-degree at {id:?}"
+        );
+    }
+    graph
+}
+
+#[test]
+fn bina_emits_and_runs_unlabelled_arithmetic_graphs() {
+    let dir = scratch_dir();
+    let p = graph_compiler(&dir);
+    assert_eq!(p.run(), Ok(Val::Int(42)));
+    let linked = compiler::load_compiled_package(&compiler::compile_package(&p).unwrap()).unwrap();
+    let evaluator = compiler::check_source(NETWORK_EVAL).unwrap();
+    let input = |s: &str| Val::Bytes(Bytes::new(s.as_bytes()).unwrap());
+    for (text, want) in [
+        ("40+2", 42),
+        ("40*2", 80),
+        ("2*40", 80),
+        ("0*5+3", 3),
+        ("7*0", 0),
+        ("2+3*4", 14),
+        ("(2+3)*4", 20),
+        ("2*(3+4)", 14),
+        (" 2 * (3 + 4)\n", 14),
+        ("(((((((((((((5)))))))))))))", 5),
+        ("62", 62),
+        ("0", 0),
+    ] {
+        let src = input(text);
+        assert_eq!(
+            linked.call_export("run_math", &[src.clone()]),
+            Ok(Val::Int(want)),
+            "{text}"
+        );
+        let Val::Bytes(rows) = linked.call_export("compile_math", &[src]).unwrap() else {
+            panic!("expected graph")
+        };
+        let g = graph_from_rows(rows.as_slice());
+        eprintln!("{text:?}: {} rows, result={want}", g.node_count());
+        assert_eq!(observe(&g), Ok(want as usize));
+        for seed in [1, 5, 17] {
+            let reloaded = Store::from_checkpoint(&checkpoint(&g, seed)).unwrap();
+            assert_eq!(reloaded.stats().symbols, 0);
+            assert_eq!(
+                run_network(&evaluator, reloaded.graph()),
+                Ok(Val::Int(want))
+            );
+        }
+    }
+    for bad in [
+        "",
+        "  ",
+        "2+",
+        "x",
+        "2-1",
+        "1 2",
+        "(7",
+        "7)",
+        "2**3",
+        "100",
+        "63",
+        "40+40",
+        &"(".repeat(49),
+    ] {
+        let src = input(bad);
+        assert_eq!(
+            p.call_export("compile_math", &[src.clone()]),
+            Ok(input("")),
+            "{bad:?}"
+        );
+        assert_eq!(
+            p.call_export("run_math", &[src]),
+            Ok(Val::Int(-1)),
+            "{bad:?}"
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn arithmetic_graph_pipeline_runs_without_the_package_store() {
+    use std::process::Command;
+    let dir = scratch_dir();
+    drop(graph_compiler(&dir));
+    let exe = dir.join(format!("math{}", std::env::consts::EXE_SUFFIX));
+    let cache = dir.join("cache");
+    let lock = dir.join("bina.lock");
+    let build = Command::new(env!("CARGO_BIN_EXE_bina"))
+        .arg("package-build-linked")
+        .arg(&cache)
+        .arg(&lock)
+        .arg("app")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    std::fs::remove_dir_all(cache).unwrap();
+    std::fs::remove_file(lock).unwrap();
+    let run = Command::new(&exe).current_dir(&dir).output().unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+    std::fs::remove_dir_all(dir).unwrap();
+}

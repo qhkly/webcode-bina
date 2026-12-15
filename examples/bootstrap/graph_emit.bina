@@ -1,0 +1,77 @@
+fn row(n: Int, a: Int, b: Int) -> Bytes {
+    byte_push(byte_push(byte_push(bytes(0x),n),a),b)
+}
+
+fn apply_at(base: Int, f: Int, x: Int) -> Bytes {
+    let left: Bytes = row(1,f,0);
+    let right: Bytes = row(2,x,base+2);
+    byte_concat(byte_concat(left,right),row(1,base+1,base+2))
+}
+
+fn repeat_at(base: Int, n: Int) -> Bytes {
+    let x: Int = base+2+4*n;
+    let body: Bytes = while s: Bytes = byte_concat(byte_push(bytes(0x),base+1),row(2,x,base+1));
+        byte_at(s,0) < x-1 {
+        let a: Int = byte_at(s,0);
+        let ref: Bytes = row(2,x+1,a+1);
+        let prev: Bytes = byte_slice(s,1,byte_len(s));
+        byte_concat(byte_push(bytes(0x),a+4),byte_concat(prev,byte_concat(ref,apply_at(a+1,a+1,a))))
+    };
+    let bind: Bytes = byte_concat(row(2,x-1,0),row(n+1,x,0));
+    byte_concat(byte_slice(body,1,byte_len(body)),bind)
+}
+
+fn sum_at(b: Int, a: Int) -> Bytes {
+    let refs: Bytes = byte_concat(row(2,b+17,b+1),byte_concat(row(2,b+17,b+2),row(2,b+16,b+3)));
+    let pair: Bytes = byte_concat(apply_at(b+3,a,b+1),apply_at(b+6,b,b+2));
+    let calls: Bytes = byte_concat(apply_at(b+9,b+9,b+3),apply_at(b+12,b+6,b+12));
+    let bind: Bytes = byte_concat(row(2,b+15,0),row(3,b+16,0));
+    byte_concat(byte_concat(refs,pair),byte_concat(calls,bind))
+}
+
+fn product_at(b: Int, a: Int) -> Bytes {
+    let inner: Bytes = byte_concat(row(2,b+8,b+1),apply_at(b+1,b,b+1));
+    byte_concat(inner,byte_concat(apply_at(b+4,a,b+4),row(2,b+7,0)))
+}
+
+fn emit_one(s: Bytes, c: Int, n: Int) -> Bytes {
+    let i: Int = byte_at(s,0);
+    let depth: Int = byte_at(s,1);
+    let b: Int = byte_at(s,depth+2);
+    let end: Int = b+if c == 76 { 3+4*n } else { if c == 43 { 17 } else { 8 } };
+    if end > 254 || (c != 76 && depth < 2) { bytes(0x) } else {
+        let a: Int = byte_at(s,depth+1);
+        let block: Bytes = if c == 76 { repeat_at(b,n) } else {
+            if c == 43 { sum_at(b,a) } else { product_at(b,a) }
+        };
+        let next: Int = if c == 76 { depth+1 } else { depth-1 };
+        let stack: Bytes = byte_push(byte_slice(s,2,next+2),end);
+        let data: Bytes = byte_concat(byte_slice(s,depth+3,byte_len(s)),block);
+        byte_concat(byte_concat(byte_push(byte_push(bytes(0x),i+3),next),stack),data)
+    }
+}
+
+pub fn emit_graph(tokens: Bytes, values: Bytes, records: Bytes) -> Bytes {
+    let size: Int = byte_len(records);
+    if size < 4 || size > 253 || byte_at(records,0) != 2 || byte_len(tokens) != byte_len(values) {
+        bytes(0x)
+    } else {
+        let result: Bytes = while s: Bytes = bytes(0x010000);
+            byte_len(s) > 0 && byte_at(s,0) < size {
+            let i: Int = byte_at(s,0);
+            if i+2 >= size || byte_at(records,i) != 0 || byte_at(records,i+1) != 0 || byte_at(records,i+2) >= byte_len(tokens) {
+                bytes(0x)
+            } else {
+                let pos: Int = byte_at(records,i+2);
+                let c: Int = byte_at(tokens,pos);
+                if c == 76 || c == 43 || c == 42 { emit_one(s,c,byte_at(values,pos)) }
+                else { bytes(0x) }
+            }
+        };
+        if byte_len(result) == 0 || byte_at(result,1) != 1 { bytes(0x) } else {
+            byte_concat(byte_slice(result,4,byte_len(result)),row(0,byte_at(result,3),0))
+        }
+    }
+}
+
+fn main() -> Bytes { emit_graph(bytes(0x4c2b4c),bytes(0x280002),bytes(0x02000000000002000001)) }

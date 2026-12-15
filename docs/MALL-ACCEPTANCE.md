@@ -4,16 +4,16 @@ User-approved objective: develop an order system first, then evolve its binary n
 
 ## Acceptance sequence
 
-- A0 (current): executable pure order rules, money in integer cents, validated quantity/price/stock/payment/cancellation. Graph persistence and native/interpretation equivalence. Verified 42 workspace tests.
+- A0: executable order rules with money in cents. The [loopback checkout](../examples/mall/README.md) also exercises parts of A1, A2 and A4. Typed records, full concurrency coverage and production access controls remain open.
 - A1: typed records/fields and enums, typed errors, order IDs and explicit state machine. Build order creation, cancellation, mock payment and shipping transitions; forbid invalid transitions and numeric overflow. Avoid boolean flags and -1 sentinels. Order instances and business rules use graph identities, not opaque serialized records.
 - A2: persistent order and inventory instances, version checks and atomic stock reservation/rollback, restart recovery, idempotency and concurrent update rejection. Test failure cases.
 - A3: compose product, inventory, user, cart, order, simulated payment/refund and logistics networks. Introduce strings, collections, modules and typed interfaces only as needed. Identity mapping and conflicts must be explicit; don't merge concepts by name alone. Demonstrate extension without rewriting order rules.
 - A4: real local Web storefront and admin UI, typed HTTP/async, authentication and least-privilege access, validation, logs, tests and install instructions. Simulated transactions by default; no real payments or production service without separate authorization.
 - A5: AI/user shared workflow: inspect graph, propose a bounded extension, check impact, versioned transaction, diff, tests, rollback. Demonstrate a new mall capability by connecting to existing order network. Native build and portable package, fresh environment install, platform CI, docs, synthetic dataset. Complete acceptance before claiming first usable release.
 
-## Bootstrap comes after usable v1
+## Run compiler bootstrap alongside the mall
 
-Keep compiler boundaries modular now, but don't prioritize full self-hosting ahead of A5. After v1 passes acceptance: migrate pure library routines and compiler passes to Bina; compare against Rust implementation and independent fixtures; then stage0 -> stage1 -> stage2 -> stage3 reproducibility. Keep a minimal trusted host as needed. Self-interpretation is not full self-hosting. No promised completion date until actual velocity and complexity of the usable release are established.
+Use the mall to discover missing Bina types and operations for network messages, binary data, storage and program evolution. Migrate each compiler pass and compare it against independent fixtures. The final test disables Rust compiler fallback, rebuilds successive compilers, compares their output and runs the storefront built by the new compiler. Track any remaining host functions explicitly.
 
 ## Iteration
 

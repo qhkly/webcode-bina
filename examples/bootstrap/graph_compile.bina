@@ -1,0 +1,49 @@
+import syntax.parse_expression_v6(tokens: Bytes, state: Bytes) -> Bytes;
+import output.emit_graph(tokens: Bytes, values: Bytes, records: Bytes) -> Bytes;
+import machine.observe_graph(g: Bytes) -> Int;
+
+fn digit(c: Int) -> Bool { c >= 48 && c <= 57 }
+
+fn scan_number(src: Bytes, i: Int, tail: Bytes, values: Bool) -> Bytes {
+    let pair: Bool = i+1 < byte_len(src) && digit(byte_at(src,i+1));
+    let first: Int = byte_at(src,i)-48;
+    let n: Int = if pair { first*10+byte_at(src,i+1)-48 } else { first };
+    let next: Int = if pair { i+2 } else { i+1 };
+    if next < byte_len(src) && digit(byte_at(src,next)) { bytes(0x) } else {
+        let head: Bytes = byte_push(bytes(0x),next);
+        byte_concat(head,byte_push(tail,if values { n } else { 76 }))
+    }
+}
+
+fn scan_math(src: Bytes, values: Bool) -> Bytes {
+    let result: Bytes = while s: Bytes = bytes(0x00);
+        byte_len(s) > 0 && byte_at(s,0) < byte_len(src) {
+        let i: Int = byte_at(s,0);
+        let c: Int = byte_at(src,i);
+        let tail: Bytes = byte_slice(s,1,byte_len(s));
+        if digit(c) { scan_number(src,i,tail,values) } else {
+            let head: Bytes = byte_push(bytes(0x),i+1);
+            if c == 32 || c == 9 || c == 10 || c == 13 { byte_concat(head,tail) } else {
+                if c == 40 || c == 41 || c == 42 || c == 43 {
+                    byte_concat(head,byte_push(tail,if values { 0 } else { c }))
+                } else { bytes(0x) }
+            }
+        }
+    };
+    if byte_len(result) == 0 { result } else { byte_slice(result,1,byte_len(result)) }
+}
+
+pub fn compile_math(src: Bytes) -> Bytes {
+    if byte_len(src) == 0 || byte_len(src) > 48 { bytes(0x) } else {
+        let t: Bytes = scan_math(src,false);
+        let ast: Bytes = while s: Bytes = syntax.parse_expression_v6(t,bytes(0x));
+            byte_len(s) > 0 && byte_at(s,0) != 2 { syntax.parse_expression_v6(t,s) };
+        output.emit_graph(t,scan_math(src,true),ast)
+    }
+}
+
+pub fn run_math(src: Bytes) -> Int {
+    machine.observe_graph(compile_math(src))
+}
+
+fn main() -> Int { run_math(bytes(0x34302b32)) }

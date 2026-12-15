@@ -22,6 +22,6 @@ Bina 的目标是成为一门自带数据库能力的编程语言，而不是另
 3. Reserve inventory atomically, test concurrent orders, duplicate requests, failed payment and crash recovery.
 4. Compose product, inventory, user, order, simulated payment/refund and logistics networks into a working local mall with storefront and admin UI.
 5. Verify both graph and native release modes against the same persistent data semantics, then validate the Docker service, access controls, backup/restore and measured throughput.
-6. Only after the first usable mall-backed language release, progressively rewrite compiler components in Bina and verify independent multi-generation self-hosting.
+6. Alongside the mall, rewrite compiler components in Bina and verify independent multi-generation self-hosting. Use the same order data to test each new compiler.
 
 All items above are roadmap objectives. The initial public alpha persists checked program graphs and executes/compiles them; native object persistence, schema evolution, Docker service, production transactions and complete mall are not yet delivered.

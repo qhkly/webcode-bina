@@ -1000,6 +1000,19 @@ fn package_cli(a: &[String]) -> R<()> {
                 _ => return Err("invalid package interface arguments".into()),
             }
         }
+        // Link checked Bina modules before emitting one executable. This keeps
+        // Bytes inside a single runtime and never loads a native library.
+        [command, cache, lock, alias, output, rest @ ..] if command == "package-build-linked" => {
+            let owner = match rest {
+                [] => None,
+                [owner] => Some(owner.as_str()),
+                _ => return Err("invalid linked build arguments".into()),
+            };
+            let lock = packages::PackageLock::read(Path::new(lock))?;
+            let mut store = packages::PackageStore::open(Path::new(cache))?;
+            let program = store.link(&lock, owner, alias)?;
+            build_native(&program, Path::new(output))?;
+        }
         [command, cache, lock, alias, output, rest @ ..] if command == "package-build" => {
             let owner=match rest { []=>None, [owner]=>Some(owner.as_str()), _=>return Err("invalid package build arguments".into()) };
             let lock=packages::PackageLock::read(Path::new(lock))?;
@@ -1025,7 +1038,7 @@ fn package_cli(a: &[String]) -> R<()> {
                 println!("{}", store.run(&lock,owner,alias)?);
             }
         }
-        _ => return Err("usage: bina package-publish <cache> <source.bnet>; package-check <lock>; package-run <cache> <lock> <alias> [owner]; package-checkout <cache> <lock> <alias> <new.bnet> [owner]".into()),
+        _ => return Err("usage: bina package-publish <cache> <source.bnet>; package-check <lock>; package-run <cache> <lock> <alias> [owner]; package-build-linked <cache> <lock> <alias> <output> [owner]; package-checkout <cache> <lock> <alias> <new.bnet> [owner]".into()),
     }
     Ok(())
 }

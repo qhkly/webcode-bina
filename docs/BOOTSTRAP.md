@@ -1079,3 +1079,50 @@ programs on each linked compiler. It also rejects attempts to
 overwrite an existing compiler directory and confirms that a
 failed rebuild does not publish a completion lock or alter the
 previous compiler.
+
+
+### Authorized language-level stream effects
+
+Bina uses existing typed imports for explicit interpreter capabilities:
+
+    import io.read(n: Int) -> Bytes;
+    import io.write(data: Bytes) -> Int;
+
+Program::run_with_host binds a trusted HostImports implementation for
+one invocation. It checks every declared import before executing any
+guest expression, including imports in branches that are not taken.
+Each call consumes the existing execution fuel and validates the
+argument and return types. The default run(), call_export(), debug
+and native paths retain their unresolved-import rejection. There is no
+automatic package or host resolution fallback.
+
+StreamEffects grants already-opened reader and writer objects only.
+It accepts the exact io.read and io.write signatures, enforces a shared
+transfer byte budget and a separate call budget, and returns actual
+short read/write counts (empty read means EOF). A guest cannot open
+arbitrary files or sockets, select paths, obtain raw handles or expand
+its granted stream scope. Network timeouts and endpoint authorization
+are the trusted host's responsibility. Direct stream effects are
+not rollbackable; atomic publication requires a staged writer.
+
+The explicit file CLI uses a checked package:
+
+    bina run-io program.bpk input-file new-output-file
+
+It grants only one regular input file and a bounded staged output,
+with a shared 128 KiB transfer budget and 1024 calls. It publishes
+the new output only after successful guest execution using the
+existing atomic no-overwrite writer. The host supplies paths; the
+guest does not see them. This is not a hostile-filesystem sandbox.
+
+examples/io/copy.bina is a pure Bina program that handles short
+writes and reads to EOF. The three-generation regression compiles
+it with the third-generation compiler, copies a real 40,000-byte
+file through the public CLI and checks exact bytes and refusal
+to overwrite. Other tests exercise missing grants, exact signature
+matching, wrong return types, call and byte limits, staged failure,
+partial transfers and a real loopback TCP stream.
+
+The interpreter and operating-system adapters remain trusted Rust
+runtime code. Native code generation for host imports and general
+language-level graph effects are not implemented by this change.

@@ -851,6 +851,26 @@ fn direct_compiler_three_generations() -> Result<(),String> {
             assert!(!rejected.exists());
             assert!(!run(&root,&rejected).status.success());
             assert!(!rejected.exists());
+            // The self-hosted compiler emits real effectful code, not a
+            // seed-compiled substitute. The CLI grants only these two files.
+            let io_source=root.join("copy.bina");
+            let io_package=root.join("copy.bpk");
+            let input=root.join("io-input");
+            let output=root.join("io-output");
+            let data=(0..40000).map(|i|(i%256)as u8).collect::<Vec<_>>();
+            std::fs::write(&io_source,include_str!("../../../examples/io/copy.bina")).unwrap();
+            std::fs::write(&input,&data).unwrap();
+            let compiled=run(&io_source,&io_package);
+            assert!(compiled.status.success(),"{}",String::from_utf8_lossy(&compiled.stderr));
+            let io_run=std::process::Command::new(cli).arg("run-io").arg(&io_package)
+                .arg(&input).arg(&output).output().unwrap();
+            assert!(io_run.status.success(),"{}",String::from_utf8_lossy(&io_run.stderr));
+            assert_eq!(std::fs::read(&output).unwrap(),data);
+            assert_eq!(String::from_utf8_lossy(&io_run.stdout).trim(),"40000");
+            let repeated=std::process::Command::new(cli).arg("run-io").arg(&io_package)
+                .arg(&input).arg(&output).output().unwrap();
+            assert!(!repeated.status.success());
+            assert_eq!(std::fs::read(&output).unwrap(),data);
         }
         let before=std::fs::read(root.join("bina.lock")).unwrap();
         let collision=std::process::Command::new(cli).arg("bootstrap-seed").arg(&sources).arg(&root).output().unwrap();

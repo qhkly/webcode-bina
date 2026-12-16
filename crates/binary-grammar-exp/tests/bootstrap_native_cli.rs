@@ -27,9 +27,12 @@ fn persisted_native_compiler_cli() -> Result<(), String> {
     let sample = dir.join("sample.bina");
     let output = dir.join("sample.bpk");
     let cli = env!("CARGO_BIN_EXE_bina");
+    let no_tools = dir.join("empty-path");
+    fs::create_dir(&no_tools).unwrap();
     let invoke = |args: &[&Path]| {
         Command::new(cli)
             .args(args)
+            .env("PATH", &no_tools)
             .current_dir(&dir)
             .output()
             .unwrap()
@@ -161,8 +164,6 @@ fn persisted_native_compiler_cli() -> Result<(), String> {
     );
     fs::remove_dir_all(&previous_emitter).unwrap();
     let prepared_output = dir.join("prepared.bpk");
-    let no_tools = dir.join("empty-path");
-    fs::create_dir(&no_tools).unwrap();
     let prepared = |trust: &str| {
         Command::new(cli)
             .arg("bootstrap-native-compile-prepared")
@@ -188,6 +189,16 @@ fn persisted_native_compiler_cli() -> Result<(), String> {
     assert_eq!(fs::read(&prepared_output).unwrap(), bytes);
     fs::remove_file(&prepared_output).unwrap();
 
+    let image = bundle.join("runner.image");
+    let good_image = fs::read(&image).unwrap();
+    let mut damaged_image = good_image.clone();
+    damaged_image[0] ^= 1;
+    fs::write(&image, damaged_image).unwrap();
+    let result = prepared("--trust-native");
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("manifest mismatch"));
+    assert!(!prepared_output.exists());
+    fs::write(&image, good_image).unwrap();
     // Corruption must not execute the bundle or publish an output.
     let runner = bundle.join("runner.native");
     let mut damaged = fs::read(&runner).unwrap();

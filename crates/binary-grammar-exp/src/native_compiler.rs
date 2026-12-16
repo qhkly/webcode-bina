@@ -1,10 +1,11 @@
 //! Opt-in native modules for the actual Bina checked-package compiler.
 //! The package lock determines every leaf's exact checked IR. The trusted
-//! Bina emitter generates instructions; clang packages them for the OS.
+//! Bina emitter generates instructions; the isolated host loads the native image.
 //! A dedicated child executes those instructions, never an interpreter.
 //! The child is not a security sandbox; the compiler and emitter are trusted.
 use crate::{
     compiler::{self, Bytes, HostImports, Import, Program, Ty, Val},
+    native_image::{self, Entry},
     packages::{PackageLock, PackageStore},
 };
 use std::{
@@ -63,48 +64,26 @@ impl Drop for NativeLeaves {
 }
 // No grammar or compiler behavior lives here. It only marshals the typed
 // argument and result buffers of the machine-code ABI.
-const RUNNER: &str = r#"
-#include <stdint.h>
-#include <stdio.h>
-#include <stddef.h>
-typedef int (*entry)(uint64_t*,uint64_t,const uint64_t*);
-typedef struct { entry fn; unsigned n; unsigned types[8]; unsigned result; } binding;
-static int read64(uint64_t *v){return fread(v,1,8,stdin)==8;}
-static int write64(uint64_t v){return fwrite(&v,1,8,stdout)==8;}
-static uint64_t in[8][8193], out[8193], args[8];
-static int serve(const binding *bindings,size_t n){
-    uint64_t id;
-    while(read64(&id)){
-        if(id>=n)return 2;
-        const binding *b=&bindings[id];
-        for(unsigned i=0;i<b->n;i++){
-            uint64_t v;
-            if(!read64(&v))return 3;
-            if(b->types[i]==2){
-                if(v>65536)return 4;
-                in[i][0]=v;
-                if(fread(in[i]+1,1,(size_t)v,stdin)!=v)return 5;
-                args[i]=(uint64_t)(uintptr_t)in[i];
-            }else{
-                if(b->types[i]==1 && v>1)return 6;
-                args[i]=v;
-            }
-        }
-        int status=b->fn(out,sizeof(out),args);
-        if(!write64((uint64_t)status))return 7;
-        if(status==0){
-            uint64_t v=out[0];
-            if(b->result==2 && v>65536)return 8;
-            if(!write64(v))return 9;
-            if(b->result==2 && fwrite(out+1,1,(size_t)v,stdout)!=v)return 10;
-        }
-        if(fflush(stdout))return 11;
-        // No fallback after a native failure.
-        if(status!=0)return 12;
+// The helper is part of the trusted host installation, not discovered via PATH.
+fn installed_runner() -> R<PathBuf> {
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    let parent = executable
+        .parent()
+        .ok_or("missing host executable directory")?;
+    let bin_dir = if parent.file_name().is_some_and(|name| name == "deps") {
+        parent.parent().ok_or("missing cargo binary directory")?
+    } else {
+        parent
+    };
+    let path = bin_dir.join("bina-native-runner");
+    if !path.is_file() {
+        return Err(
+            "native runner is missing; build/install bina and bina-native-runner together".into(),
+        );
     }
-    return feof(stdin)?0:13;
+    Ok(path)
 }
-"#;
+
 fn ty_tag(t: Ty) -> u8 {
     match t {
         Ty::Int => 0,
@@ -131,9 +110,7 @@ impl NativeLeaves {
         if imports.is_empty() {
             return Err("no native compiler imports".into());
         }
-        let mut asm = String::from(".text\n");
-        let mut c = String::from(RUNNER);
-        let mut table = String::from("static const binding bindings[]={\n");
+        let mut entries = Vec::new();
         let mut bindings = BTreeMap::new();
         for (i, import) in imports.into_iter().enumerate() {
             let pkg = packages
@@ -147,39 +124,19 @@ impl NativeLeaves {
                     pkg.len()
                 )
             })?;
-            let prefix = if cfg!(target_os = "macos") { "_" } else { "" };
-            let symbol = format!("bina_native_leaf_{i}");
-            asm.push_str(&format!(
-                ".p2align 2\n.globl {prefix}{symbol}\n{prefix}{symbol}:\n"
-            ));
-            for chunk in code.chunks(64) {
-                asm.push_str(".byte ");
-                asm.push_str(
-                    &chunk
-                        .iter()
-                        .map(u8::to_string)
-                        .collect::<Vec<_>>()
-                        .join(","),
-                );
-                asm.push('\n');
+            if import.parameters.len() > 8 {
+                return Err("native image arity exceeds limit".into());
             }
-            c.push_str(&format!(
-                "extern int {symbol}(uint64_t*,uint64_t,const uint64_t*);\n"
-            ));
             let mut types = [0u8; 8];
             for (j, t) in import.parameters.iter().enumerate() {
                 types[j] = ty_tag(*t);
             }
-            table.push_str(&format!(
-                "{{{symbol},{},{{{}}},{}}},\n",
-                import.parameters.len(),
-                types
-                    .iter()
-                    .map(u8::to_string)
-                    .collect::<Vec<_>>()
-                    .join(","),
-                ty_tag(import.returns)
-            ));
+            entries.push(Entry {
+                arity: import.parameters.len() as u8,
+                types,
+                result: ty_tag(import.returns),
+                code,
+            });
             bindings.insert(
                 (import.alias.clone(), import.name.clone()),
                 Binding {
@@ -188,34 +145,17 @@ impl NativeLeaves {
                 },
             );
         }
-        table.push_str(
-            "};\nint main(void){return serve(bindings,sizeof(bindings)/sizeof(bindings[0]));}\n",
-        );
-        c.push_str(&table);
-        let src = scratch.0.join("leaves.s");
-        let runner = scratch.0.join("runner.c");
-        let exe = scratch.0.join("leaves.native");
-        fs::write(&src, asm).map_err(|e| e.to_string())?;
-        fs::write(&runner, c).map_err(|e| e.to_string())?;
-        let build = Command::new("clang")
-            .arg("-O2")
-            .arg(&src)
-            .arg(&runner)
-            .arg("-o")
-            .arg(&exe)
-            .output()
+        let image = native_image::encode(&entries)?;
+        fs::write(scratch.0.join("runner.image"), image).map_err(|e| e.to_string())?;
+        fs::copy(installed_runner()?, scratch.0.join("leaves.native"))
             .map_err(|e| e.to_string())?;
-        if !build.status.success() {
-            return Err(format!(
-                "native leaf linker: {}",
-                String::from_utf8_lossy(&build.stderr)
-            ));
-        }
         Self::spawn(scratch, bindings)
     }
     fn spawn(scratch: Scratch, bindings: BTreeMap<(String, String), Binding>) -> R<Self> {
         let exe = scratch.0.join("leaves.native");
         let mut child = Command::new(&exe)
+            .arg("--trusted-image")
+            .arg(scratch.0.join("runner.image"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -335,14 +275,15 @@ fn read_prepared(path: &Path, limit: u64) -> R<Vec<u8>> {
     Ok(bytes)
 }
 
-fn prepared_manifest(lock: &PackageLock, exe: &[u8]) -> R<String> {
+fn prepared_manifest(lock: &PackageLock, exe: &[u8], image: &[u8]) -> R<String> {
     Ok(format!(
-        "BINA-PREPARED-NATIVE 1\nplatform {}-{}\nprotocol {}\nlock {}\nexecutable {}\n",
+        "BINA-PREPARED-NATIVE 2\nplatform {}-{}\nprotocol {}\nlock {}\nexecutable {}\nimage {}\n",
         std::env::consts::OS,
         std::env::consts::ARCH,
-        digest(format!("{RUNNER}\n{:?}", compiler::DIRECT_STAGES).as_bytes()),
+        digest(format!("BNIMG001\nABI1\n{:?}", compiler::DIRECT_STAGES).as_bytes()),
         digest(lock.encode()?.as_bytes()),
-        digest(exe)
+        digest(exe),
+        digest(image)
     ))
 }
 
@@ -372,7 +313,7 @@ pub struct NativeCompiler {
 }
 impl NativeCompiler {
     /// Builds and starts a dedicated native process. Use only trusted
-    /// compiler/emitter packages, local clang, and a trusted scratch parent.
+    /// compiler/emitter packages, installed native runner, and a trusted scratch parent.
     /// The process is not sandboxed; machine instructions are not verified.
     /// Neither a prebuilt executable path nor code from the source being
     /// compiled is accepted by this API.
@@ -454,12 +395,18 @@ impl NativeCompiler {
             &self.leaves._scratch.0.join("leaves.native"),
             MAX_PREPARED_BYTES,
         )?;
-        let manifest = prepared_manifest(lock, &bytes)?;
+        let image = read_prepared(
+            &self.leaves._scratch.0.join("runner.image"),
+            native_image::MAX_IMAGE as u64,
+        )?;
+        let manifest = prepared_manifest(lock, &bytes, &image)?;
         fs::DirBuilder::new()
             .mode(0o700)
             .create(dest)
             .map_err(|e| e.to_string())?;
         crate::packages::write_new(&dest.join("runner.native"), &bytes)
+            .map_err(|e| e.to_string())?;
+        crate::packages::write_new(&dest.join("runner.image"), &image)
             .map_err(|e| e.to_string())?;
         crate::packages::write_new(&dest.join("native.lock"), manifest.as_bytes())
             .map_err(|e| e.to_string())
@@ -494,14 +441,34 @@ impl NativeCompiler {
         }
         let manifest = read_prepared(&bundle.join("native.lock"), 4096)?;
         let bytes = read_prepared(&bundle.join("runner.native"), MAX_PREPARED_BYTES)?;
-        if manifest != prepared_manifest(lock, &bytes)?.as_bytes() {
+        let image = read_prepared(&bundle.join("runner.image"), native_image::MAX_IMAGE as u64)?;
+        if manifest != prepared_manifest(lock, &bytes, &image)?.as_bytes() {
             return Err("prepared native manifest mismatch".into());
+        }
+        let entries = native_image::decode(&image)?;
+        if entries.len() != bindings.len() {
+            return Err("prepared native image entry count mismatch".into());
+        }
+        for binding in bindings.values() {
+            let entry = &entries[binding.index as usize];
+            let import = &binding.import;
+            if entry.arity as usize != import.parameters.len()
+                || entry.result != ty_tag(import.returns)
+                || !import
+                    .parameters
+                    .iter()
+                    .enumerate()
+                    .all(|(i, t)| entry.types[i] == ty_tag(*t))
+            {
+                return Err("prepared native image signature mismatch".into());
+            }
         }
         // Copy the exact verified bytes into a private scratch directory,
         // avoiding a check-then-execute race on the supplied executable path.
         let scratch = Scratch::new(scratch_parent)?;
         let exe = scratch.0.join("leaves.native");
         fs::write(&exe, &bytes).map_err(|e| e.to_string())?;
+        fs::write(scratch.0.join("runner.image"), &image).map_err(|e| e.to_string())?;
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
         let leaves = NativeLeaves::spawn(scratch, bindings)?;
         Ok(Self {

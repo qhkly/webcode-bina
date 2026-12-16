@@ -38,7 +38,7 @@ Bina 本身原生支持持久化是我们的目标：类、属性、实例、关
 ```sh
 git clone https://github.com/qhkly/webcode-bina.git
 cd webcode-bina
-cargo install --locked --path crates/binary-grammar-exp --bin bina
+cargo install --locked --path crates/binary-grammar-exp --bins
 bina check examples/binary-programming/variables.bina
 bina run examples/binary-programming/variables.bina
 bina store examples/binary-programming/variables.bina demo-store

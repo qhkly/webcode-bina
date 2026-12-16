@@ -1502,8 +1502,8 @@ a failed build may leave incomplete files, not a validated pair.
 
 These are independently persisted **checked packages**, not persisted
 machine-code runners. Each new CLI process still performs initial
-emitter preparation, native linking via clang, and trusted host
-scheduling. Eliminating those dependencies remains a separate milestone.
+emitter preparation and trusted host scheduling. The original Clang
+linking path is superseded by the native image loader below.
 
 ### Prepared native compiler executable (trusted local ARM64)
 
@@ -1512,16 +1512,36 @@ bina bootstrap-native-prepare native-2/compiler native-2/emitter scratch prepare
 bina bootstrap-native-compile-prepared --trust-native native-2/compiler prepared scratch sample.bina sample.bpk
 ```
 
-The preparation command links and probes the native compiler once and
-persists the actual OS executable as runner.native. Its native.lock
-binds the executable digest, canonical checked compiler lock, platform,
-and runner protocol. The compile-prepared command validates the checked
+The preparation command prepares and probes the native compiler once and
+persists the trusted OS runner as runner.native and Bina-generated machine
+code as runner.image. Its native.lock binds both digests, the canonical
+checked compiler lock, platform, and runner protocol. The compile-prepared command validates the checked
 compiler packages and manifest, copies the verified executable into
 private scratch storage, and executes it without Clang, the Bina emitter
 distribution, or compiler source. No automatic fallback is allowed.
 
 Only execute a trusted local bundle. The digest detects corruption or
 mismatched inputs, not an attacker who can replace both the executable
-and its manifest; it is neither a signature nor a sandbox. Preparation
-still needs Clang, and the Rust host scheduler and checked loader remain.
+and its manifest; it is neither a signature nor a sandbox. The Rust host scheduler and checked loader remain.
 The result is a checked BPK, not a standalone application executable.
+
+### Clang-free native compiler preparation (ARM64)
+
+Install both host binaries together (`cargo build --locked -p binary-grammar-exp --bins`
+or `cargo install --locked --path crates/binary-grammar-exp --bins`).
+The native compiler no longer generates C or assembly source, nor invokes
+Clang to link each emitter or compiler generation. Instead, the Bina emitter
+generates a bounded BNIMG001 image containing machine instructions and typed
+entry signatures. A fixed, separately built Rust host executable
+(bina-native-runner) loads the image in an isolated process, maps it writable
+for initialization then read/execute for execution, and marshals the existing ABI.
+The helper is resolved adjacent to the host executable (including Cargo's
+test layout), not on PATH. Missing helper, invalid image or mapping failure
+is an error; there is no compiler fallback.
+
+Prepared bundles now use native.lock version 2, with a separate runner.image.
+Version 1 bundles must be regenerated. Both artifacts are trusted local
+native code, not a sandbox. This removes Clang from native compiler
+preparation, rebuild and execution, not from building the Rust host itself
+or from the separate legacy application-native linking path.
+ARM64 macOS is the tested platform; Linux still needs independent validation.

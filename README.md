@@ -39,7 +39,7 @@ Install a current stable Rust toolchain. Native compilation also requires a plat
 ```sh
 git clone https://github.com/qhkly/webcode-bina.git
 cd webcode-bina
-cargo install --locked --path crates/binary-grammar-exp --bin bina
+cargo install --locked --path crates/binary-grammar-exp --bins
 bina check examples/binary-programming/variables.bina
 bina run examples/binary-programming/variables.bina
 ```

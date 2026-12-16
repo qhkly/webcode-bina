@@ -1483,3 +1483,24 @@ executable. The initial emitter preparation, Rust loader and bounded
 scheduler, and clang are still trusted host dependencies. The native
 compile command is restricted to ARM64 macOS/Linux; Linux requires
 independent platform verification.
+
+### Native successor distributions across processes
+
+```sh
+bina bootstrap-native-rebuild examples/bootstrap stage-1 emitter scratch native-1
+bina bootstrap-native-rebuild examples/bootstrap native-1/compiler native-1/emitter scratch native-2
+bina bootstrap-native-compile native-2/compiler native-2/emitter scratch sample.bina sample.bpk
+```
+
+Each rebuild compiles all 14 compiler modules and all five emitter
+modules using the previous native compiler. It prepares the successor
+emitter through the previous native emitter, then prepares the new
+native compiler and checks an executable probe before publishing
+either checked distribution's lock. A new process can load the pair
+without consulting older distributions. The destination must be new;
+a failed build may leave incomplete files, not a validated pair.
+
+These are independently persisted **checked packages**, not persisted
+machine-code runners. Each new CLI process still performs initial
+emitter preparation, native linking via clang, and trusted host
+scheduling. Eliminating those dependencies remains a separate milestone.

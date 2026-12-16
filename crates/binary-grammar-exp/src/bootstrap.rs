@@ -114,9 +114,9 @@ pub fn build_compiler(sources: &Path, dest: &Path, mode: BootstrapMode<'_>) -> R
     Ok(())
 }
 
-/// Construct a persisted ARM64 emitter distribution using a checked Bina
-/// compiler. The reference compiler is not used to compile emitter sources.
-pub fn build_emitter(sources: &Path, previous: &Path, dest: &Path) -> R<()> {
+const EMITTER_DEPS: &str = "root app driver\ndep driver body body\ndep driver mem mem\ndep driver abi abi\ndep abi body body\ndep body scan scan\ndep body mem mem\n";
+
+fn emitter_sources(dir: &Path) -> R<Vec<(&'static str, String)>> {
     let modules = [
         ("mem", "native_arm64_bytes.bina"),
         ("scan", "native_arm64_scan.bina"),
@@ -124,10 +124,16 @@ pub fn build_emitter(sources: &Path, previous: &Path, dest: &Path) -> R<()> {
         ("abi", "native_arm64_abi.bina"),
         ("driver", "native_arm64.bina"),
     ];
-    let sources = modules
+    modules
         .iter()
-        .map(|(name, file)| Ok((*name, source(&sources.join(file))?)))
-        .collect::<R<Vec<_>>>()?;
+        .map(|(name, file)| Ok((*name, source(&dir.join(file))?)))
+        .collect()
+}
+
+/// Construct a persisted ARM64 emitter distribution using a checked Bina
+/// compiler. The reference compiler is not used to compile emitter sources.
+pub fn build_emitter(sources: &Path, previous: &Path, dest: &Path) -> R<()> {
+    let sources = emitter_sources(sources)?;
     let lock = PackageLock::read(&previous.join("bina.lock"))?;
     let mut previous_store = PackageStore::open(&previous.join("cache"))?;
     let previous = previous_store.link(&lock, None, "app")?;
@@ -144,7 +150,7 @@ pub fn build_emitter(sources: &Path, previous: &Path, dest: &Path) -> R<()> {
         fs::remove_file(&artifact).map_err(|e| e.to_string())?;
         spec.push_str(&format!("package {name} {name} 1.0.0 {digest}\n"));
     }
-    spec.push_str("root app driver\ndep driver body body\ndep driver mem mem\ndep driver abi abi\ndep abi body body\ndep body scan scan\ndep body mem mem\n");
+    spec.push_str(EMITTER_DEPS);
     let lock = PackageLock::parse(&spec)?;
     let policy = store.link(&lock, None, "app")?;
     let probe =
@@ -196,4 +202,103 @@ pub fn compile_native_file(
         let _ = (compiler_dir, emitter_dir, scratch, input, output);
         Err("native compiler requires ARM64 macOS or Linux".into())
     }
+}
+
+/// Rebuild both checked distributions using the preceding native compiler.
+/// Publish locks only after the new native generation compiles a probe.
+pub fn rebuild_native(
+    sources: &Path,
+    previous_compiler: &Path,
+    previous_emitter: &Path,
+    scratch: &Path,
+    dest: &Path,
+) -> R<()> {
+    #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+    {
+        use crate::native_compiler::{NativeCompiler, NativeEmitter};
+        let compiler_sources = compiler_sources(sources)?;
+        let emitter_sources = emitter_sources(sources)?;
+        let emitter_lock = PackageLock::read(&previous_emitter.join("bina.lock"))?;
+        let mut emitter_store = PackageStore::open(&previous_emitter.join("cache"))?;
+        let policy = emitter_store.link(&emitter_lock, None, "app")?;
+        let lock = PackageLock::read(&previous_compiler.join("bina.lock"))?;
+        let mut store = PackageStore::open(&previous_compiler.join("cache"))?;
+        let instances = lock.packages.keys().cloned().collect();
+        let mut emitter = NativeEmitter::build(&policy, scratch)?;
+        let mut native = NativeCompiler::build_with_native_emitter(
+            &mut emitter,
+            &mut store,
+            &lock,
+            "app",
+            &instances,
+            scratch,
+        )?;
+
+        // A destination is never reused or allowed to overwrite its predecessor.
+        fs::create_dir(dest).map_err(|e| format!("new generation directory: {e}"))?;
+        let compiler_dir = dest.join("compiler");
+        let emitter_dir = dest.join("emitter");
+        let (new_compiler_lock, mut new_compiler_store) =
+            stage_native_distribution(&compiler_dir, compiler_sources, COMPILER_DEPS, &mut native)?;
+        let (new_emitter_lock, mut new_emitter_store) =
+            stage_native_distribution(&emitter_dir, emitter_sources, EMITTER_DEPS, &mut native)?;
+        drop(native);
+
+        // Generate the successor emitter with the preceding *native* emitter,
+        // then generate and execute the successor compiler without a fallback.
+        let new_policy = new_emitter_store.link(&new_emitter_lock, None, "app")?;
+        let mut new_emitter = emitter.rebuild_policy(&new_policy, scratch)?;
+        drop(emitter);
+        let instances = new_compiler_lock.packages.keys().cloned().collect();
+        let mut successor = NativeCompiler::build_with_native_emitter(
+            &mut new_emitter,
+            &mut new_compiler_store,
+            &new_compiler_lock,
+            "app",
+            &instances,
+            scratch,
+        )?;
+        let probe = successor.compile("fn main()->Int{40+2}")?;
+        if compiler::load_compiled_package(&probe)?.run()? != compiler::Val::Int(42) {
+            return Err("native successor probe failed".into());
+        }
+        // Both locks are absent until the successor passes the probe.
+        packages::write_new(
+            &compiler_dir.join("bina.lock"),
+            new_compiler_lock.encode()?.as_bytes(),
+        )
+        .map_err(|e| e.to_string())?;
+        packages::write_new(
+            &emitter_dir.join("bina.lock"),
+            new_emitter_lock.encode()?.as_bytes(),
+        )
+        .map_err(|e| e.to_string())
+    }
+    #[cfg(not(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))))]
+    {
+        let _ = (sources, previous_compiler, previous_emitter, scratch, dest);
+        Err("native compiler requires ARM64 macOS or Linux".into())
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+fn stage_native_distribution(
+    dest: &Path,
+    sources: Vec<(&str, String)>,
+    deps: &str,
+    native: &mut crate::native_compiler::NativeCompiler,
+) -> R<(PackageLock, PackageStore)> {
+    fs::create_dir(dest).map_err(|e| e.to_string())?;
+    let store = PackageStore::open(&dest.join("cache"))?;
+    let mut spec = String::from("BINA-LOCK 1\n");
+    for (name, code) in sources {
+        let bytes = native.compile(&code).map_err(|e| format!("{name}: {e}"))?;
+        let artifact = dest.join(format!("{name}.bpk"));
+        packages::write_new(&artifact, &bytes).map_err(|e| e.to_string())?;
+        let digest = store.publish(&artifact)?;
+        fs::remove_file(&artifact).map_err(|e| e.to_string())?;
+        spec.push_str(&format!("package {name} {name} 1.0.0 {digest}\n"));
+    }
+    spec.push_str(deps);
+    Ok((PackageLock::parse(&spec)?, store))
 }

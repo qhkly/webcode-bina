@@ -52,6 +52,17 @@ fn cli() -> R<()> {
         println!("built checked emitter {output}");
         return Ok(());
     }
+    if a[0] == "bootstrap-native-rebuild" {
+        let [_, sources, compiler, emitter, scratch, output] = a.as_slice() else {
+            return Err("usage: bina bootstrap-native-rebuild <source-dir> <compiler-dir> <emitter-dir> <scratch-dir> <new-generation-dir>".into());
+        };
+        binary_grammar_exp::bootstrap::rebuild_native(
+            Path::new(sources), Path::new(compiler), Path::new(emitter),
+            Path::new(scratch), Path::new(output),
+        )?;
+        println!("built native compiler and emitter generation {output}");
+        return Ok(());
+    }
     if a[0] == "bootstrap-native-compile" {
         let [_, compiler, emitter, scratch, input, output] = a.as_slice() else {
             return Err("usage: bina bootstrap-native-compile <compiler-dir> <emitter-dir> <scratch-dir> <source.bina> <new.bpk>".into());

@@ -86,5 +86,63 @@ fn persisted_native_compiler_cli() -> Result<(), String> {
     ]);
     assert!(!result.status.success());
     assert_eq!(fs::read(&output).unwrap(), bytes);
+
+    // Each rebuild is a new process, reads only the immediately preceding
+    // checked packages, and generates both compiler and emitter from source.
+    let mut previous_compiler = seed;
+    let mut previous_emitter = emitter;
+    for generation in 1..=2 {
+        let next = dir.join(format!("native-{generation}"));
+        let result = invoke(&[
+            Path::new("bootstrap-native-rebuild"),
+            &src,
+            &previous_compiler,
+            &previous_emitter,
+            &dir,
+            &next,
+        ]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let next_compiler = next.join("compiler");
+        let next_emitter = next.join("emitter");
+        for (previous, current, count) in [
+            (&previous_compiler, &next_compiler, 14),
+            (&previous_emitter, &next_emitter, 5),
+        ] {
+            let old = PackageLock::read(&previous.join("bina.lock"))?;
+            let new = PackageLock::read(&current.join("bina.lock"))?;
+            assert_eq!(old.encode()?, new.encode()?);
+            assert_eq!(new.packages.len(), count);
+            for package in new.packages.values() {
+                let file = format!("{}.bpk", package.sha256);
+                assert_eq!(
+                    fs::read(previous.join("cache").join(&file)).unwrap(),
+                    fs::read(current.join("cache").join(&file)).unwrap(),
+                );
+            }
+        }
+        fs::remove_dir_all(previous_compiler).unwrap();
+        fs::remove_dir_all(previous_emitter).unwrap();
+        previous_compiler = next_compiler;
+        previous_emitter = next_emitter;
+    }
+    let fresh_output = dir.join("final.bpk");
+    let result = invoke(&[
+        Path::new("bootstrap-native-compile"),
+        &previous_compiler,
+        &previous_emitter,
+        &dir,
+        &sample,
+        &fresh_output,
+    ]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(fs::read(&fresh_output).unwrap(), bytes);
     Ok(())
 }

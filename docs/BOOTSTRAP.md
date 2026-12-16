@@ -1260,11 +1260,11 @@ or effects ABI.
 Bina prepares the checked module, scans and lowers each function in
 resumable batches of at most sixteen prefix records, then assembles the
 selected export entry and function table. The host validates the export
-signature and schedules at most sixty-four functions, each with at most 32
+signature and schedules at most 128 functions, each with at most 32
 scan batches and 32 lowering batches, without a Rust code-generation
 fallback. Each batch retains the ordinary interpreter fuel limit.
 Offset division uses fixed binary digit decisions rather than repeated
-subtraction. Export mode accepts up to 65534 input bytes, 64 functions, 512 KiB
+subtraction. Export mode accepts up to 65534 input bytes, 128 functions, 512 KiB
 of total machine code, and 512 prefix records per body, with a
 16384-byte per-body lowering-state bound. Each Bina lowering call
 returns one machine-code fragment and its checked next cursor.
@@ -1323,7 +1323,8 @@ kinds, data and traversal states. Expected results are independently
 obtained from the checked IR interpreter; the resulting executables
 call only emitted machine code. Additional tests cover four mixed
 arguments, an eight-argument call with reordered arguments, a 24-function
-call chain, a 64-function unit, rejection of a ninth parameter or 65th
+call chain, 64- and 128-function units with calls across slot 64,
+rejection of a ninth parameter or 129th
 function, an 88,412-byte machine-code unit with calls on both sides of
 the 64 KiB offset boundary, a large
 conditional branch spanning more than 8 KiB, a zero-argument Bool export,
@@ -1376,24 +1377,24 @@ native invocation has its own bounded call/loop fuel and arena. The
 default interpreter-only API is unchanged. This experimental mode is
 available through the library API, not yet the public CLI.
 
-The third-generation acceptance test selects eleven locked instances:
+The third-generation acceptance test selects twelve locked instances:
 lexer, output, syntax, types, globals, calls, index, assemble, exports,
-declarations and lowering. It recompiles all fourteen actual compiler
-sources plus four samples through this mixed native/interpreted
-pipeline. All eighteen packages are byte-identical to the ordinary
-direct compiler's outputs. Six modules are observed at the native
-boundary: 49,375 lexer.scan, 954 syntax.parse_expression_v6, 189
-globals.globals_resume, 1,537 index.index_resume, 258
-assemble.assemble_step, 18 assemble.assemble_result, 3,403
-lowering.lower_resume and 228 lowering.lower_result calls.
-The 18,009-byte checked lowering dependency unit exceeds the old
-16 KiB input bound. Calls to the type checker, package writer and call
-resolver now occur inside native dependency units, not through host
-callbacks. Those three modules were independently exercised at the
-native boundary in previous acceptance rounds. Nine active modules
-have therefore been exercised natively. The exports and declarations
-compatibility modules are selected but are not observed executing in
-this resumable workload.
+declarations, lowering and functions. It recompiles all fourteen actual
+compiler sources plus four samples through the mixed native/interpreted
+pipeline. All eighteen packages remain byte-identical to the ordinary
+direct compiler's outputs. Five modules are observed at the native
+boundary: 49,375 lexer.scan, 189 globals.globals_resume, 1,537
+index.index_resume, 258 assemble.assemble_step, 18
+assemble.assemble_result, and 5,105 functions.function_resume calls.
+The 28,896-byte function compiler dependency unit exceeded the previous
+64-function limit. The indexed function-table load now encodes the
+high offset bits, supporting up to 128 functions without changing the
+Bytes representation or native execution arena. Calls to syntax,
+lowering, types, output and calls occur inside the native dependency
+units. Those modules were individually exercised in previous acceptance
+rounds. Ten active modules have therefore been exercised natively.
+The exports and declarations compatibility modules are selected but
+are not observed executing in this resumable workload.
 
 Invalid sources are rejected. A deliberately trapping lexer fails
 without fallback and the failed runner refuses subsequent compilation.
@@ -1401,7 +1402,7 @@ A deliberately trapping parse_signature in the exact locked syntax
 dependency also propagates a native trap at index.index_resume;
 no separate parse_signature callback exists. A deliberately trapping
 result_type in the exact locked types dependency propagates a native
-trap at lowering.lower_resume, with no type-result host callback.
+trap at functions.function_resume, with no type-result host callback.
 Unreachable selections
 and selecting a module without all of its native dependencies are
 rejected.

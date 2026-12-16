@@ -479,7 +479,7 @@ fn emit_arm64_export_impl(policy:&Program,package:&[u8],name:&str,general:bool)-
     let input=Val::Bytes(Bytes::new(package)?);
     let header=policy.call_export("emit_export_begin",&[input.clone(),Val::Int(id)])?;
     let Val::Bytes(h)=&header else {return Err("invalid ARM64 export header".into())};
-    if h.as_slice().len()!=program.0.functions.len()+2 || program.0.functions.len()>64{
+    if h.as_slice().len()!=program.0.functions.len()+2 || program.0.functions.len()>128{
         return Err("unsupported ARM64 export header".into());
     }
     let mut state=Val::Bytes(Bytes::new(&[])?);

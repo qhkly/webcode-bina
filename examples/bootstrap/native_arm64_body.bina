@@ -107,7 +107,9 @@ fn loop_code(id: Int,init: Bytes,c: Bytes,step: Bytes,t:Int) -> Bytes {
 }
 pub fn call_code(id: Int,n: Int) -> Bytes {
     let guard: Bytes = byte_concat(bytes(0xdf8100f1830000543f01009120008052e0011fd68b0000b5),bytes(0x3f01009120008052e0011fd66b0500d1ce050091));
-    let target: Bytes = byte_concat(byte_push(bytes(0x8d),1+(id-1)*4),bytes(0x40b98d010d8ba0013fd6ce0500d1));
+    let displacement:Int=(id-1)*4;
+    let upper:Int=div256(displacement);
+    let target: Bytes = byte_concat(byte_push(byte_push(bytes(0x8d),1+displacement-upper*256),64+upper),bytes(0xb98d010d8ba0013fd6ce0500d1));
     let cleanup: Bytes = if n==0 { bytes(0x) } else { byte_concat(byte_push(byte_push(bytes(0xff),n*64+3-div256(n*64)*256),div256(n*64)),bytes(0x91)) };
     byte_concat(guard,byte_concat(target,byte_concat(cleanup,bytes(0xe00f1ff8))))
 }

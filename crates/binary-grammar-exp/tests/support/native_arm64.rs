@@ -760,7 +760,31 @@ pub fn verify_native_compiler_exports(
         &[Val::Int(21)],
         0,
     )?;
-    let extra = (0..41)
+    // The indexed LDR instruction must carry the function-slot offset
+    // into the third byte after slot 64, including the last slot.
+    let mut wide_table = (1..=127)
+        .map(|i| format!("fn f{i}(x:Int)->Int{{x+{i}}} "))
+        .collect::<String>();
+    wide_table.push_str("pub fn edge(x:Int)->Int{f1(x)+f64(x)+f65(x)+f127(x)} fn main()->Int{0}");
+    let wide_pkg = compile(&wide_table)?;
+    let wide_checked = compiler::load_compiled_package(&wide_pkg)?;
+    append_native_export(
+        &mut asm,
+        &mut c,
+        policy,
+        &wide_pkg,
+        "edge",
+        "one_hundred_twenty_eight_functions",
+    )?;
+    abi_case(
+        &mut checks,
+        &wide_checked,
+        "edge",
+        "one_hundred_twenty_eight_functions",
+        &[Val::Int(21)],
+        0,
+    )?;
+    let extra = (0..105)
         .map(|i| format!("fn extra{i}()->Int{{0}} "))
         .collect::<String>();
     let over = compile(&format!("{extra}{chain}"))?;

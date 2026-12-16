@@ -476,6 +476,9 @@ pub(crate) fn emit_arm64_compiler_export(policy:&Program,package:&[u8],name:&str
     emit_arm64_export_impl(policy,package,name,true,true)
 }
 fn emit_arm64_export_impl(policy:&Program,package:&[u8],name:&str,general:bool,compiler_arena:bool)->R<Vec<u8>> {
+    emit_arm64_export_dispatch(package,name,general,compiler_arena,&mut |stage,args|policy.call_export(stage,args))
+}
+pub(crate) fn emit_arm64_export_dispatch(package:&[u8],name:&str,general:bool,compiler_arena:bool,invoke:&mut dyn FnMut(&str,&[Val])->R<Val>)->R<Vec<u8>> {
     if package.len()>65534 {return Err("ARM64 export input budget".into());}
     let program=load_compiled_package(package)?;
     if !program.0.imports.is_empty(){return Err("ARM64 export requires a closed module".into());}
@@ -489,7 +492,7 @@ fn emit_arm64_export_impl(policy:&Program,package:&[u8],name:&str,general:bool,c
     let signature:Vec<u8>=params.into_iter().chain(std::iter::once(f.body.ty())).map(tag).collect();
     let id=i64::try_from(id.0).map_err(|_| "ARM64 export ID overflow")?;
     let input=Val::Bytes(Bytes::new(package)?);
-    let header=policy.call_export("emit_export_begin",&[input.clone(),Val::Int(id)])?;
+    let header=invoke("emit_export_begin",&[input.clone(),Val::Int(id)])?;
     let Val::Bytes(h)=&header else {return Err("invalid ARM64 export header".into())};
     if h.as_slice().len()!=program.0.functions.len()+2 || program.0.functions.len()>128{
         return Err("unsupported ARM64 export header".into());
@@ -505,7 +508,7 @@ fn emit_arm64_export_impl(policy:&Program,package:&[u8],name:&str,general:bool,c
         let mut scan=Val::Bytes(Bytes::new(&[])?);
         let mut scan_done=false;
         for _ in 0..32 {
-            scan=policy.call_export("emit_export_scan",&[input.clone(),header.clone(),state.clone(),scan])
+            scan=invoke("emit_export_scan",&[input.clone(),header.clone(),state.clone(),scan])
                 .map_err(|e|format!("ARM64 export scan {k}: {e}"))?;
             let Val::Bytes(s)=&scan else{return Err("invalid ARM64 scan state".into())};
             if s.as_slice().len()<12 || s.as_slice().len()>4611{return Err(format!("unsupported ARM64 scan {k}"));}
@@ -515,14 +518,14 @@ fn emit_arm64_export_impl(policy:&Program,package:&[u8],name:&str,general:bool,c
         let mut lower=Val::Bytes(Bytes::new(&[])?);
         let mut lower_done=false;
         for _ in 0..32 {
-            lower=policy.call_export("emit_export_lower",&[input.clone(),scan.clone(),lower])
+            lower=invoke("emit_export_lower",&[input.clone(),scan.clone(),lower])
                 .map_err(|e|format!("ARM64 export lower {k}: {e}"))?;
             let Val::Bytes(s)=&lower else{return Err("invalid ARM64 lower state".into())};
             if s.as_slice().len()<4 || s.as_slice().len()>16386{return Err(format!("unsupported ARM64 lower {k}"));}
             if s.as_slice()[..2]==[0,0]{lower_done=true;break;}
         }
         if !lower_done{return Err("ARM64 lower stage budget".into());}
-        let fragment=policy.call_export("emit_export_fragment",&[header.clone(),state,scan,lower])?;
+        let fragment=invoke("emit_export_fragment",&[header.clone(),state,scan,lower])?;
         let Val::Bytes(s)=fragment else{return Err("invalid ARM64 export fragment".into())};
         let data=s.as_slice();
         if data.len()<7 || data.len()>16451 || (data.len()-3)%4!=0 || data[2]!=k as u8+1{
@@ -537,7 +540,7 @@ fn emit_arm64_export_impl(policy:&Program,package:&[u8],name:&str,general:bool,c
     let mut layout=s.as_slice().to_vec();
     layout.extend(lengths);
     let sig=if general{signature}else{Vec::new()};
-    let result=policy.call_export("emit_export_prefix",&[input,Val::Bytes(Bytes::new(&layout)?),Val::Int(id),Val::Bytes(Bytes::new(&sig)?),Val::Bool(compiler_arena)])?;
+    let result=invoke("emit_export_prefix",&[input,Val::Bytes(Bytes::new(&layout)?),Val::Int(id),Val::Bytes(Bytes::new(&sig)?),Val::Bool(compiler_arena)])?;
     match result{
         Val::Bytes(code) if !code.as_slice().is_empty() && code.as_slice().len()%4==0 && fragments.len()+code.as_slice().len()<=MAX_NATIVE_UNIT=>{
             let mut output=code.as_slice().to_vec();

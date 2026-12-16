@@ -120,11 +120,10 @@ fn read_word(r: &mut impl Read) -> R<u64> {
 }
 impl NativeLeaves {
     fn build(
-        policy: &Program,
         imports: Vec<Import>,
         packages: &BTreeMap<(String, String), Vec<u8>>,
         parent: &Path,
-        compiler_arena: bool,
+        generate: &mut dyn FnMut(&[u8], &str) -> R<Vec<u8>>,
     ) -> R<Self> {
         let scratch = Scratch::new(parent)?;
         if imports.is_empty() {
@@ -138,12 +137,7 @@ impl NativeLeaves {
             let pkg = packages
                 .get(&(import.alias.clone(), import.name.clone()))
                 .ok_or("native leaf package absent")?;
-            let code = (if compiler_arena {
-                compiler::emit_arm64_compiler_export(policy, pkg, &import.name)
-            } else {
-                compiler::emit_arm64_export(policy, pkg, &import.name)
-            })
-            .map_err(|e| {
+            let code = generate(pkg, &import.name).map_err(|e| {
                 format!(
                     "native {}.{} ({} bytes): {e}",
                     import.alias,
@@ -337,6 +331,46 @@ impl NativeCompiler {
         instances: &BTreeSet<String>,
         scratch_parent: &Path,
     ) -> R<Self> {
+        Self::build_with_generator(
+            store,
+            lock,
+            root_alias,
+            instances,
+            scratch_parent,
+            &mut |pkg, name, arena| {
+                if arena {
+                    compiler::emit_arm64_compiler_export(emitter, pkg, name)
+                } else {
+                    compiler::emit_arm64_export(emitter, pkg, name)
+                }
+            },
+        )
+    }
+    pub fn build_with_native_emitter(
+        emitter: &mut NativeEmitter,
+        store: &mut PackageStore,
+        lock: &PackageLock,
+        root_alias: &str,
+        instances: &BTreeSet<String>,
+        scratch_parent: &Path,
+    ) -> R<Self> {
+        Self::build_with_generator(
+            store,
+            lock,
+            root_alias,
+            instances,
+            scratch_parent,
+            &mut |pkg, name, arena| emitter.emit(pkg, name, arena),
+        )
+    }
+    fn build_with_generator(
+        store: &mut PackageStore,
+        lock: &PackageLock,
+        root_alias: &str,
+        instances: &BTreeSet<String>,
+        scratch_parent: &Path,
+        generate: &mut dyn FnMut(&[u8], &str, bool) -> R<Vec<u8>>,
+    ) -> R<Self> {
         if instances.is_empty() {
             return Err("native compiler requires selected modules".into());
         }
@@ -356,8 +390,9 @@ impl NativeCompiler {
         } else {
             program.imports()
         };
-        let leaves =
-            NativeLeaves::build(emitter, imports, &packages, scratch_parent, root.is_some())?;
+        let leaves = NativeLeaves::build(imports, &packages, scratch_parent, &mut |pkg, name| {
+            generate(pkg, name, root.is_some())
+        })?;
         let mode = match root {
             Some(root) => CompilerMode::NativeRoot(root),
             None => CompilerMode::Mixed(program),
@@ -394,5 +429,134 @@ impl NativeCompiler {
     }
     pub fn calls(&self) -> &BTreeMap<(String, String), u64> {
         &self.leaves.calls
+    }
+}
+
+// The five bounded Bina machine-code generation stages. Their exact
+// signatures are checked before building the independent native runner.
+const EMITTER_STAGES: &[(&str, &[Ty])] = &[
+    ("emit_export_begin", &[Ty::Bytes, Ty::Int]),
+    (
+        "emit_export_scan",
+        &[Ty::Bytes, Ty::Bytes, Ty::Bytes, Ty::Bytes],
+    ),
+    ("emit_export_lower", &[Ty::Bytes, Ty::Bytes, Ty::Bytes]),
+    (
+        "emit_export_fragment",
+        &[Ty::Bytes, Ty::Bytes, Ty::Bytes, Ty::Bytes],
+    ),
+    (
+        "emit_export_prefix",
+        &[Ty::Bytes, Ty::Bytes, Ty::Int, Ty::Bytes, Ty::Bool],
+    ),
+];
+/// Native machine-code emitter. Preparation uses the trusted checked Bina
+/// emitter once; subsequent generation uses only this native process.
+pub struct NativeEmitter {
+    runner: NativeLeaves,
+    units: BTreeMap<(String, String), Vec<u8>>,
+}
+impl NativeEmitter {
+    pub fn build(policy: &Program, scratch_parent: &Path) -> R<Self> {
+        Self::build_with_generator(policy, scratch_parent, &mut |pkg, name| {
+            compiler::emit_arm64_compiler_export(policy, pkg, name)
+        })
+    }
+    /// Prepare a newly compiled checked emitter with this native generator.
+    /// The new policy is inspected and linked, never interpreted.
+    pub fn rebuild_policy(&mut self, policy: &Program, scratch_parent: &Path) -> R<Self> {
+        Self::build_with_generator(policy, scratch_parent, &mut |pkg, name| {
+            self.emit(pkg, name, true)
+        })
+    }
+    fn build_with_generator(
+        policy: &Program,
+        scratch_parent: &Path,
+        generate: &mut dyn FnMut(&[u8], &str) -> R<Vec<u8>>,
+    ) -> R<Self> {
+        policy.require_linked()?;
+        let signatures = policy.exports();
+        let mut imports = Vec::new();
+        let mut packages = BTreeMap::new();
+        for &(name, params) in EMITTER_STAGES {
+            if !signatures
+                .iter()
+                .any(|s| s.name == name && s.parameters == params && s.returns == Ty::Bytes)
+            {
+                return Err(format!("invalid native emitter stage: {name}"));
+            }
+            let import = Import {
+                alias: "emitter".into(),
+                name: name.into(),
+                parameters: params.to_vec(),
+                returns: Ty::Bytes,
+            };
+            packages.insert(
+                (import.alias.clone(), import.name.clone()),
+                compiler::native_export_unit(policy.clone(), name)?,
+            );
+            imports.push(import);
+        }
+        let runner = NativeLeaves::build(imports, &packages, scratch_parent, generate)?;
+        Ok(Self {
+            runner,
+            units: packages,
+        })
+    }
+    /// Rebuild the same five emitter entries using this native emitter.
+    /// No checked interpreter is available to this operation.
+    pub fn rebuild(&mut self, scratch_parent: &Path) -> R<Self> {
+        let units = self.units.clone();
+        let imports = EMITTER_STAGES
+            .iter()
+            .map(|&(name, params)| Import {
+                alias: "emitter".into(),
+                name: name.into(),
+                parameters: params.to_vec(),
+                returns: Ty::Bytes,
+            })
+            .collect();
+        let runner = NativeLeaves::build(imports, &units, scratch_parent, &mut |pkg, name| {
+            self.emit(pkg, name, true)
+        })?;
+        Ok(Self { runner, units })
+    }
+    /// Independently emit the canonical checked unit for each of the five
+    /// native emitter stages. Useful for byte-level reproducibility checks.
+    pub fn own_code(&mut self) -> R<BTreeMap<String, Vec<u8>>> {
+        let mut result = BTreeMap::new();
+        for ((_, name), package) in self.units.clone() {
+            result.insert(name.clone(), self.emit(&package, &name, true)?);
+        }
+        Ok(result)
+    }
+    pub fn emit(&mut self, package: &[u8], name: &str, compiler_arena: bool) -> R<Vec<u8>> {
+        if self.runner.failed {
+            return Err("native emitter unavailable after failure".into());
+        }
+        self.runner.remaining = MAX_NATIVE_CALLS;
+        compiler::emit_arm64_export_dispatch(
+            package,
+            name,
+            true,
+            compiler_arena,
+            &mut |stage, args| {
+                let params = EMITTER_STAGES
+                    .iter()
+                    .find(|(name, _)| *name == stage)
+                    .ok_or("unknown native emitter stage")?
+                    .1;
+                let import = Import {
+                    alias: "emitter".into(),
+                    name: stage.into(),
+                    parameters: params.to_vec(),
+                    returns: Ty::Bytes,
+                };
+                self.runner.invoke(&import, args)
+            },
+        )
+    }
+    pub fn calls(&self) -> &BTreeMap<(String, String), u64> {
+        &self.runner.calls
     }
 }

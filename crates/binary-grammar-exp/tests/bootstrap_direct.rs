@@ -832,7 +832,23 @@ fn direct_compiler_three_generations() -> Result<(),String> {
                 use binary_grammar_exp::native_compiler::NativeCompiler;
                 use std::collections::BTreeSet;
                 let leaves=["lexer","output","types","globals","syntax","calls","index","exports","declarations","assemble","lowering","functions","module","driver"].into_iter().map(str::to_owned).collect::<BTreeSet<_>>();
-                let mut native=NativeCompiler::build(&native_policy,&mut store,&lock,"app",&leaves,&root)?;
+                let mut emitter=binary_grammar_exp::native_compiler::NativeEmitter::build(&native_policy,&root)?;
+                let sample=compiler::compile_source_direct(&current,"pub fn f(x:Int)->Int{x+42} fn main()->Int{0}")?;
+                assert_eq!(emitter.emit(&sample,"f",false)?,compiler::emit_arm64_export(&native_policy,&sample,"f")?);
+                let first=emitter.own_code()?;
+                let mut second=emitter.rebuild(&root)?;
+                drop(emitter);
+                assert_eq!(first,second.own_code()?,"native emitter second generation changed instructions");
+                let mut third=second.rebuild(&root)?;
+                drop(second);
+                assert_eq!(first,third.own_code()?,"native emitter third generation changed instructions");
+                println!("native emitter self-rebuild: {} byte-identical machine-code entries across three generations ({} bytes)",first.len(),first.values().map(Vec::len).sum::<usize>());
+                let mut emitter=third;
+                let mut native=NativeCompiler::build_with_native_emitter(&mut emitter,&mut store,&lock,"app",&leaves,&root)?;
+                println!("native emitter calls: {:?}",emitter.calls());
+                assert_eq!(emitter.calls().len(),5);
+                assert!(emitter.calls().values().all(|n|*n>0));
+
                 let mut partial=leaves.clone();
                 partial.remove("driver");
                 partial.remove("module");
@@ -876,6 +892,53 @@ fn direct_compiler_three_generations() -> Result<(),String> {
                 println!("native compiler pipeline calls: {stage_calls:?}");
                 assert_eq!(stage_calls.len(),7);
                 assert!(stage_calls.keys().all(|(instance,_)|instance=="driver"));
+                // Rebuild all five emitter modules from source using the
+                // compiler produced by the third native emitter generation.
+                let fresh=root.join("native-source-rebuild");
+                std::fs::create_dir(&fresh).map_err(|e|e.to_string())?;
+                let new_policy=native_arm64_acceptance::build_policy(|src|native.compile(src),&fresh)?;
+                for name in ["mem","scan","body","abi","driver"]{
+                    let file=format!("{name}.bpk");
+                    assert_eq!(
+                        std::fs::read(root.join("native-policy").join(&file)).map_err(|e|e.to_string())?,
+                        std::fs::read(fresh.join("native-policy").join(&file)).map_err(|e|e.to_string())?,
+                        "native source emitter rebuild {name}"
+                    );
+                }
+                let mut fresh_emitter=emitter.rebuild_policy(&new_policy,&fresh)?;
+                drop(emitter);
+                drop(new_policy);
+                assert_eq!(first,fresh_emitter.own_code()?,"source-rebuilt native emitter machine-code mismatch");
+                let mut fresh_compiler=NativeCompiler::build_with_native_emitter(&mut fresh_emitter,&mut store,&lock,"app",&leaves,&fresh)?;
+                let source="fn main()->Int{let x:Int=40;x+2}";
+                let actual=fresh_compiler.compile(source)?;
+                assert_eq!(actual,compiler::compile_source_direct(&current,source)?);
+                assert_eq!(compiler::load_compiled_package(&actual)?.run()?,Val::Int(42));
+                println!("native source closure: five emitter BPKs and their machine code identical; rebuilt compiler returns 42");
+                drop(fresh_compiler);
+                let counters=fresh_emitter.calls().clone();
+                assert!(fresh_emitter.emit(&sample,"missing",false).is_err());
+                assert!(fresh_emitter.emit(b"invalid","f",false).is_err());
+                assert_eq!(&counters,fresh_emitter.calls(),"invalid input reached native emitter");
+                // A trusted but deliberately faulty native emitter must trap
+                // and become unusable; it has no reference interpreter.
+                let faulty_source=concat!(
+                    "pub fn emit_export_begin(p:Bytes,id:Int)->Bytes{let x:Int=byte_at(bytes(0x),0);bytes(0x)} ",
+                    "pub fn emit_export_scan(p:Bytes,h:Bytes,s:Bytes,v:Bytes)->Bytes{bytes(0x)} ",
+                    "pub fn emit_export_lower(p:Bytes,s:Bytes,v:Bytes)->Bytes{bytes(0x)} ",
+                    "pub fn emit_export_fragment(h:Bytes,s:Bytes,c:Bytes,l:Bytes)->Bytes{bytes(0x)} ",
+                    "pub fn emit_export_prefix(p:Bytes,s:Bytes,id:Int,sig:Bytes,a:Bool)->Bytes{bytes(0x)} ",
+                    "fn main()->Int{0}"
+                );
+                let faulty=compiler::load_compiled_package(&native.compile(faulty_source)?)?;
+                let mut faulty_emitter=fresh_emitter.rebuild_policy(&faulty,&fresh)?;
+                let error=faulty_emitter.emit(&sample,"f",false).unwrap_err();
+                assert!(error.contains("native leaf emitter.emit_export_begin trapped"),"{error}");
+                assert!(faulty_emitter.emit(&sample,"f",false).unwrap_err().contains("native emitter unavailable"));
+                println!("native emitter malformed-input and trap rejection passed; no interpreter fallback");
+                drop(faulty_emitter);
+                drop(fresh_emitter);
+
 
                 for (leaf,export) in [("driver","globals_resume"),("driver","function_resume"),("driver","index_resume"),("driver","qualify_resume"),("driver","assemble_step"),("driver","assemble_result")] { assert!(stage_calls.get(&(leaf.to_owned(),export.to_owned())).copied().unwrap_or(0)>0,"native export not exercised: {leaf}.{export}"); }
                 // Replace the exact locked lexer package with a compatible

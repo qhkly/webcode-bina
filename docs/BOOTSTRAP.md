@@ -1413,10 +1413,48 @@ incomplete dependency closures and an incomplete native root are
 rejected. The partial native selection also recompiles a sample
 byte-identically, with native lexer and function compiler boundary calls.
 
-This demonstrates fully native execution of the active checked-package
-compilation pipeline, not a fully native self-hosting compiler
-toolchain. The Bina machine-code emitter still runs via the checked
-interpreter during preparation; the legacy compatibility paths,
-public CLI integration, native preparation of the emitter itself,
-sharing machine code across entries and a standalone native runtime
-remain future work.
+### Native machine-code emitter self-rebuild
+
+NativeEmitter::build starts from the trusted, linked checked Bina
+machine-code emitter. It verifies five exact stage signatures, slices
+each export's checked dependency closure, and uses the ordinary Bina
+emitter once to prepare a native runner. The five native entry points
+are emit_export_begin, emit_export_scan, emit_export_lower,
+emit_export_fragment and emit_export_prefix. Subsequent emission
+dispatches directly to that runner through the existing checked
+scheduler. It does not retain an interpreted emitter, and neither
+instruction selection nor branch/table generation is implemented in
+the host. Checked package input validation, continuation limits,
+fragment framing and the total machine-code size limit are unchanged.
+
+NativeEmitter::rebuild constructs a new runner for its own canonical
+checked units using only the preceding native emitter. Rebuild_policy
+also accepts newly linked checked emitter packages. The new program is
+inspected and linked but not interpreted. NativeCompiler's
+build_with_native_emitter uses this native generator for all selected
+compiler entry units. The original preparation mode remains available
+for bootstrapping and comparison.
+
+On the tested ARM64 macOS host, the five entries produce 236496 bytes
+of machine code, identical across three native generations. The
+previous runners are dropped between generations. The third native
+emitter prepares all seven active compiler stages, which compile the
+fourteen real compiler modules and four samples byte-identically.
+The resulting native compiler then rebuilds all five actual emitter
+modules from Bina source in a fresh package store. Their checked
+packages and generated machine instructions are byte-identical to
+the original artifacts. The source-rebuilt emitter prepares another
+native compiler which compiles a program returning 42. Invalid
+checked input and missing exports are rejected before native dispatch;
+a deliberately trapping native emitter is terminated and cannot be
+reused. No interpreter fallback is permitted.
+
+This closes the native source-to-checked-package-to-machine-code
+bootstrap cycle for the active compiler pipeline on the tested
+architecture. It is not yet a standalone, distributable compiler
+toolchain: the initial trusted seed, Rust checked loader/linker and
+bounded scheduler, C ABI marshalling runner, and clang assembly/link
+step remain. The three legacy compatibility modules are not executed
+in this workload. Public CLI integration, independent persisted
+native generations, shared code across entry units, other architectures,
+native host effects and the standalone runtime remain future work.

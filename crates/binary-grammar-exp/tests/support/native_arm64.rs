@@ -1,7 +1,7 @@
 use binary_grammar_exp::compiler::{self, Program, Val};
 
 pub fn build_policy(
-    compile: impl Fn(&str) -> Result<Vec<u8>, String>,
+    mut compile: impl FnMut(&str) -> Result<Vec<u8>, String>,
     dir: &std::path::Path,
 ) -> Result<Program, String> {
     use binary_grammar_exp::packages::{PackageLock, PackageStore};

@@ -58,4 +58,20 @@ pub fn macho_header(code_len:Int,text_size:Int,sig_size:Int)->Bytes {
         byte_concat(header,commands)
     }
 }
+pub fn executable_text_size(code_len:Int)->Int {
+    if code_len<4 || code_len>524288 { 0 } else {
+        let pages:Int=while q:Int=0;q*16384<1072+code_len{q+1};
+        pages*16384
+    }
+}
+pub fn executable_prefix(code_len:Int,sig_size:Int)->Bytes {
+    let n:Int=executable_text_size(code_len);
+    if n==0 { bytes(0x) } else {
+        let header:Bytes=macho_header(code_len+48,n,sig_size);
+        if byte_len(header)!=424 { bytes(0x) } else {
+            let padded:Bytes=while b:Bytes=header;byte_len(b)<1024{byte_push(b,0)};
+            byte_concat(padded,byte_concat(bytes(0xff8300d1e0030091010180d2e243009108000094a0000035),bytes(0xe00340f9300080d2011000d4000020d4a00f80d2fcffff17)))
+        }
+    }
+}
 fn main()->Int { 0 }

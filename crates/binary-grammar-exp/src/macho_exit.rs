@@ -4,10 +4,12 @@
 use crate::native_image::{self, Entry};
 use sha2::{Digest, Sha256};
 
+#[cfg(test)]
 const PAGE: usize = 16384;
 const ENTRY_OFFSET: usize = 1024;
 #[cfg(test)]
 const BASE: u64 = 0x1_0000_0000;
+#[cfg(test)]
 fn u32le(b: &mut Vec<u8>, v: u32) {
     b.extend(v.to_le_bytes());
 }
@@ -139,6 +141,7 @@ fn signature_policy_matches_previous_rust() {
     }
 }
 
+#[cfg(test)]
 fn bina_header(code_len: usize, text_size: usize, sig_size: usize) -> Result<Vec<u8>, String> {
     use crate::compiler::{check_source, Val};
     let policy = check_source(include_str!(
@@ -233,20 +236,26 @@ pub fn from_image(image: &[u8]) -> Result<Vec<u8>, String> {
     else {
         return Err("executable requires exactly one zero-argument Int or Bool export".into());
     };
-    // Call the Bina-generated function using its checked native ABI.
-    // On success exit with its scalar result; on native failure exit 125.
-    let trampoline: [u32; 12] = [
-        0xd10083ff, 0x910003e0, 0xd2800101, 0x910043e2, 0x94000008, 0x350000a0, 0xf94003e0,
-        0xd2800030, 0xd4001001, 0xd4200000, 0xd2800fa0, 0x17fffffc,
-    ];
-    let code_len = trampoline.len() * 4 + code.len();
-    let text_size = (ENTRY_OFFSET + code_len + PAGE - 1) & !(PAGE - 1);
+    use crate::compiler::{check_source, Val};
+    let layout = check_source(include_str!(
+        "../../../examples/bootstrap/macho_header.bina"
+    ))?;
+    let code_len = Val::Int(code.len() as i64);
+    let text_size = match layout.call_export("executable_text_size", &[code_len.clone()])? {
+        Val::Int(n) if n > 0 && n <= 540672 => n as usize,
+        _ => return Err("invalid Bina executable text size".into()),
+    };
     let policy = signature_policy()?;
     let sig_size = signature_size(&policy, text_size)?;
-    let mut b = bina_header(code_len, text_size, sig_size)?;
-    b.resize(ENTRY_OFFSET, 0);
-    for op in trampoline {
-        u32le(&mut b, op);
+    let mut b =
+        match layout.call_export("executable_prefix", &[code_len, Val::Int(sig_size as i64)])? {
+            Val::Bytes(bytes) if bytes.as_slice().len() == ENTRY_OFFSET + 48 => {
+                bytes.as_slice().to_vec()
+            }
+            _ => return Err("invalid Bina executable prefix".into()),
+        };
+    if b.len() + code.len() > text_size {
+        return Err("invalid Bina executable layout".into());
     }
     b.extend(code);
     b.resize(text_size, 0);
@@ -305,6 +314,31 @@ mod tests {
                 "code size {n}"
             );
             assert_eq!(header, &reference[..424]);
+            assert!(reference[424..1024].iter().all(|&b| b == 0));
+            let stub = [
+                0xd10083ffu32,
+                0x910003e0,
+                0xd2800101,
+                0x910043e2,
+                0x94000008,
+                0x350000a0,
+                0xf94003e0,
+                0xd2800030,
+                0xd4001001,
+                0xd4200000,
+                0xd2800fa0,
+                0x17fffffc,
+            ];
+            assert_eq!(
+                reference[1024..1072],
+                stub.into_iter()
+                    .flat_map(u32::to_le_bytes)
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                reference.len(),
+                text_size + reference_signature(&reference[..text_size]).len()
+            );
         }
     }
     #[test]

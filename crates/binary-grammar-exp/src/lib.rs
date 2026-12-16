@@ -34,6 +34,8 @@ pub mod editor;
 pub mod packages;
 
 pub mod native_package;
+#[cfg(all(target_arch="aarch64",any(target_os="macos",target_os="linux")))]
+pub mod native_compiler;
 
 /// Bounded byte transfers for the stage-0 trusted host.
 pub mod host_io;

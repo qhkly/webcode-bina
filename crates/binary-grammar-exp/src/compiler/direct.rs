@@ -1,7 +1,7 @@
 //! Bounded host scheduler for the self-hosted Bina checked-package compiler.
 //! The policy decides all lexical, syntactic, name, type and emission rules.
 //! Continuations remain in this call and are never accepted from callers.
-use super::{Bytes, Program, Val, R};
+use super::{Bytes, HostImports, Program, Val, R};
 
 pub const MAX_SOURCE_BYTES: usize = 65_534;
 const MAX_STEPS: usize = 100_000;
@@ -10,6 +10,7 @@ const MAX_FUNCTION_STEPS: usize = 2_000;
 struct Driver<'a> {
     policy: &'a Program,
     remaining: usize,
+    host: Option<&'a mut dyn HostImports>,
 }
 impl Driver<'_> {
     fn call(&mut self, name: &str, args: &[Val]) -> R<Bytes> {
@@ -17,11 +18,11 @@ impl Driver<'_> {
             .remaining
             .checked_sub(1)
             .ok_or("direct compiler step budget exceeded")?;
-        match self
-            .policy
-            .call_export(name, args)
-            .map_err(|e| format!("{name}: {e}"))?
-        {
+        let result = match self.host.as_deref_mut() {
+            Some(host) => self.policy.call_export_with_host(name, args, host),
+            None => self.policy.call_export(name, args),
+        };
+        match result.map_err(|e| format!("{name}: {e}"))? {
             Val::Bytes(value) => Ok(value),
             _ => Err(format!("{name}: expected Bytes")),
         }
@@ -134,13 +135,38 @@ fn word(data: &[u8], offset: usize) -> R<usize> {
 /// Run the supplied, trusted Bina compiler. No reference compiler fallback.
 /// The checked reader independently validates the returned package.
 pub fn compile_source_direct(policy: &Program, source: &str) -> R<Vec<u8>> {
+    policy.require_linked()?;
+    compile_source(policy, source, None)
+}
+/// Same Bina compiler pipeline with explicitly granted leaf modules. No
+/// fallback to the ordinary interpreter if a native/host call fails.
+pub fn compile_source_direct_with_host(
+    policy: &Program,
+    source: &str,
+    host: &mut dyn HostImports,
+) -> R<Vec<u8>> {
+    for import in policy.imports() {
+        if !host.supports(&import) {
+            return Err(format!(
+                "ungranted compiler import {}.{}",
+                import.alias, import.name
+            ));
+        }
+    }
+    compile_source(policy, source, Some(host))
+}
+fn compile_source<'a>(
+    policy: &'a Program,
+    source: &str,
+    host: Option<&'a mut dyn HostImports>,
+) -> R<Vec<u8>> {
     if source.is_empty() || source.len() > MAX_SOURCE_BYTES {
         return Err("direct compiler source size out of bounds".into());
     }
-    policy.require_linked()?;
     let mut driver = Driver {
         policy,
         remaining: MAX_STEPS,
+        host,
     };
     let input = Val::Bytes(Bytes::new(source.as_bytes())?);
     let scan = driver.resume("scan_resume", &[input.clone()], 4, source.len(), 1)?;

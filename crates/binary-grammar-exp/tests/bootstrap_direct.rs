@@ -827,6 +827,55 @@ fn direct_compiler_three_generations() -> Result<(),String> {
             // compiler, then let that emitter generate real ARM64 instructions.
             let native_policy=native_arm64_acceptance::build_policy(|src|Ok(wide_compile(&current,src)?.as_slice().to_vec()),&root)?;
             native_arm64_acceptance::verify_arm64(&native_policy,|src|Ok(wide_compile(&current,src)?.as_slice().to_vec()),&root)?;
+            #[cfg(all(target_arch="aarch64",any(target_os="macos",target_os="linux")))]
+            {
+                use binary_grammar_exp::native_compiler::NativeCompiler;
+                use std::collections::BTreeSet;
+                let leaves=BTreeSet::from(["lexer".to_owned(),"output".to_owned()]);
+                let mut native=NativeCompiler::build(&native_policy,&mut store,&lock,"app",&leaves,&root)?;
+                let mut source_count=0;
+                let mut lexer_calls=0u64;
+                let mut writer_calls=0u64;
+                let mut sources=vec![
+                    ("int".to_owned(),"fn main()->Int{let x:Int=40;x+2}".to_owned()),
+                    ("bytes".to_owned(),"fn main()->Bytes{while b:Bytes=bytes(0x);byte_len(b)<4{byte_push(b,255)}}".to_owned()),
+                    ("recursive".to_owned(),"fn f(n:Int)->Int{if n==0{1}else{n*f(n-1)}} fn main()->Int{f(5)}".to_owned()),
+                    ("imports".to_owned(),"import ext.f(x:Bytes)->Int; pub fn run(x:Bytes)->Int{ext.f(x)} fn main()->Int{run(bytes(0x2a))}".to_owned()),
+                ];
+                // Compile every actual bootstrap source, not only small samples.
+                sources.extend(compiler_sources().into_iter().map(|(name,src)|(name.to_owned(),src)));
+                for (name,source) in sources {
+                    let expected=compiler::compile_source_direct(&current,&source)?;
+                    let actual=native.compile(&source).map_err(|e|format!("native pipeline {name}: {e}"))?;
+                    assert_eq!(actual,expected,"native pipeline {name}");
+                    let lex=native.calls().get(&("lexer".to_owned(),"scan".to_owned())).copied().unwrap_or(0);
+                    let write=native.calls().get(&("output".to_owned(),"package_record".to_owned())).copied().unwrap_or(0);
+                    assert!(lex>0&&write>0,"native pipeline {name} did not execute both leaves");
+                    lexer_calls+=lex;writer_calls+=write;source_count+=1;
+                }
+                for source in ["fn main()->Int{true}","fn main()->Int{@}","fn main()->Int{missing}"] {
+                    assert!(native.compile(source).is_err(),"native pipeline accepted {source}");
+                }
+                assert_eq!(native.compile("fn main()->Int{42}")?,compiler::compile_source_direct(&current,"fn main()->Int{42}")?);
+                println!("native compiler pipeline: {source_count} byte-identical packages, {lexer_calls} lexer calls, {writer_calls} writer calls");
+                // Replace the exact locked lexer package with a compatible
+                // signature that traps natively. The native path must fail,
+                // kill that runner and refuse a second invocation.
+                let bad_source="pub fn scan(data:Bytes,offset:Int,continued:Bool)->Int{byte_at(bytes(0x),0)} fn main()->Int{0}";
+                let bad=compiler::compile_source_direct(&current,bad_source)?;
+                let bad_path=root.join("trapping-lexer.bpk");
+                std::fs::write(&bad_path,&bad).map_err(|e|e.to_string())?;
+                let digest=store.publish(&bad_path)?;
+                let mut broken=lock.clone();
+                broken.packages.get_mut("lexer").unwrap().sha256=digest;
+                let mut bad_native=NativeCompiler::build(&native_policy,&mut store,&broken,"app",&leaves,&root)?;
+                let error=bad_native.compile("fn main()->Int{42}").unwrap_err();
+                assert!(error.contains("native leaf lexer.scan trapped"),"{error}");
+                assert!(bad_native.compile("fn main()->Int{42}").unwrap_err().contains("runner unavailable"));
+                assert!(NativeCompiler::build(&native_policy,&mut store,&lock,"app",&BTreeSet::from(["unreachable".to_owned()]),&root).is_err());
+                println!("native compiler pipeline: trap and missing-leaf rejection passed; no interpreter fallback");
+            }
+
             // The third-generation compiler emits the guest graph program.
             let graph_src="import graph.read()->Bytes; import graph.apply(p:Bytes)->Bytes; fn main()->Int{let p:Bytes=graph.apply(bytes(0x0100));byte_at(graph.read(),0)}";
             let graph_pkg=wide_compile(&current,graph_src)?;

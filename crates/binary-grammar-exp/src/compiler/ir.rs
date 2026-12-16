@@ -764,6 +764,17 @@ impl Executable {
         if !self.imports.is_empty() {
             return Err("program has unresolved package imports".into());
         }
+        self.call_export_inner(name,args,&mut None)
+    }
+    pub fn call_export_with_host(&self,name:&str,args:&[Val],capabilities:&mut dyn HostImports)->R<Val>{
+        for import in self.imports.values(){
+            if !capabilities.supports(import){
+                return Err(format!("ungranted host import {}.{}",import.alias,import.name));
+            }
+        }
+        self.call_export_inner(name,args,&mut Some(HostContext{imports:&self.imports,capabilities}))
+    }
+    fn call_export_inner(&self,name:&str,args:&[Val],host:&mut Option<HostContext<'_>>)->R<Val>{
         let id = self.exports.get(name).ok_or("function is not exported")?;
         let f = &self.functions[id];
         if f.params.len() != args.len() {
@@ -787,7 +798,7 @@ impl Executable {
             &mut fuel,
             &mut None,
             &mut None,
-            &mut None,
+            host,
         )
     }
     fn contains_bytes(&self) -> bool {

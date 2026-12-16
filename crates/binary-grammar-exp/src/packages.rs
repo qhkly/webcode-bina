@@ -505,6 +505,15 @@ impl PackageStore {
         owner: Option<&str>,
         alias: &str,
     ) -> R<compiler::Program> {
+        self.link_native_leaves(lock,owner,alias,&BTreeSet::new()).map(|(p,_)|p)
+    }
+    /// Load the same exact locked checked packages and replace selected closed
+    /// leaves with explicit typed imports. Only this native path reads the
+    /// exact leaf BPK bytes again for code generation.
+    pub(crate) fn link_native_leaves(
+        &mut self,lock:&PackageLock,owner:Option<&str>,alias:&str,
+        leaves:&BTreeSet<String>,
+    )->R<(compiler::Program,BTreeMap<String,Vec<u8>>)>{
         lock.validate()?;
         let root = self.load(lock, owner, alias)?;
         let root_id = root.instance().to_owned();
@@ -544,7 +553,19 @@ impl PackageStore {
             programs.insert(instance, checked);
             handles.push(pkg);
         }
-        compiler::link(&root_id, programs, &edges)
+        let mut native=BTreeMap::new();
+        for leaf in leaves{
+            if !programs.contains_key(leaf){return Err(format!("unreachable native leaf {leaf}"));}
+            let digest=&lock.packages[leaf].sha256;
+            let bytes=read_bounded(&self.path(digest,true)?,MAX_BLOB)?;
+            if !bytes.starts_with(compiler::COMPILED_MAGIC) || sha(&bytes)!=*digest{
+                return Err(format!("native leaf requires exact checked IR package: {leaf}"));
+            }
+            native.insert(leaf.clone(),bytes);
+        }
+        let program=if leaves.is_empty(){compiler::link(&root_id,programs,&edges)?}
+            else{compiler::link_with_leaves(&root_id,programs,&edges,leaves)?};
+        Ok((program,native))
     }
     pub fn resident_payloads(&self) -> usize {
         self.loaded

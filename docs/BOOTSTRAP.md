@@ -1318,8 +1318,48 @@ arguments, a zero-argument Bool export, insufficient output capacity
 for every result, invalid input metadata and unchanged output on
 failure. The previous 96 native cases and 264 UTF-8 calls remain green.
 
-The lexer and writer have been demonstrated independently at their
-native export boundaries. They are not yet substituted into the
-production compiler pipeline. Native linking between compiler modules,
-general host effects, larger programs and complete native self-hosting
+### Native leaves in the actual compiler pipeline
+
+On ARM64 macOS and Linux, native_compiler::NativeCompiler::build
+accepts the trusted Bina emitter, compiler package store and lock, root
+alias, explicitly selected reachable closed leaf instances, and a
+trusted scratch directory. It verifies the exact locked checked-IR
+packages, resolves their imported export signatures using the existing
+linker, and removes the selected leaf bodies from the interpreted
+program. Calls to them become explicit typed host imports; there is no
+interpreted leaf fallback. Other compiler modules continue to execute
+checked Bina IR.
+
+The Bina emitter generates each required export's machine instructions.
+Clang assembles and links these bytes with a small fixed C ABI
+marshalling runner in a private scratch directory. The native process
+is kept alive across invocations and communicates through bounded
+binary stdin/stdout messages. It accepts only the prepared export
+indices and typed arguments, returns scalar or copied Bytes values,
+and is terminated on a native trap or transport error. The Rust host
+uses safe I/O only and does not contain a lexer or writer implementation.
+The runner is not an OS security sandbox; the caller must trust the
+compiler packages, emitter, toolchain and scratch parent.
+
+NativeCompiler::compile uses the same direct compiler scheduler and
+checked package validation as compile_source_direct. It grants the
+selected imports explicitly, retains the ordinary continuation limits,
+and adds a one-million native-call limit per compilation. Native leaf
+execution has its own bounded call/loop fuel and arena. The default
+interpreter-only API is unchanged. This experimental mode is available
+through the library API, not yet the public CLI.
+
+The third-generation acceptance test selects the locked lexer and output
+instances and recompiles all fourteen actual compiler sources plus four
+samples through this mixed native/interpreted pipeline. All eighteen
+packages are byte-identical to the ordinary direct compiler's outputs.
+The runner performs 49,375 lexer.scan and 10,747 output.package_record
+calls during these successful compilations. Invalid sources are rejected;
+a compatible deliberately trapping lexer fails without fallback and
+the failed runner refuses subsequent compilation. An unreachable leaf
+is also rejected.
+
+This is an actual native substitution in the compiler pipeline, but
+not a fully native self-hosting compiler. Cross-module native linking,
+other compiler stages, larger programs and a standalone native runtime
 remain future work.

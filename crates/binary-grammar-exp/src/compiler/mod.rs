@@ -3,7 +3,7 @@
 mod bootstrap_lexer;
 mod compiled;
 mod direct;
-pub use direct::{compile_source_direct, MAX_SOURCE_BYTES};
+pub use direct::{compile_source_direct, compile_source_direct_with_host, MAX_SOURCE_BYTES};
 mod ir;
 mod lower;
 mod surface;
@@ -58,6 +58,11 @@ impl Program {
     pub fn call_export(&self, name: &str, args: &[Val]) -> R<Val> {
         self.0.call_export(name, args)
     }
+    /// Explicit host grants for an exported invocation, checked before evaluation.
+    pub fn call_export_with_host(&self,name:&str,args:&[Val],host:&mut dyn HostImports)->R<Val>{
+        self.0.call_export_with_host(name,args,host)
+    }
+
     /// Transitional AOT backend. No graph-provided text is interpolated as Rust code.
     pub fn emit_rust(&self) -> String {
         if !self.0.imports.is_empty() {
@@ -282,6 +287,14 @@ pub(crate) fn link(
     programs: std::collections::BTreeMap<String, Program>,
     edges: &std::collections::BTreeMap<(String, String), String>,
 ) -> R<Program> {
+    link_with_leaves(root,programs,edges,&std::collections::BTreeSet::new())
+}
+pub(crate) fn link_with_leaves(
+    root:&str,
+    programs:std::collections::BTreeMap<String,Program>,
+    edges:&std::collections::BTreeMap<(String,String),String>,
+    leaves:&std::collections::BTreeSet<String>,
+)->R<Program>{
     use binary_core::NodeId;
     use std::collections::BTreeMap;
     if !programs.contains_key(root) {
@@ -300,7 +313,14 @@ pub(crate) fn link(
         }
         ids.insert(instance.clone(), map);
     }
-    // Resolve imports against the original local export tables.
+    for leaf in leaves {
+        if leaf==root || !programs.get(leaf).is_some_and(|p|p.0.imports.is_empty()){
+            return Err(format!("native leaf must be a reachable closed non-root module: {leaf}"));
+        }
+    }
+    // Resolve imports against the original local export tables. Native leaf
+    // targets retain their checked signatures but have no interpreted body.
+    let mut native_imports=BTreeMap::new();
     let mut imports = BTreeMap::new();
     for (instance, p) in &programs {
         let mut map = BTreeMap::new();
@@ -323,7 +343,14 @@ pub(crate) fn link(
                     import.alias, import.name
                 ));
             }
-            map.insert(*id, ids[target][export]);
+            let linked_id=ids[target][export];
+            if leaves.contains(target){
+                native_imports.insert(linked_id,Import{
+                    alias:target.clone(),name:import.name.clone(),
+                    parameters:import.parameters.clone(),returns:import.returns,
+                });
+            }
+            map.insert(*id, linked_id);
         }
         imports.insert(instance.clone(), map);
     }
@@ -331,6 +358,7 @@ pub(crate) fn link(
     let mut main = None;
     let mut exports = BTreeMap::new();
     for (instance, Program(mut p)) in programs {
+        if leaves.contains(&instance){continue;}
         let mut map = ids.remove(&instance).ok_or("missing instance mapping")?;
         let local = map.clone();
         map.extend(imports.remove(&instance).ok_or("missing imports mapping")?);
@@ -352,7 +380,7 @@ pub(crate) fn link(
         main: main.ok_or("missing linked main")?,
         functions,
         exports,
-        imports: BTreeMap::new(),
+        imports: native_imports,
     }))
 }
 

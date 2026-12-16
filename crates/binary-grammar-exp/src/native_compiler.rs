@@ -1,4 +1,4 @@
-//! Opt-in native leaves for the actual Bina checked-package compiler.
+//! Opt-in native modules for the actual Bina checked-package compiler.
 //! The package lock determines every leaf's exact checked IR. The trusted
 //! Bina emitter generates instructions; clang packages them for the OS.
 //! A dedicated child executes those instructions, never an interpreter.
@@ -122,7 +122,7 @@ impl NativeLeaves {
     fn build(
         policy: &Program,
         program: &Program,
-        packages: &BTreeMap<String, Vec<u8>>,
+        packages: &BTreeMap<(String,String), Vec<u8>>,
         parent: &Path,
     ) -> R<Self> {
         let scratch = Scratch::new(parent)?;
@@ -136,7 +136,7 @@ impl NativeLeaves {
         let mut bindings = BTreeMap::new();
         for (i, import) in imports.into_iter().enumerate() {
             let pkg = packages
-                .get(&import.alias)
+                .get(&(import.alias.clone(),import.name.clone()))
                 .ok_or("native leaf package absent")?;
             let code = compiler::emit_arm64_export(policy, pkg, &import.name).map_err(|e| {
                 format!(
@@ -306,8 +306,8 @@ impl HostImports for NativeLeaves {
     }
 }
 
-/// Explicitly selected native compiler leaves; all other modules execute
-/// through the ordinary checked Bina compiler. No leaf has an IR fallback.
+/// Explicitly selected dependency-closed native compiler modules; all other
+/// modules execute checked Bina IR. Native modules have no IR fallback.
 pub struct NativeCompiler {
     program: Program,
     leaves: NativeLeaves,
@@ -327,7 +327,7 @@ impl NativeCompiler {
         scratch_parent: &Path,
     ) -> R<Self> {
         if instances.is_empty() {
-            return Err("native compiler requires selected leaves".into());
+            return Err("native compiler requires selected modules".into());
         }
         let (program, packages) = store.link_native_leaves(lock, None, root_alias, instances)?;
         let leaves = NativeLeaves::build(emitter, &program, &packages, scratch_parent)?;

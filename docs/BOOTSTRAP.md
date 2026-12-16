@@ -1321,17 +1321,31 @@ insufficient output capacity
 for every result, invalid input metadata and unchanged output on
 failure. The previous 96 native cases and 264 UTF-8 calls remain green.
 
-### Native leaves in the actual compiler pipeline
+### Native modules in the actual compiler pipeline
 
 On ARM64 macOS and Linux, native_compiler::NativeCompiler::build
 accepts the trusted Bina emitter, compiler package store and lock, root
-alias, explicitly selected reachable closed leaf instances, and a
-trusted scratch directory. It verifies the exact locked checked-IR
-packages, resolves their imported export signatures using the existing
-linker, and removes the selected leaf bodies from the interpreted
-program. Calls to them become explicit typed host imports; there is no
-interpreted leaf fallback. Other compiler modules continue to execute
-checked Bina IR.
+alias, explicitly selected reachable non-root module instances, and a
+trusted scratch directory. The native selection must be dependency
+closed. The ordinary package linker resolves every import against its
+exact locked instance and validates signatures. Every selected instance,
+including dependencies used only by native code, must be an exact
+checked-IR BPK. Native module bodies are removed from the interpreted
+program. Only calls from interpreted modules to selected native modules
+become explicit typed host imports.
+
+For a selected module with dependencies, the existing checked linker
+resolves its transitive dependency closure into a closed IR program.
+Each external entry is sliced to the functions reachable through its
+checked call graph, including lazy branches and recursive calls, and
+serialized as a canonical BPK that is independently checked again.
+The unused sample main is replaced with a constant. Calls between
+modules in that unit are local native calls, not host callbacks.
+Distinct locked instances retain distinct function identities.
+The implementation may duplicate a dependency's machine code across
+different external entry units; it does not yet share one native
+library body for each package instance. Closed leaf modules still
+use their original exact BPK directly.
 
 The Bina emitter generates each required export's machine instructions.
 Clang assembles and links these bytes with a small fixed C ABI
@@ -1347,29 +1361,36 @@ compiler packages, emitter, toolchain and scratch parent.
 NativeCompiler::compile uses the same direct compiler scheduler and
 checked package validation as compile_source_direct. It grants the
 selected imports explicitly, retains the ordinary continuation limits,
-and adds a one-million native-call limit per compilation. Native leaf
-execution has its own bounded call/loop fuel and arena. The default
-interpreter-only API is unchanged. This experimental mode is available
-through the library API, not yet the public CLI.
+and adds a one-million boundary-call limit per compilation. Each
+native invocation has its own bounded call/loop fuel and arena. The
+default interpreter-only API is unchanged. This experimental mode is
+available through the library API, not yet the public CLI.
 
-The third-generation acceptance test selects five locked leaf instances:
-lexer, output, syntax, types and globals. It recompiles all fourteen
-actual compiler sources plus four samples through this mixed
-native/interpreted pipeline. All eighteen packages are byte-identical
-to the ordinary direct compiler's outputs. The successful compilations
-execute 49,375 lexer.scan, 10,747 output.package_record, 954
-syntax.parse_expression_v6, 258 syntax.parse_signature, 3,504
-types.result_type and 189 globals.globals_resume native calls.
-The syntax package exceeds the previous 8192-byte input limit and uses
-more than sixteen functions and four parameters in its internal calls.
-The expanded limits accommodate the original Bina source unchanged.
-Forward branch encoding now carries the full scaled displacement,
-including its third byte, rather than treating it as a 16-bit value. Invalid sources are rejected;
-a compatible deliberately trapping lexer fails without fallback and
-the failed runner refuses subsequent compilation. An unreachable leaf
-is also rejected.
+The third-generation acceptance test selects ten locked instances:
+lexer, output, syntax, types, globals, calls, index, assemble, exports
+and declarations. It recompiles all fourteen actual compiler sources
+plus four samples through this mixed native/interpreted pipeline.
+All eighteen packages are byte-identical to the ordinary direct
+compiler's outputs. Eight modules are observed at the native boundary:
+49,375 lexer.scan, 8,990 output.package_record, 954
+syntax.parse_expression_v6, 3,504 types.result_type, 189
+globals.globals_resume, 624 calls.call_finish, 926 calls.comma_ok,
+1,537 index.index_resume, 258 assemble.assemble_step and 18
+assemble.assemble_result calls. Internal calls to syntax.parse_signature
+and to package-writing functions in native units do not appear in
+boundary counters. The exports and declarations compatibility modules
+are selected but are not observed executing in this resumable workload.
 
-This is an actual native substitution in the compiler pipeline, but
-not a fully native self-hosting compiler. Cross-module native linking,
-other compiler stages, larger programs and a standalone native runtime
-remain future work.
+Invalid sources are rejected. A deliberately trapping lexer fails
+without fallback and the failed runner refuses subsequent compilation.
+A deliberately trapping parse_signature in the exact locked syntax
+dependency also propagates a native trap at index.index_resume;
+no separate parse_signature callback exists. Unreachable selections
+and selecting a module without all of its native dependencies are
+rejected.
+
+This demonstrates real static native linking of compiler dependency
+subgraphs, not yet a fully native self-hosting compiler. Larger
+compiler stages, sharing machine code across entries, larger runtime
+arenas, public CLI integration and a standalone native runtime remain
+future work.

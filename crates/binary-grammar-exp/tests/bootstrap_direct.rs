@@ -831,7 +831,7 @@ fn direct_compiler_three_generations() -> Result<(),String> {
             {
                 use binary_grammar_exp::native_compiler::NativeCompiler;
                 use std::collections::BTreeSet;
-                let leaves=BTreeSet::from(["lexer".to_owned(),"output".to_owned(),"types".to_owned(),"globals".to_owned(),"syntax".to_owned()]);
+                let leaves=["lexer","output","types","globals","syntax","calls","index","exports","declarations","assemble"].into_iter().map(str::to_owned).collect::<BTreeSet<_>>();
                 let mut native=NativeCompiler::build(&native_policy,&mut store,&lock,"app",&leaves,&root)?;
                 let mut source_count=0;
                 let mut lexer_calls=0u64;
@@ -861,7 +861,7 @@ fn direct_compiler_three_generations() -> Result<(),String> {
                 assert_eq!(native.compile("fn main()->Int{42}")?,compiler::compile_source_direct(&current,"fn main()->Int{42}")?);
                 println!("native compiler pipeline: {source_count} byte-identical packages, {lexer_calls} lexer calls, {writer_calls} writer calls");
                 println!("native compiler pipeline calls: {stage_calls:?}");
-                for (leaf,export) in [("types","result_type"),("globals","globals_resume"),("syntax","parse_expression_v6"),("syntax","parse_signature")] { assert!(stage_calls.get(&(leaf.to_owned(),export.to_owned())).copied().unwrap_or(0)>0,"native export not exercised: {leaf}.{export}"); }
+                for (leaf,export) in [("types","result_type"),("globals","globals_resume"),("syntax","parse_expression_v6"),("calls","call_finish"),("calls","comma_ok"),("index","index_resume"),("assemble","assemble_step"),("assemble","assemble_result")] { assert!(stage_calls.get(&(leaf.to_owned(),export.to_owned())).copied().unwrap_or(0)>0,"native export not exercised: {leaf}.{export}"); }
                 // Replace the exact locked lexer package with a compatible
                 // signature that traps natively. The native path must fail,
                 // kill that runner and refuse a second invocation.
@@ -877,6 +877,28 @@ fn direct_compiler_three_generations() -> Result<(),String> {
                 assert!(error.contains("native leaf lexer.scan trapped"),"{error}");
                 assert!(bad_native.compile("fn main()->Int{42}").unwrap_err().contains("runner unavailable"));
                 assert!(NativeCompiler::build(&native_policy,&mut store,&lock,"app",&BTreeSet::from(["unreachable".to_owned()]),&root).is_err());
+                let incomplete=BTreeSet::from(["index".to_owned()]);
+                let err=NativeCompiler::build(&native_policy,&mut store,&lock,"app",&incomplete,&root).err().expect("unselected dependency accepted");
+                assert!(err.contains("native dependency must also be selected"),"{err}");
+                // parse_signature is now an internal native dependency of
+                // index_resume, not a host callback. Trap in the locked
+                // dependency itself to establish which execution path ran.
+                assert!(!stage_calls.contains_key(&("syntax".to_owned(),"parse_signature".to_owned())));
+                let syntax_source=include_str!("../../../examples/bootstrap/parser_stream.bina");
+                let trap_syntax=syntax_source.replace("pub fn parse_signature(tokens: Bytes) -> Bytes {",
+                    "pub fn parse_signature(tokens: Bytes) -> Bytes { let trap:Int=byte_at(bytes(0x),0);");
+                assert_ne!(trap_syntax,syntax_source);
+                let trap_pkg=compiler::compile_source_direct(&current,&trap_syntax)?;
+                let trap_path=root.join("trapping-syntax.bpk");
+                std::fs::write(&trap_path,&trap_pkg).map_err(|e|e.to_string())?;
+                let digest=store.publish(&trap_path)?;
+                let mut broken_dep=lock.clone();
+                broken_dep.packages.get_mut("syntax").unwrap().sha256=digest;
+                let mut dep_native=NativeCompiler::build(&native_policy,&mut store,&broken_dep,"app",&leaves,&root)?;
+                let error=dep_native.compile("fn main()->Int{42}").unwrap_err();
+                assert!(error.contains("native leaf index.index_resume trapped"),"{error}");
+                assert!(dep_native.compile("fn main()->Int{42}").unwrap_err().contains("runner unavailable"));
+                println!("native dependency trap propagated through index_resume; no host callback or interpreter fallback");
                 println!("native compiler pipeline: trap and missing-leaf rejection passed; no interpreter fallback");
             }
 

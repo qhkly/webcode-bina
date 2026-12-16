@@ -244,6 +244,23 @@ impl Expr {
         }
     }
 
+    /// Collect direct call targets from checked IR, including lazy branches.
+    pub(super) fn call_targets(&self, out: &mut Vec<NodeId>) {
+        match self {
+            Self::Located(_,expr) | Self::ByteLen(expr) => expr.call_targets(out),
+            Self::Call(id,_,args) => {
+                out.push(*id);
+                for arg in args { arg.call_targets(out); }
+            }
+            Self::Let(_,a,b) | Self::Bin(_,a,b) => {
+                a.call_targets(out); b.call_targets(out);
+            }
+            Self::If(a,b,c) | Self::While(_,a,b,c) | Self::ByteSlice(a,b,c) => {
+                a.call_targets(out); b.call_targets(out); c.call_targets(out);
+            }
+            Self::Lit(_) | Self::Ref(_,_) => {}
+        }
+    }
     pub(super) fn remap_calls(&mut self, ids: &BTreeMap<NodeId, NodeId>) -> R<()> {
         match self {
             Self::Located(_, expr) => expr.remap_calls(ids)?,

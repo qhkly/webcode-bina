@@ -314,8 +314,14 @@ pub(crate) fn link_with_leaves(
         ids.insert(instance.clone(), map);
     }
     for leaf in leaves {
-        if leaf==root || !programs.get(leaf).is_some_and(|p|p.0.imports.is_empty()){
-            return Err(format!("native leaf must be a reachable closed non-root module: {leaf}"));
+        if leaf==root || !programs.contains_key(leaf){
+            return Err(format!("native module must be a reachable non-root module: {leaf}"));
+        }
+        for import in programs[leaf].0.imports.values(){
+            let target=edges.get(&(leaf.clone(),import.alias.clone())).ok_or("missing native dependency")?;
+            if !leaves.contains(target){
+                return Err(format!("native dependency must also be selected: {leaf} -> {target}"));
+            }
         }
     }
     // Resolve imports against the original local export tables. Native leaf
@@ -344,7 +350,7 @@ pub(crate) fn link_with_leaves(
                 ));
             }
             let linked_id=ids[target][export];
-            if leaves.contains(target){
+            if leaves.contains(target) && !leaves.contains(instance){
                 native_imports.insert(linked_id,Import{
                     alias:target.clone(),name:import.name.clone(),
                     parameters:import.parameters.clone(),returns:import.returns,
@@ -382,6 +388,30 @@ pub(crate) fn link_with_leaves(
         exports,
         imports: native_imports,
     }))
+}
+
+/// Construct a closed checked unit containing only the functions reachable
+/// from one exported entry. Linking resolves exact package instances first;
+/// this is call-graph slicing, not a source compiler or machine-code backend.
+pub(crate) fn native_export_unit(mut program:Program,name:&str)->R<Vec<u8>>{
+    use std::collections::BTreeSet;
+    program.require_linked()?;
+    let id=*program.0.exports.get(name).ok_or("missing native unit export")?;
+    let mut pending=vec![id];
+    let mut reachable=BTreeSet::new();
+    while let Some(id)=pending.pop(){
+        if reachable.insert(id){
+            let f=program.0.functions.get(&id).ok_or("missing native unit call target")?;
+            f.body.call_targets(&mut pending);
+        }
+    }
+    program.0.functions.retain(|id,_|reachable.contains(id));
+    program.0.exports.retain(|export,_|export==name);
+    // The original sample main is not part of this external entry.
+    program.0.main=ir::Expr::Lit(Val::Int(0));
+    let bytes=compile_package(&program)?;
+    load_compiled_package(&bytes)?;
+    Ok(bytes)
 }
 
 pub const COMPILED_MAGIC: &[u8; 8] = b"BINAIR01";

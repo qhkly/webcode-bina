@@ -507,13 +507,13 @@ impl PackageStore {
     ) -> R<compiler::Program> {
         self.link_native_leaves(lock,owner,alias,&BTreeSet::new()).map(|(p,_)|p)
     }
-    /// Load the same exact locked checked packages and replace selected closed
-    /// leaves with explicit typed imports. Only this native path reads the
-    /// exact leaf BPK bytes again for code generation.
+    /// Load the same exact locked checked packages and replace selected
+    /// dependency-closed modules with explicit typed boundary imports.
+    /// Internal native calls are resolved in a closed checked export unit.
     pub(crate) fn link_native_leaves(
         &mut self,lock:&PackageLock,owner:Option<&str>,alias:&str,
         leaves:&BTreeSet<String>,
-    )->R<(compiler::Program,BTreeMap<String,Vec<u8>>)>{
+    )->R<(compiler::Program,BTreeMap<(String,String),Vec<u8>>)>{
         lock.validate()?;
         let root = self.load(lock, owner, alias)?;
         let root_id = root.instance().to_owned();
@@ -553,18 +553,48 @@ impl PackageStore {
             programs.insert(instance, checked);
             handles.push(pkg);
         }
-        let mut native=BTreeMap::new();
+        if leaves.is_empty(){
+            return Ok((compiler::link(&root_id,programs,&edges)?,BTreeMap::new()));
+        }
+        // All selected instances (including dependencies used only inside
+        // native units) must be exact, checked BPK content.
+        let mut exact=BTreeMap::new();
         for leaf in leaves{
-            if !programs.contains_key(leaf){return Err(format!("unreachable native leaf {leaf}"));}
+            if !programs.contains_key(leaf){return Err(format!("unreachable native module {leaf}"));}
             let digest=&lock.packages[leaf].sha256;
             let bytes=read_bounded(&self.path(digest,true)?,MAX_BLOB)?;
             if !bytes.starts_with(compiler::COMPILED_MAGIC) || sha(&bytes)!=*digest{
-                return Err(format!("native leaf requires exact checked IR package: {leaf}"));
+                return Err(format!("native module requires exact checked IR package: {leaf}"));
             }
-            native.insert(leaf.clone(),bytes);
+            exact.insert(leaf.clone(),bytes);
         }
-        let program=if leaves.is_empty(){compiler::link(&root_id,programs,&edges)?}
-            else{compiler::link_with_leaves(&root_id,programs,&edges,leaves)?};
+        let program=compiler::link_with_leaves(&root_id,programs.clone(),&edges,leaves)?;
+        let mut native=BTreeMap::new();
+        for import in program.imports(){
+            let instance=&import.alias;
+            let key=(instance.clone(),import.name.clone());
+            if native.contains_key(&key){continue;}
+            let bytes=if programs[instance].imports().is_empty(){
+                exact[instance].clone()
+            }else{
+                // Resolve only the selected module's transitive dependency
+                // closure. Every internal call will be a native local call.
+                let mut closure=BTreeMap::new();
+                let mut pending=vec![instance.clone()];
+                while let Some(id)=pending.pop(){
+                    if closure.contains_key(&id){continue;}
+                    if !leaves.contains(&id){return Err("unselected native dependency".into());}
+                    let p=compiler::load_compiled_package(exact.get(&id).ok_or("native dependency absent")?)?;
+                    for i in p.imports(){
+                        pending.push(edges.get(&(id.clone(),i.alias)).ok_or("native dependency edge absent")?.clone());
+                    }
+                    closure.insert(id,p);
+                }
+                let linked=compiler::link(instance,closure,&edges)?;
+                compiler::native_export_unit(linked,&import.name)?
+            };
+            native.insert(key,bytes);
+        }
         Ok((program,native))
     }
     pub fn resident_payloads(&self) -> usize {

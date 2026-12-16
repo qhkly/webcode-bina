@@ -392,34 +392,74 @@ pub fn emit_arm64_subset(policy: &Program, package: &[u8]) -> R<Vec<u8>> {
 /// that many bytes, and must remain readable for the complete invocation.
 /// Only trusted generated code may be executed; this is not a sandbox.
 pub fn emit_arm64_bytes_int_export(policy: &Program, package: &[u8], name: &str) -> R<Vec<u8>> {
-    if package.len() > 8192 { return Err("ARM64 export input budget".into()); }
+    emit_arm64_export_impl(policy,package,name,false)
+}
+
+/// Generate a closed module export with up to four Int, Bool or Bytes arguments.
+/// ABI: int fn(uint64_t *out, uint64_t capacity, const uint64_t *args).
+/// Each argument slot contains an Int bit pattern, canonical Bool (0 or 1),
+/// or pointer to aligned immutable [u64 length, bytes]. Capacity is in bytes.
+/// Output is an eight-byte Int/Bool or a length-prefixed Bytes copy. All
+/// buffers must be valid, aligned, and out must not overlap inputs or args.
+/// Failure returns 1 without writing output. Trusted code only, not a sandbox.
+pub fn emit_arm64_export(policy: &Program, package: &[u8], name: &str) -> R<Vec<u8>> {
+    emit_arm64_export_impl(policy,package,name,true)
+}
+fn emit_arm64_export_impl(policy:&Program,package:&[u8],name:&str,general:bool)->R<Vec<u8>> {
+    if package.len()>8192 {return Err("ARM64 export input budget".into());}
     let program=load_compiled_package(package)?;
-    if !program.0.imports.is_empty() { return Err("ARM64 export requires a closed module".into()); }
+    if !program.0.imports.is_empty(){return Err("ARM64 export requires a closed module".into());}
     let id=program.0.exports.get(name).ok_or("unknown ARM64 export")?;
     let f=&program.0.functions[id];
-    if f.params.iter().map(|(_,ty)| *ty).collect::<Vec<_>>() != [Ty::Bytes,Ty::Int]
-        || f.body.ty()!=Ty::Int { return Err("ARM64 export requires (Bytes, Int) -> Int".into()); }
+    let params:Vec<_>=f.params.iter().map(|(_,ty)|*ty).collect();
+    if params.len()>4 || (!general && (params!=[Ty::Bytes,Ty::Int] || f.body.ty()!=Ty::Int)){
+        return Err("unsupported ARM64 export signature".into());
+    }
+    let tag=|t:Ty|match t{Ty::Int=>0,Ty::Bool=>1,Ty::Bytes=>2};
+    let signature:Vec<u8>=params.into_iter().chain(std::iter::once(f.body.ty())).map(tag).collect();
     let id=i64::try_from(id.0).map_err(|_| "ARM64 export ID overflow")?;
-    // Each Bina stage has the ordinary interpreter budget. The host schedules
-    // at most eight function steps; it does not lower or assemble instructions.
     let input=Val::Bytes(Bytes::new(package)?);
     let header=policy.call_export("emit_export_begin",&[input.clone(),Val::Int(id)])?;
-    let Val::Bytes(h)=&header else { return Err("invalid ARM64 export header".into()) };
-    if h.as_slice().len()!=program.0.functions.len()+2 || program.0.functions.len()>8 {
+    let Val::Bytes(h)=&header else {return Err("invalid ARM64 export header".into())};
+    if h.as_slice().len()!=program.0.functions.len()+2 || program.0.functions.len()>16{
         return Err("unsupported ARM64 export header".into());
     }
     let mut state=Val::Bytes(Bytes::new(&[])?);
-    for k in 0..program.0.functions.len() {
-        state=policy.call_export("emit_export_step",&[input.clone(),header.clone(),state])
-            .map_err(|e|format!("ARM64 export function {k}: {e}"))?;
-        let Val::Bytes(s)=&state else {return Err("invalid ARM64 export state".into())};
-        if s.as_slice().len()<3 || s.as_slice().len()>16384 || s.as_slice()[2]!=k as u8+1 {
-            return Err("unsupported ARM64 export function".into());
+    // Each scan and lowering call advances at most sixteen records. The
+    // scheduler has an independent total bound (512 records per body).
+    for k in 0..program.0.functions.len(){
+        let mut scan=Val::Bytes(Bytes::new(&[])?);
+        let mut scan_done=false;
+        for _ in 0..32 {
+            scan=policy.call_export("emit_export_scan",&[input.clone(),header.clone(),state.clone(),scan])
+                .map_err(|e|format!("ARM64 export scan {k}: {e}"))?;
+            let Val::Bytes(s)=&scan else{return Err("invalid ARM64 scan state".into())};
+            if s.as_slice().len()<12 || s.as_slice().len()>4611{return Err(format!("unsupported ARM64 scan {k}"));}
+            if s.as_slice()[0]==0{scan_done=true;break;}
+        }
+        if !scan_done{return Err("ARM64 scan stage budget".into());}
+        let mut lower=Val::Bytes(Bytes::new(&[])?);
+        let mut lower_done=false;
+        for _ in 0..32 {
+            lower=policy.call_export("emit_export_lower",&[input.clone(),scan.clone(),lower])
+                .map_err(|e|format!("ARM64 export lower {k}: {e}"))?;
+            let Val::Bytes(s)=&lower else{return Err("invalid ARM64 lower state".into())};
+            if s.as_slice().len()<4 || s.as_slice().len()>16386{return Err(format!("unsupported ARM64 lower {k}"));}
+            if s.as_slice()[..2]==[0,0]{lower_done=true;break;}
+        }
+        if !lower_done{return Err("ARM64 lower stage budget".into());}
+        state=policy.call_export("emit_export_append",&[header.clone(),state,scan,lower])?;
+        let Val::Bytes(s)=&state else{return Err("invalid ARM64 export state".into())};
+        if s.as_slice().len()<3 || s.as_slice().len()>32768 || s.as_slice()[2]!=k as u8+1{
+            return Err(format!("unsupported ARM64 export function {k}"));
         }
     }
-    match policy.call_export("emit_export_finish",&[input,state,Val::Int(id)])? {
-        Val::Bytes(code) if !code.as_slice().is_empty() && code.as_slice().len()<=16384 && code.as_slice().len()%4==0 => Ok(code.as_slice().to_vec()),
-        _=>Err("unsupported ARM64 export or invalid emitter output".into()),
+    let result=if general {
+        policy.call_export("emit_export_finish_abi",&[input,state,Val::Int(id),Val::Bytes(Bytes::new(&signature)?)])?
+    }else{policy.call_export("emit_export_finish",&[input,state,Val::Int(id)])?};
+    match result{
+        Val::Bytes(code) if !code.as_slice().is_empty() && code.as_slice().len()<=32768 && code.as_slice().len()%4==0=>Ok(code.as_slice().to_vec()),
+        _=>Err("unsupported ARM64 export or invalid emitter output".into())
     }
 }
 

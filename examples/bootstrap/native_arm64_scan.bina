@@ -21,7 +21,7 @@ fn scan_step(p: Bytes,s: Bytes) -> Bytes {
     let i: Int = read16(s,0);
     let records: Bytes = byte_slice(s,2,byte_len(s));
     let tag: Int = byte_at(p,i);
-    if byte_len(records) >= 1728 { bytes(0x) } else {
+    if byte_len(records) >= 4608 { bytes(0x) } else {
         if tag == 7 && i+5<=byte_len(p) && byte_slice(p,i+3,i+5)==bytes(0x0000) {
             let n:Int=byte_at(p,i+1)+256*byte_at(p,i+2);
             if i+5+n>byte_len(p) { bytes(0x) } else { scanned(i+5+n,records,byte_concat(bytes(0x14),byte_concat(word(i+5),byte_concat(word(n),bytes(0x00000000))))) }
@@ -33,7 +33,7 @@ fn scan_step(p: Bytes,s: Bytes) -> Bytes {
                     scanned(i+2,records,empty_record(if byte_at(p,i+1)<=10 {byte_at(p,i+1)+1} else {byte_at(p,i+1)+10}))
                 } else {
                     if tag == 6 { scanned(i+1,records,empty_record(15)) } else {
-                        if tag == 3 && i+11 <= byte_len(p) && byte_at(p,i+1)>0 && byte_at(p,i+1)<=8 && byte_slice(p,i+2,i+9)==bytes(0x00000000000000) && byte_at(p,i+9)<=2 && byte_at(p,i+10)<=4 {
+                        if tag == 3 && i+11 <= byte_len(p) && byte_at(p,i+1)>0 && byte_at(p,i+1)<=16 && byte_slice(p,i+2,i+9)==bytes(0x00000000000000) && byte_at(p,i+9)<=2 && byte_at(p,i+10)<=4 {
                             scanned(i+11,records,byte_concat(byte_push(byte_push(bytes(0x11),byte_at(p,i+1)),byte_at(p,i+10)),byte_concat(byte_push(bytes(0x),byte_at(p,i+9)),bytes(0x0000000000))))
                         } else {
                         if (tag == 2 && i+10 <= byte_len(p) || (tag == 4 || tag == 9) && i+9 <= byte_len(p)) &&

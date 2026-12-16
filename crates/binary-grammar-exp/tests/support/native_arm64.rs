@@ -23,6 +23,10 @@ pub fn build_policy(
             include_str!("../../../../examples/bootstrap/native_arm64_body.bina"),
         ),
         (
+            "abi",
+            include_str!("../../../../examples/bootstrap/native_arm64_abi.bina"),
+        ),
+        (
             "driver",
             include_str!("../../../../examples/bootstrap/native_arm64.bina"),
         ),
@@ -33,7 +37,7 @@ pub fn build_policy(
         let hash = store.publish(&path)?;
         lock.push_str(&format!("package {name} {name} 1.0.0 {hash}\n"));
     }
-    lock.push_str("root app driver\ndep driver body body\ndep driver mem mem\ndep body scan scan\ndep body mem mem\n");
+    lock.push_str("root app driver\ndep driver body body\ndep driver mem mem\ndep driver abi abi\ndep abi body body\ndep body scan scan\ndep body mem mem\n");
     store.link(&PackageLock::parse(&lock)?, None, "app")
 }
 
@@ -296,6 +300,7 @@ pub fn verify_arm64(
         );
     }
     verify_native_utf8(policy, &compile, dir)?;
+    verify_native_compiler_exports(policy, &compile, dir)?;
     Ok(())
 }
 
@@ -412,6 +417,272 @@ pub fn verify_native_utf8(
             "Native UTF-8 passed"
         );
         println!("ARM64: {cases} real compiler UTF-8 calls with runtime inputs passed");
+    }
+    Ok(())
+}
+
+fn append_native_export(
+    asm: &mut String,
+    c: &mut String,
+    policy: &Program,
+    pkg: &[u8],
+    name: &str,
+    symbol: &str,
+) -> Result<(), String> {
+    let code = compiler::emit_arm64_export(policy, pkg, name)
+        .map_err(|e| format!("native {symbol}: {e}"))?;
+    println!(
+        "native {symbol}: {} checked bytes -> {} machine bytes",
+        pkg.len(),
+        code.len()
+    );
+    let asm_symbol = if cfg!(target_os = "macos") {
+        format!("_{symbol}")
+    } else {
+        symbol.to_owned()
+    };
+    asm.push_str(&format!(
+        ".p2align 2\n.globl {asm_symbol}\n{asm_symbol}:\n.byte {}\n",
+        code.iter()
+            .map(|b| b.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    ));
+    c.push_str(&format!(
+        "extern int {symbol}(uint64_t*,uint64_t,const uint64_t*);\n"
+    ));
+    Ok(())
+}
+fn c_bytes(data: &[u8]) -> String {
+    if data.is_empty() {
+        "0".into()
+    } else {
+        data.iter()
+            .map(|b| b.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+fn abi_case(
+    checks: &mut String,
+    program: &Program,
+    name: &str,
+    symbol: &str,
+    args: &[Val],
+    case: usize,
+) -> Result<(), String> {
+    let mut declarations = String::new();
+    let mut slots = Vec::new();
+    for (i, arg) in args.iter().enumerate() {
+        match arg {
+            Val::Int(n) => slots.push(format!("UINT64_C({})", *n as u64)),
+            Val::Bool(b) => slots.push(u8::from(*b).to_string()),
+            Val::Bytes(b) => {
+                declarations.push_str(&format!(
+                    "struct {{uint64_t n; unsigned char b[{}];}} in{i}={{{},{{{}}}}};",
+                    b.as_slice().len().max(1),
+                    b.as_slice().len(),
+                    c_bytes(b.as_slice())
+                ));
+                slots.push(format!("(uint64_t)(uintptr_t)&in{i}"));
+            }
+        }
+    }
+    let expected = match program.call_export(name, args)? {
+        Val::Int(n) => n.to_le_bytes().to_vec(),
+        Val::Bool(b) => u64::from(b).to_le_bytes().to_vec(),
+        Val::Bytes(b) => [
+            (b.as_slice().len() as u64).to_le_bytes().as_slice(),
+            b.as_slice(),
+        ]
+        .concat(),
+    };
+    let size = expected.len();
+    let words = (size + 15) / 8;
+    let arglist = if slots.is_empty() {
+        "0".into()
+    } else {
+        slots.join(",")
+    };
+    checks.push_str(&format!("{{{declarations} uint64_t args[{}]={{{arglist}}}; uint64_t out[{words}]; unsigned char want[{size}]={{{}}}; memset(out,0xa5,sizeof(out)); if({symbol}(out,{size},args)!=0 || memcmp(out,want,{size}) || !tail_ok((unsigned char*)out,{size},sizeof(out))){{fprintf(stderr,\"native {symbol} case {case} result failed\\n\");return 1;}} memset(out,0xa5,sizeof(out)); if({symbol}(out,{},args)!=1 || !tail_ok((unsigned char*)out,0,sizeof(out))){{fprintf(stderr,\"native {symbol} case {case} capacity failed\\n\");return 1;}}}}\n",slots.len().max(1),c_bytes(&expected),size-1));
+    Ok(())
+}
+pub fn verify_native_compiler_exports(
+    policy: &Program,
+    compile: impl Fn(&str) -> Result<Vec<u8>, String>,
+    dir: &std::path::Path,
+) -> Result<(), String> {
+    use binary_grammar_exp::compiler::Bytes;
+    let mut asm = String::from(".text\n");
+    let mut c=String::from("#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\nstatic int tail_ok(const unsigned char *p,size_t a,size_t b){for(;a<b;a++)if(p[a]!=0xa5)return 0;return 1;}\n");
+    let mut checks = String::new();
+    // Exactly the composition used by bootstrap.rs (no rewritten lexer rules).
+    let without_main = |s: &'static str| s.rsplit_once("\nfn main(").unwrap().0;
+    let src = format!(
+        "{}\n{}\n{}",
+        without_main(include_str!(
+            "../../../../examples/bootstrap/lexer_chars.bina"
+        )),
+        without_main(include_str!("../../../../examples/bootstrap/utf8.bina")),
+        include_str!("../../../../examples/bootstrap/lexer_tokens.bina")
+    );
+    let pkg = compile(&src)?;
+    let lexer = compiler::load_compiled_package(&pkg)?;
+    append_native_export(&mut asm, &mut c, policy, &pkg, "scan", "lexer_scan")?;
+    let inputs: &[&[u8]] = &[
+        b"",
+        b"fn main()->Int{42}",
+        b"let abc_123:Int=7; abc_123+1",
+        b"abcdefghijklmnopqrstuvwxyz0123456789_abcdefgh",
+        b"a==b && c!=d || x<=y -> z >= 2",
+        b"\t\r\n foo.bar:Bytes,",
+        "fn\u{2003}main\u{3000}()".as_bytes(),
+        "中".as_bytes(),
+        b"@",
+        &[0xc0, 0x80],
+        &[0xf0, 0x9f, 0x92],
+        b"bytes(0x012a)",
+    ];
+    let mut lexer_cases = 0;
+    for data in inputs {
+        let input = Val::Bytes(Bytes::new(data)?);
+        for offset in -1..=(data.len() as i64 + 1) {
+            for continued in [false, true] {
+                abi_case(
+                    &mut checks,
+                    &lexer,
+                    "scan",
+                    "lexer_scan",
+                    &[input.clone(), Val::Int(offset), Val::Bool(continued)],
+                    lexer_cases,
+                )?;
+                lexer_cases += 1;
+            }
+        }
+    }
+    checks.push_str("{uint64_t in[2]={1,42}, a[3]={(uint64_t)(uintptr_t)in,0,2},out=777; if(lexer_scan(&out,8,a)!=1||out!=777)return 2; a[2]=0;a[0]=0;if(lexer_scan(&out,8,a)!=1||out!=777)return 3; a[0]=(uint64_t)(uintptr_t)in;in[0]=65537;if(lexer_scan(&out,8,a)!=1||out!=777)return 4;if(lexer_scan(&out,8,0)!=1||out!=777)return 5;}\n");
+    let writer_pkg = compile(include_str!(
+        "../../../../examples/bootstrap/package_writer.bina"
+    ))?;
+    let writer = compiler::load_compiled_package(&writer_pkg)?;
+    append_native_export(
+        &mut asm,
+        &mut c,
+        policy,
+        &writer_pkg,
+        "package_record",
+        "writer_record",
+    )?;
+    append_native_export(
+        &mut asm,
+        &mut c,
+        policy,
+        &writer_pkg,
+        "package_walk",
+        "writer_walk",
+    )?;
+    let mut writer_cases = 0;
+    for kind in 0..=21 {
+        for data in [
+            &[][..],
+            &[0][..],
+            &[1][..],
+            &[2][..],
+            &[0, 0, 0, 0, 0, 0, 0, 42][..],
+            &[0, 0, 0, 0, 0, 0, 0, 42, 2][..],
+            &[0, 0, 0, 0, 0, 0, 0, 42, 2, 1][..],
+            &[1, 2, 3, 4, 5][..],
+            b"alpha_7",
+        ] {
+            abi_case(
+                &mut checks,
+                &writer,
+                "package_record",
+                "writer_record",
+                &[Val::Int(kind), Val::Bytes(Bytes::new(data)?)],
+                writer_cases,
+            )?;
+            writer_cases += 1;
+        }
+    }
+    for pending in [
+        &[][..],
+        &[1, 2, 3][..],
+        &[1, 2, 3, 4][..],
+        &[1, 2, 3, 4, 5, 6, 7, 8][..],
+    ] {
+        for children in [&[][..], &[42, 0, 255][..], &[5; 128][..], &[5; 129][..]] {
+            abi_case(
+                &mut checks,
+                &writer,
+                "package_walk",
+                "writer_walk",
+                &[
+                    Val::Bytes(Bytes::new(pending)?),
+                    Val::Bytes(Bytes::new(children)?),
+                ],
+                writer_cases,
+            )?;
+            writer_cases += 1;
+        }
+    }
+    let sample=compile("pub fn f(a:Bytes,b:Int,c:Bool,d:Bytes)->Bytes{if c{byte_push(byte_concat(a,d),b)}else{a}} pub fn z()->Bool{true} fn main()->Int{0}")?;
+    let sample_checked = compiler::load_compiled_package(&sample)?;
+    append_native_export(&mut asm, &mut c, policy, &sample, "f", "four_args")?;
+    append_native_export(&mut asm, &mut c, policy, &sample, "z", "no_args")?;
+    for b in [true, false] {
+        abi_case(
+            &mut checks,
+            &sample_checked,
+            "f",
+            "four_args",
+            &[
+                Val::Bytes(Bytes::new(&[1, 2])?),
+                Val::Int(42),
+                Val::Bool(b),
+                Val::Bytes(Bytes::new(&[3, 4])?),
+            ],
+            usize::from(b),
+        )?;
+    }
+    abi_case(&mut checks, &sample_checked, "z", "no_args", &[], 0)?;
+    checks.push_str("{uint64_t out=777;if(no_args(&out,8,0)!=0||out!=1)return 6; if(no_args(0,8,0)!=1)return 7;}\n");
+    if cfg!(all(
+        target_arch = "aarch64",
+        any(target_os = "macos", target_os = "linux")
+    )) {
+        let asm_path = dir.join("bina-compiler-exports.s");
+        let c_path = dir.join("bina-compiler-exports.c");
+        let exe = dir.join("bina-compiler-exports");
+        c.push_str(&format!(
+            "int main(void){{{checks} puts(\"Native compiler exports passed\");return 0;}}\n"
+        ));
+        std::fs::write(&asm_path, asm).map_err(|e| e.to_string())?;
+        std::fs::write(&c_path, c).map_err(|e| e.to_string())?;
+        let build = std::process::Command::new("clang")
+            .arg(&asm_path)
+            .arg(&c_path)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !build.status.success() {
+            return Err(String::from_utf8_lossy(&build.stderr).into_owned());
+        }
+        let run = std::process::Command::new(&exe)
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert!(
+            run.status.success(),
+            "native compiler exports: {:?}: {}",
+            run.status,
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).trim(),
+            "Native compiler exports passed"
+        );
+        println!("ARM64: {lexer_cases} lexer and {writer_cases} package-writer runtime calls plus ABI checks passed");
     }
     Ok(())
 }

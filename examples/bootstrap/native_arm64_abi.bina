@@ -1,0 +1,16 @@
+import body.call_code(id:Int,n:Int)->Bytes;
+fn load_arg(i:Int)->Bytes { byte_concat(byte_push(bytes(0x40),i*4),bytes(0x40f9)) }
+fn args(s:Bytes,i:Int)->Bytes {
+    if i+1==byte_len(s) { bytes(0x) } else {
+        let t:Int=byte_at(s,i);
+        let guard:Bytes=if t==2 {byte_concat(bytes(0xe00000b41f0840f2a1000054030040f97f4040f148000054),bytes(0x040000143f01009120008052e0011fd6))}else{if t==1{bytes(0x1f0400f148000054040000143f01009120008052e0011fd6)}else{bytes(0x)}};
+        byte_concat(byte_concat(load_arg(i),byte_concat(guard,bytes(0xe00f1ff8))),args(s,i+1))
+    }
+}
+pub fn entry(id:Int,s:Bytes)->Bytes {
+    let n:Int=byte_len(s)-1;
+    let head:Bytes=byte_concat(byte_concat(bytes(0xe80000b41f0940f2a10000543f2000f163000054410100f9),bytes(0x040000143f01009120008052e0011fd6)),if n>0{byte_concat(bytes(0x820000b45f0840f241000054040000143f01009120008052),bytes(0xe0011fd6))}else{bytes(0x)});
+    let tail:Bytes=if byte_at(s,n)==2{byte_concat(byte_concat(bytes(0xe00741f8020040f942200091430140f95f0003eb28010054),bytes(0xe40308aa0514403885140038420400f1a1ffff543f010091)),bytes(0x00008052e0011fd63f01009120008052e0011fd6))}else{bytes(0xe00741f83f010091000100f900008052e0011fd6)};
+    byte_concat(head,byte_concat(args(s,0),byte_concat(body.call_code(id,n),tail)))
+}
+fn main()->Int { 0 }

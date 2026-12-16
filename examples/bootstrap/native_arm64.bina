@@ -1,3 +1,7 @@
+import body.scan_chunk(p:Bytes,s:Bytes)->Bytes;
+import body.lower_chunk(p:Bytes,scan:Bytes,previous:Bytes)->Bytes;
+import body.finish_body(scan:Bytes,result:Bytes)->Bytes;
+import abi.entry(id:Int,s:Bytes)->Bytes;
 import body.call_code(id:Int,n:Int)->Bytes;
 import mem.reserve()->Bytes;
 import body.div8(n: Int) -> Int;
@@ -73,7 +77,7 @@ fn prepare(p:Bytes,entry:Int)->Bytes {
     if byte_len(p)<=20 || byte_len(p)>8192 { bytes(0x) } else {
         let n:Int=byte_at(p,8);
         let exports:Int=byte_at(p,16);
-        if n>8 || exports>8 || byte_slice(p,0,8)!=bytes(0x42494e4149523031) || byte_slice(p,9,16)!=bytes(0x00000000000000) || byte_slice(p,17,20)!=bytes(0x000000) || (entry==0 && exports!=0) || entry<0 || entry>n { bytes(0x) } else {
+        if n>16 || exports>16 || byte_slice(p,0,8)!=bytes(0x42494e4149523031) || byte_slice(p,9,16)!=bytes(0x00000000000000) || byte_slice(p,17,20)!=bytes(0x000000) || (entry==0 && exports!=0) || entry<0 || entry>n { bytes(0x) } else {
             let h:Bytes=while s:Bytes=body.word(20);byte_len(s)>0 && byte_len(s)<n+2 {header(p,s)};
             if byte_len(h)!=n+2 {bytes(0x)}else{
                 let pos:Int=export_end(p,body.read16(h,0),exports);
@@ -82,12 +86,12 @@ fn prepare(p:Bytes,entry:Int)->Bytes {
         }
     }
 }
-fn finish(p:Bytes,funcs:Bytes,entry:Int)->Bytes {
+fn finish(p:Bytes,funcs:Bytes,entry:Int,sig:Bytes)->Bytes {
     if byte_len(funcs)<3 || byte_at(funcs,2)!=byte_at(p,8) {bytes(0x)}else{
         let n:Int=byte_at(p,8);
         let root:Bytes=body.compile_body(p,body.read16(funcs,0));
         if byte_len(root)<3 || body.read16(root,0)!=byte_len(p) {bytes(0x)}else{
-            let main_code:Bytes=root_code(if entry==0{byte_slice(root,2,byte_len(root))}else{entry_code(entry)});
+            let main_code:Bytes=if byte_len(sig)>0{abi.entry(entry,sig)}else{root_code(if entry==0{byte_slice(root,2,byte_len(root))}else{entry_code(entry)})};
             let all:Bytes=assemble(byte_slice(funcs,3,byte_len(funcs)),n,n*4+byte_len(main_code));
             let prologue:Bytes=byte_concat(byte_concat(byte_concat(bytes(0xe80300aae9030091),mem.reserve()),byte_concat(bytes(0xff0308d1ea0300910b0082d2ef031eaa),bytes(0x0e0080d24c000010))),byte_push(bytes(0x),n+1));
             byte_concat(byte_concat(prologue,bytes(0x000014)),byte_concat(byte_slice(all,0,n*4),byte_concat(main_code,byte_slice(all,n*4,byte_len(all)))))
@@ -98,16 +102,36 @@ fn emit(p:Bytes,entry:Int)->Bytes {
     let h:Bytes=prepare(p,entry);
     if byte_len(h)<2{bytes(0x)}else{
         let funcs:Bytes=while s:Bytes=byte_concat(byte_slice(h,0,2),bytes(0x00));byte_len(s)>0 && byte_at(s,2)<byte_at(p,8){compile_function(p,h,s)};
-        finish(p,funcs,entry)
+        finish(p,funcs,entry,bytes(0x))
     }
 }
 pub fn emit_arm64(p:Bytes)->Bytes { emit(p,0) }
 pub fn emit_export_begin(p:Bytes,id:Int)->Bytes { if id<1{bytes(0x)}else{prepare(p,id)} }
-pub fn emit_export_step(p:Bytes,h:Bytes,s:Bytes)->Bytes {
-    if byte_len(h)<2 {bytes(0x)}else{
-        let state:Bytes=if byte_len(s)==0{byte_concat(byte_slice(h,0,2),bytes(0x00))}else{s};
-        if byte_len(state)<3 || byte_at(state,2)>=byte_len(h)-2 {bytes(0x)}else{compile_function(p,h,state)}
+fn export_state(h:Bytes,s:Bytes)->Bytes {
+    if byte_len(s)==0{byte_concat(byte_slice(h,0,2),bytes(0x00))}else{s}
+}
+pub fn emit_export_scan(p:Bytes,h:Bytes,s:Bytes,previous:Bytes)->Bytes {
+    if byte_len(h)<3{bytes(0x)}else{
+        let state:Bytes=export_state(h,s);
+        if byte_len(state)<3 || byte_at(state,2)>=byte_len(h)-2{bytes(0x)}else{
+            body.scan_chunk(p,if byte_len(previous)==0{byte_concat(bytes(0x01),byte_slice(state,0,2))}else{previous})
+        }
     }
 }
-pub fn emit_export_finish(p:Bytes,s:Bytes,id:Int)->Bytes { if id<1{bytes(0x)}else{finish(p,s,id)} }
+pub fn emit_export_lower(p:Bytes,scan:Bytes,previous:Bytes)->Bytes {body.lower_chunk(p,scan,previous)}
+pub fn emit_export_append(h:Bytes,s:Bytes,scan:Bytes,lower:Bytes)->Bytes {
+    if byte_len(h)<3{bytes(0x)}else{
+        let state:Bytes=export_state(h,s);
+        if byte_len(state)<3 || byte_at(state,2)>=byte_len(h)-2{bytes(0x)}else{
+            let k:Int=byte_at(state,2);
+            let result:Bytes=body.finish_body(scan,lower);
+            if byte_len(result)<3{bytes(0x)}else{
+                let code:Bytes=function_code(byte_slice(result,2,byte_len(result)),byte_at(h,k+2));
+                byte_concat(byte_slice(result,0,2),byte_concat(byte_push(bytes(0x),k+1),body.push(byte_slice(state,3,byte_len(state)),code)))
+            }
+        }
+    }
+}
+pub fn emit_export_finish(p:Bytes,s:Bytes,id:Int)->Bytes { if id<1{bytes(0x)}else{finish(p,s,id,bytes(0x))} }
+pub fn emit_export_finish_abi(p:Bytes,s:Bytes,id:Int,sig:Bytes)->Bytes { if id<1 || byte_len(sig)<1 || byte_len(sig)>5{bytes(0x)}else{finish(p,s,id,sig)} }
 fn main() -> Bytes { emit_arm64(byte_concat(bytes(0x42494e4149523031000000000000000000000000002a0000),bytes(0x0000000000))) }

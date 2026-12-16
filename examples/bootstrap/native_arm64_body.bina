@@ -172,6 +172,28 @@ fn generate(p:Bytes,records: Bytes,s: Bytes) -> Bytes {
     let reduced: Bytes = reduce(p,byte_slice(records,i,i+9),stack);
     if byte_len(reduced) == 0 || byte_len(reduced) > 16384 { bytes(0x) } else { byte_concat(word(i),reduced) }
 }
+pub fn scan_chunk(p:Bytes,s:Bytes)->Bytes {
+    if byte_len(s)<3 {bytes(0x)}else{
+        let end:Int=byte_len(s)+144;
+        while r:Bytes=s;byte_len(r)>0 && byte_at(r,0)>0 && byte_len(r)<end{scan.pending_step(p,r)}
+    }
+}
+pub fn lower_chunk(p:Bytes,scan:Bytes,previous:Bytes)->Bytes {
+    if byte_len(scan)<12 || byte_at(scan,0)!=0{bytes(0x)}else{
+        let records:Bytes=byte_slice(scan,3,byte_len(scan));
+        let s:Bytes=if byte_len(previous)==0{word(byte_len(records))}else{previous};
+        if byte_len(s)<2 || read16(s,0)>byte_len(records){bytes(0x)}else{
+            let end:Int=read16(s,0)-144;
+            while r:Bytes=s;byte_len(r)>0 && read16(r,0)>0 && read16(r,0)>end{generate(p,records,r)}
+        }
+    }
+}
+pub fn finish_body(scan:Bytes,result:Bytes)->Bytes {
+    if byte_len(scan)<3 || byte_at(scan,0)!=0 || byte_len(result)<4 || read16(result,0)!=0{bytes(0x)}else{
+        let stack:Bytes=byte_slice(result,2,byte_len(result));
+        if top(stack)!=0{bytes(0x)}else{byte_concat(byte_slice(scan,1,3),expr_code(stack))}
+    }
+}
 pub fn compile_body(p: Bytes,i: Int) -> Bytes {
     let scan: Bytes=while s: Bytes=byte_concat(bytes(0x01),word(i)); byte_len(s)>0 && byte_at(s,0)>0 { scan.pending_step(p,s) };
     if byte_len(scan)<3 { bytes(0x) } else {

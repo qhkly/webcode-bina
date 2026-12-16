@@ -831,7 +831,7 @@ fn direct_compiler_three_generations() -> Result<(),String> {
             {
                 use binary_grammar_exp::native_compiler::NativeCompiler;
                 use std::collections::BTreeSet;
-                let leaves=["lexer","output","types","globals","syntax","calls","index","exports","declarations","assemble"].into_iter().map(str::to_owned).collect::<BTreeSet<_>>();
+                let leaves=["lexer","output","types","globals","syntax","calls","index","exports","declarations","assemble","lowering"].into_iter().map(str::to_owned).collect::<BTreeSet<_>>();
                 let mut native=NativeCompiler::build(&native_policy,&mut store,&lock,"app",&leaves,&root)?;
                 let mut source_count=0;
                 let mut lexer_calls=0u64;
@@ -851,7 +851,7 @@ fn direct_compiler_three_generations() -> Result<(),String> {
                     assert_eq!(actual,expected,"native pipeline {name}");
                     let lex=native.calls().get(&("lexer".to_owned(),"scan".to_owned())).copied().unwrap_or(0);
                     let write=native.calls().get(&("output".to_owned(),"package_record".to_owned())).copied().unwrap_or(0);
-                    assert!(lex>0&&write>0,"native pipeline {name} did not execute both leaves");
+                    assert!(lex>0 && native.calls().get(&("lowering".to_owned(),"lower_resume".to_owned())).copied().unwrap_or(0)>0,"native pipeline {name} did not execute lexer and lowering");
                     lexer_calls+=lex;writer_calls+=write;source_count+=1;
                     for (key,count) in native.calls(){*stage_calls.entry(key.clone()).or_insert(0u64)+=count;}
                 }
@@ -861,7 +861,7 @@ fn direct_compiler_three_generations() -> Result<(),String> {
                 assert_eq!(native.compile("fn main()->Int{42}")?,compiler::compile_source_direct(&current,"fn main()->Int{42}")?);
                 println!("native compiler pipeline: {source_count} byte-identical packages, {lexer_calls} lexer calls, {writer_calls} writer calls");
                 println!("native compiler pipeline calls: {stage_calls:?}");
-                for (leaf,export) in [("types","result_type"),("globals","globals_resume"),("syntax","parse_expression_v6"),("calls","call_finish"),("calls","comma_ok"),("index","index_resume"),("assemble","assemble_step"),("assemble","assemble_result")] { assert!(stage_calls.get(&(leaf.to_owned(),export.to_owned())).copied().unwrap_or(0)>0,"native export not exercised: {leaf}.{export}"); }
+                for (leaf,export) in [("globals","globals_resume"),("syntax","parse_expression_v6"),("lowering","lower_resume"),("lowering","lower_result"),("index","index_resume"),("assemble","assemble_step"),("assemble","assemble_result")] { assert!(stage_calls.get(&(leaf.to_owned(),export.to_owned())).copied().unwrap_or(0)>0,"native export not exercised: {leaf}.{export}"); }
                 // Replace the exact locked lexer package with a compatible
                 // signature that traps natively. The native path must fail,
                 // kill that runner and refuse a second invocation.
@@ -899,6 +899,26 @@ fn direct_compiler_three_generations() -> Result<(),String> {
                 assert!(error.contains("native leaf index.index_resume trapped"),"{error}");
                 assert!(dep_native.compile("fn main()->Int{42}").unwrap_err().contains("runner unavailable"));
                 println!("native dependency trap propagated through index_resume; no host callback or interpreter fallback");
+                // Lowering includes the original type checker in its
+                // native unit. No separate type-result host call remains.
+                assert!(!stage_calls.contains_key(&("types".to_owned(),"result_type".to_owned())));
+                assert!(!stage_calls.contains_key(&("output".to_owned(),"package_record".to_owned())));
+                let types_source=include_str!("../../../examples/bootstrap/type_rules.bina");
+                let trap_types=types_source.replace("pub fn result_type(rule: Int, actual: Bytes, expected: Bytes) -> Int {",
+                    "pub fn result_type(rule: Int, actual: Bytes, expected: Bytes) -> Int { let trap:Int=byte_at(bytes(0x),0);");
+                assert_ne!(trap_types,types_source);
+                let trap_pkg=compiler::compile_source_direct(&current,&trap_types)?;
+                let trap_path=root.join("trapping-types.bpk");
+                std::fs::write(&trap_path,&trap_pkg).map_err(|e|e.to_string())?;
+                let digest=store.publish(&trap_path)?;
+                let mut broken_types=lock.clone();
+                broken_types.packages.get_mut("types").unwrap().sha256=digest;
+                let mut type_native=NativeCompiler::build(&native_policy,&mut store,&broken_types,"app",&leaves,&root)?;
+                let error=type_native.compile("fn main()->Int{40+2}").unwrap_err();
+                assert!(error.contains("native leaf lowering.lower_resume trapped"),"{error}");
+                assert!(type_native.compile("fn main()->Int{42}").unwrap_err().contains("runner unavailable"));
+                println!("native dependency trap propagated from type checker through lowering");
+
                 println!("native compiler pipeline: trap and missing-leaf rejection passed; no interpreter fallback");
             }
 

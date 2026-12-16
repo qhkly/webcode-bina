@@ -74,10 +74,10 @@ fn entry_code(id:Int)->Bytes {
     byte_concat(byte_concat(bytes(0xe10000b4230040f97f4040f188000054e10f1ff8e20f1ff8),bytes(0x040000143f01009120008052e0011fd6)),body.call_code(id,2))
 }
 fn prepare(p:Bytes,entry:Int)->Bytes {
-    if byte_len(p)<=20 || byte_len(p)>16384 { bytes(0x) } else {
+    if byte_len(p)<=20 || byte_len(p)>65534 { bytes(0x) } else {
         let n:Int=byte_at(p,8);
         let exports:Int=byte_at(p,16);
-        if n>24 || exports>24 || byte_slice(p,0,8)!=bytes(0x42494e4149523031) || byte_slice(p,9,16)!=bytes(0x00000000000000) || byte_slice(p,17,20)!=bytes(0x000000) || (entry==0 && exports!=0) || entry<0 || entry>n { bytes(0x) } else {
+        if n>64 || (entry==0 && n>24) || exports>24 || byte_slice(p,0,8)!=bytes(0x42494e4149523031) || byte_slice(p,9,16)!=bytes(0x00000000000000) || byte_slice(p,17,20)!=bytes(0x000000) || (entry==0 && exports!=0) || entry<0 || entry>n { bytes(0x) } else {
             let h:Bytes=while s:Bytes=body.word(20);byte_len(s)>0 && byte_len(s)<n+2 {header(p,s)};
             if byte_len(h)!=n+2 {bytes(0x)}else{
                 let pos:Int=export_end(p,body.read16(h,0),exports);
@@ -119,19 +119,47 @@ pub fn emit_export_scan(p:Bytes,h:Bytes,s:Bytes,previous:Bytes)->Bytes {
     }
 }
 pub fn emit_export_lower(p:Bytes,scan:Bytes,previous:Bytes)->Bytes {body.lower_chunk(p,scan,previous)}
-pub fn emit_export_append(h:Bytes,s:Bytes,scan:Bytes,lower:Bytes)->Bytes {
+pub fn emit_export_fragment(h:Bytes,s:Bytes,scan:Bytes,lower:Bytes)->Bytes {
     if byte_len(h)<3{bytes(0x)}else{
         let state:Bytes=export_state(h,s);
-        if byte_len(state)<3 || byte_at(state,2)>=byte_len(h)-2{bytes(0x)}else{
+        if byte_len(state)!=3 || byte_at(state,2)>=byte_len(h)-2{bytes(0x)}else{
             let k:Int=byte_at(state,2);
             let result:Bytes=body.finish_body(scan,lower);
             if byte_len(result)<3{bytes(0x)}else{
                 let code:Bytes=function_code(byte_slice(result,2,byte_len(result)),byte_at(h,k+2));
-                byte_concat(byte_slice(result,0,2),byte_concat(byte_push(bytes(0x),k+1),body.push(byte_slice(state,3,byte_len(state)),code)))
+                byte_concat(byte_slice(result,0,2),byte_concat(byte_push(bytes(0x),k+1),code))
             }
         }
     }
 }
-pub fn emit_export_finish(p:Bytes,s:Bytes,id:Int)->Bytes { if id<1{bytes(0x)}else{finish(p,s,id,bytes(0x))} }
-pub fn emit_export_finish_abi(p:Bytes,s:Bytes,id:Int,sig:Bytes)->Bytes { if id<1 || byte_len(sig)<1 || byte_len(sig)>9{bytes(0x)}else{finish(p,s,id,sig)} }
+fn table_word(n:Int)->Bytes {
+    let hi:Int=while q:Int=0;(q+1)*65536<=n{q+1};
+    byte_concat(byte_slice(offset32(n-hi*65536),0,2),byte_slice(offset32(hi),0,2))
+}
+fn offset_value(b:Bytes,i:Int)->Int {
+    byte_at(b,i)+256*byte_at(b,i+1)+65536*byte_at(b,i+2)+16777216*byte_at(b,i+3)
+}
+fn table_step(lens:Bytes,s:Bytes)->Bytes {
+    let i:Int=byte_at(s,0);
+    let offset:Int=offset_value(s,1);
+    let n:Int=body.read16(lens,i*2);
+    if n<4 || n>16448 {bytes(0x)}else{
+        byte_concat(byte_push(bytes(0x),i+1),byte_concat(table_word(offset+n),byte_concat(byte_slice(s,5,byte_len(s)),byte_slice(s,1,5))))
+    }
+}
+pub fn emit_export_prefix(p:Bytes,s:Bytes,id:Int,sig:Bytes)->Bytes {
+    let n:Int=byte_at(p,8);
+    if id<1 || id>n || n>64 || byte_len(s)!=3+n*2 || byte_at(s,2)!=n || byte_len(sig)>9{bytes(0x)}else{
+        let root:Bytes=body.compile_body(p,body.read16(s,0));
+        if byte_len(root)<3 || body.read16(root,0)!=byte_len(p){bytes(0x)}else{
+            let code:Bytes=if byte_len(sig)>0{abi.entry(id,sig)}else{root_code(entry_code(id))};
+            let lens:Bytes=byte_slice(s,3,byte_len(s));
+            let table:Bytes=while t:Bytes=byte_concat(bytes(0x00),table_word(n*4+byte_len(code)));byte_len(t)>0 && byte_at(t,0)<n{table_step(lens,t)};
+            if byte_len(table)!=5+n*4{bytes(0x)}else{
+                let prologue:Bytes=byte_concat(byte_concat(byte_concat(bytes(0xe80300aae9030091),mem.reserve()),byte_concat(bytes(0xff0308d1ea0300910b0082d2ef031eaa),bytes(0x0e0080d24c000010))),byte_push(bytes(0x),n+1));
+                byte_concat(byte_concat(prologue,bytes(0x000014)),byte_concat(byte_slice(table,5,byte_len(table)),code))
+            }
+        }
+    }
+}
 fn main() -> Bytes { emit_arm64(byte_concat(bytes(0x42494e4149523031000000000000000000000000002a0000),bytes(0x0000000000))) }

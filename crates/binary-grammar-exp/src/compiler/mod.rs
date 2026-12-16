@@ -464,7 +464,7 @@ pub fn emit_arm64_export(policy: &Program, package: &[u8], name: &str) -> R<Vec<
     emit_arm64_export_impl(policy,package,name,true)
 }
 fn emit_arm64_export_impl(policy:&Program,package:&[u8],name:&str,general:bool)->R<Vec<u8>> {
-    if package.len()>16384 {return Err("ARM64 export input budget".into());}
+    if package.len()>65534 {return Err("ARM64 export input budget".into());}
     let program=load_compiled_package(package)?;
     if !program.0.imports.is_empty(){return Err("ARM64 export requires a closed module".into());}
     let id=program.0.exports.get(name).ok_or("unknown ARM64 export")?;
@@ -479,10 +479,14 @@ fn emit_arm64_export_impl(policy:&Program,package:&[u8],name:&str,general:bool)-
     let input=Val::Bytes(Bytes::new(package)?);
     let header=policy.call_export("emit_export_begin",&[input.clone(),Val::Int(id)])?;
     let Val::Bytes(h)=&header else {return Err("invalid ARM64 export header".into())};
-    if h.as_slice().len()!=program.0.functions.len()+2 || program.0.functions.len()>24{
+    if h.as_slice().len()!=program.0.functions.len()+2 || program.0.functions.len()>64{
         return Err("unsupported ARM64 export header".into());
     }
     let mut state=Val::Bytes(Bytes::new(&[])?);
+    let mut lengths=Vec::new();
+    let mut fragments=Vec::new();
+    const MAX_NATIVE_UNIT:usize=512*1024;
+
     // Each scan and lowering call advances at most sixteen records. The
     // scheduler has an independent total bound (512 records per body).
     for k in 0..program.0.functions.len(){
@@ -506,17 +510,28 @@ fn emit_arm64_export_impl(policy:&Program,package:&[u8],name:&str,general:bool)-
             if s.as_slice()[..2]==[0,0]{lower_done=true;break;}
         }
         if !lower_done{return Err("ARM64 lower stage budget".into());}
-        state=policy.call_export("emit_export_append",&[header.clone(),state,scan,lower])?;
-        let Val::Bytes(s)=&state else{return Err("invalid ARM64 export state".into())};
-        if s.as_slice().len()<3 || s.as_slice().len()>49152 || s.as_slice()[2]!=k as u8+1{
+        let fragment=policy.call_export("emit_export_fragment",&[header.clone(),state,scan,lower])?;
+        let Val::Bytes(s)=fragment else{return Err("invalid ARM64 export fragment".into())};
+        let data=s.as_slice();
+        if data.len()<7 || data.len()>16451 || (data.len()-3)%4!=0 || data[2]!=k as u8+1{
             return Err(format!("unsupported ARM64 export function {k}"));
         }
+        state=Val::Bytes(Bytes::new(&data[..3])?);
+        lengths.extend_from_slice(&((data.len()-3) as u16).to_be_bytes());
+        if fragments.len()+data.len()-3>MAX_NATIVE_UNIT{return Err("ARM64 machine code budget".into());}
+        fragments.extend_from_slice(&data[3..]);
     }
-    let result=if general {
-        policy.call_export("emit_export_finish_abi",&[input,state,Val::Int(id),Val::Bytes(Bytes::new(&signature)?)])?
-    }else{policy.call_export("emit_export_finish",&[input,state,Val::Int(id)])?};
+    let Val::Bytes(s)=state else{return Err("invalid ARM64 final state".into())};
+    let mut layout=s.as_slice().to_vec();
+    layout.extend(lengths);
+    let sig=if general{signature}else{Vec::new()};
+    let result=policy.call_export("emit_export_prefix",&[input,Val::Bytes(Bytes::new(&layout)?),Val::Int(id),Val::Bytes(Bytes::new(&sig)?)])?;
     match result{
-        Val::Bytes(code) if !code.as_slice().is_empty() && code.as_slice().len()<=49152 && code.as_slice().len()%4==0=>Ok(code.as_slice().to_vec()),
+        Val::Bytes(code) if !code.as_slice().is_empty() && code.as_slice().len()%4==0 && fragments.len()+code.as_slice().len()<=MAX_NATIVE_UNIT=>{
+            let mut output=code.as_slice().to_vec();
+            output.extend(fragments);
+            Ok(output)
+        }
         _=>Err("unsupported ARM64 export or invalid emitter output".into())
     }
 }

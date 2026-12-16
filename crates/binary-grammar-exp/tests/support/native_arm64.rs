@@ -710,7 +710,60 @@ pub fn verify_native_compiler_exports(
         &[Val::Int(18)],
         0,
     )?;
-    let over = compile(&format!("fn unused()->Int{{0}} {chain}"))?;
+    // Multiple sizeable function bodies make the native unit larger
+    // than a Bina Bytes value. Call both sides of the 64 KiB boundary.
+    let mut large = String::new();
+    for i in 1..=6 {
+        large.push_str(&format!(
+            "fn f{i}(b:Bool)->Bytes{{if b{{{tree}}}else{{bytes(0x07)}}}} "
+        ));
+    }
+    large.push_str("pub fn across(b:Bool)->Bytes{byte_concat(f1(b),f6(b))} fn main()->Int{0}");
+    let large_pkg = compile(&large)?;
+    let large_checked = compiler::load_compiled_package(&large_pkg)?;
+    let large_code = compiler::emit_arm64_export(policy, &large_pkg, "across")?;
+    assert!(
+        large_code.len() > 65536,
+        "streamed native code only {} bytes",
+        large_code.len()
+    );
+    append_native_export(&mut asm, &mut c, policy, &large_pkg, "across", "large_unit")?;
+    for b in [true, false] {
+        abi_case(
+            &mut checks,
+            &large_checked,
+            "across",
+            "large_unit",
+            &[Val::Bool(b)],
+            usize::from(b),
+        )?;
+    }
+    let mut many = (1..=63)
+        .map(|i| format!("fn f{i}(x:Int)->Int{{x+{i}}} "))
+        .collect::<String>();
+    many.push_str("pub fn edge(x:Int)->Int{f1(x)+f63(x)} fn main()->Int{0}");
+    let many_pkg = compile(&many)?;
+    let many_checked = compiler::load_compiled_package(&many_pkg)?;
+    append_native_export(
+        &mut asm,
+        &mut c,
+        policy,
+        &many_pkg,
+        "edge",
+        "sixty_four_functions",
+    )?;
+    abi_case(
+        &mut checks,
+        &many_checked,
+        "edge",
+        "sixty_four_functions",
+        &[Val::Int(21)],
+        0,
+    )?;
+    let extra = (0..41)
+        .map(|i| format!("fn extra{i}()->Int{{0}} "))
+        .collect::<String>();
+    let over = compile(&format!("{extra}{chain}"))?;
     assert!(compiler::emit_arm64_export(policy, &over, "top").is_err());
 
     checks.push_str("{uint64_t out=777;if(no_args(&out,8,0)!=0||out!=1)return 6; if(no_args(0,8,0)!=1)return 7;}\n");

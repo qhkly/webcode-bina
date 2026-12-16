@@ -5,7 +5,7 @@
 :root{color-scheme:light dark;--accent:#e60000}*{box-sizing:border-box}body{margin:0;font:16px/1.65 system-ui,sans-serif;background:Canvas;color:CanvasText}main{max-width:920px;margin:auto;padding:32px 24px 70px}nav{display:flex;gap:20px;flex-wrap:wrap;align-items:center;border-bottom:1px solid #8885;padding-bottom:20px}nav strong{margin-right:auto}a{color:inherit}h1{font-size:clamp(36px,7vw,64px);line-height:1.1;margin:52px 0 20px}h2{margin-top:42px}p{max-width:760px}.eyebrow{color:var(--accent);font-weight:700}.note{border-left:3px solid var(--accent);padding:8px 16px;background:#8881}pre{overflow:auto;padding:18px;border:1px solid #8886;border-radius:10px;background:#8881;font-size:14px}code{font-family:ui-monospace,monospace}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}.grid article{border:1px solid #8885;border-radius:12px;padding:18px}.grid h3{margin:0}footer{margin-top:50px;border-top:1px solid #8885;padding-top:20px}button{font:inherit;border:1px solid #8886;background:Canvas;color:CanvasText;border-radius:7px;padding:6px 12px;cursor:pointer}
 </style></head>
 <body><main>
-<nav><strong>WebCode Bina</strong><a href="https://github.com/qhkly/webcode-bina">GitHub</a><a href="https://github.com/qhkly/webcode-bina/releases">下载</a><a href="#start">快速开始</a><a href="#graph">二元图</a><a href="#persistence">原生持久化</a><a href="#roadmap">路线图</a><a href="#ecosystem">产品生态</a></nav>
+<nav><strong>WebCode Bina</strong><a href="https://github.com/qhkly/webcode-bina">GitHub</a><a href="https://github.com/qhkly/webcode-bina/releases">下载</a><a href="#start">快速开始</a><a href="#graph">二元图</a><a href="#persistence">原生持久化</a><a href="#vision">长期愿景</a><a href="#roadmap">路线图</a><a href="#ecosystem">产品生态</a></nav>
 <p class="eyebrow">研究预览 · v0.1.0-alpha.1 · 2026-12-13</p><h1>AI 时代最佳编程语言</h1>
 <p>将传统指针从内存地址引用升级为与存储位置无关的节点引用，以统一的二元网络表达数据、关系和程序，支持原生持久化，既是编程语言，也是可进化的数据库。让 AI 更容易理解、编写和修改程序，降低开发复杂度，加快软件迭代速度。</p>
 <p>这是 Bina 的设计目标，当前仍处于研究预览阶段。</p>
@@ -40,6 +40,19 @@ target/debug/bina build demo-store demo
 <div class="grid"><article><h3>一个引擎，两种存储部署</h3><p>嵌入式持久化，也可将同一存储引擎作为 Docker 数据库服务运行。</p></article><article><h3>两种程序发布</h3><p>运行时加载程序网络，或编译成独立原生二进制；两者均保留数据持久化能力。</p></article><article><h3>真实业务验收</h3><p>订单 → 完整商城，验证索引、事务、并发、迁移、恢复和性能，再逐步实现自举。</p></article></div>
 <p class="note">以上为研发目标。当前 alpha 仅验证了程序图持久化及执行/编译，尚未提供完整对象数据库、Docker 服务或生产事务保证。</p>
 <p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/PERSISTENCE.md">完整原生持久化设计</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">GitHub 路线图</a></p>
+<section id="vision" aria-labelledby="vision-title">
+<h2 id="vision-title">长期愿景：让软件持续生长</h2>
+<p><strong>让软件像知识一样积累，像网络一样生长，像生命一样持续进化。</strong></p>
+<p>Bina 希望让程序、数据、类型与关系在统一的二元网络中共同演化。文本仍然便于人类阅读，AI 则可以直接理解和操作程序的语义结构。</p>
+<div class="grid">
+<article><h3>AI 原生研发</h3><p>查询相关语义子网络，修改节点与关系，通过确定性检查验证变更，减少重复理解代码的成本。</p></article>
+<article><h3>软件持续演进</h3><p>通过兼容性规则、事务、版本管理和回滚，让程序与持久化数据共同演化，减少反复重写。</p></article>
+<article><h3>积累研发知识</h3><p>把设计决策、需求、测试、错误及修复经验关联到程序节点，让经验可以被人和 AI 持续复用。</p></article>
+<article><h3>放大个人能力</h3><p>与 WebCode AI Studio、WebCode Memory 协同，让个人与小团队专注于目标、设计和验收，加快软件迭代。</p></article>
+</div>
+<p>以真实项目的研发周期、AI 上下文消耗、维护返工成本及软件生命周期作为检验指标。</p>
+<p class="note">以上是长期研究愿景，需要通过可复现的对照实验验证，并非当前 alpha 已实现的效果或产品承诺。</p>
+</section>
 <h2 id="roadmap">开发路线</h2><div class="grid">
 <article><h3>已实测</h3><p>二元图、类型检测、解释运行、原生打包与有限自解释。</p></article>
 <article><h3>语言与编译器</h3><p>函数参数、作用域、闭包、类、类型版本、增量编译。</p></article>

@@ -83,6 +83,19 @@ Bina aims to unite programming and data storage: classes, properties, instances 
 
 This is a roadmap goal, not a feature claim for the current alpha. See [native persistence and evolution](docs/PERSISTENCE.md) and the [roadmap](ROADMAP.md).
 
+## Long-term vision: software that keeps evolving
+
+**Let software accumulate like knowledge, grow like a network, and evolve throughout its lifetime.**
+
+Bina explores a different foundation for software in the AI era. Programs, data, types and their relationships share a binary-relation network with stable node identities and native persistence. Text remains a convenient human interface, not the only way to understand and change a program.
+
+- **AI-native software engineering.** Instead of repeatedly reconstructing intent from files and editing strings, AI agents could query relevant semantic subgraphs, propose changes to nodes and relationships, and use deterministic checks to validate their impact.
+- **Continuous evolution.** With explicit compatibility rules, transactions, versioning and rollback, programs and persistent business data could evolve together without repeatedly rewriting entire systems.
+- **Accumulating engineering knowledge.** Design decisions, requirements, tests, failures and successful fixes could be linked to the program elements they concern, making experience reusable by people and AI.
+- **Amplifying individual developers.** Together with WebCode AI Studio and WebCode Memory, Bina aims to let small teams and individual developers focus on goals, design and acceptance while AI handles more of the implementation and iteration.
+
+The ultimate test is not popularity or syntax: it is whether real projects show shorter development cycles, lower AI context consumption, less maintenance and rework, and longer useful software lifetimes. These are research hypotheses to be tested through reproducible comparisons, not measured benefits or current product guarantees. The current alpha is an experimental step toward this vision.
+
 ## Ecosystem
 
 [Official website](https://bina.qhkly.com/)

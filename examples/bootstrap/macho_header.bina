@@ -1,0 +1,61 @@
+fn div256(n:Int)->Int {
+    let q11:Int=if n>=(0+2048)*256 { 0+2048 } else { 0 };
+    let q10:Int=if n>=(q11+1024)*256 { q11+1024 } else { q11 };
+    let q9:Int=if n>=(q10+512)*256 { q10+512 } else { q10 };
+    let q8:Int=if n>=(q9+256)*256 { q9+256 } else { q9 };
+    let q7:Int=if n>=(q8+128)*256 { q8+128 } else { q8 };
+    let q6:Int=if n>=(q7+64)*256 { q7+64 } else { q7 };
+    let q5:Int=if n>=(q6+32)*256 { q6+32 } else { q6 };
+    let q4:Int=if n>=(q5+16)*256 { q5+16 } else { q5 };
+    let q3:Int=if n>=(q4+8)*256 { q4+8 } else { q4 };
+    let q2:Int=if n>=(q3+4)*256 { q3+4 } else { q3 };
+    let q1:Int=if n>=(q2+2)*256 { q2+2 } else { q2 };
+    let q0:Int=if n>=(q1+1)*256 { q1+1 } else { q1 };
+    q0
+}
+fn le32(n:Int)->Bytes {
+    let a:Int=div256(n);
+    let b:Int=div256(a);
+    let c:Int=div256(b);
+    byte_push(byte_push(byte_push(byte_push(bytes(0x),n-a*256),a-b*256),b-c*256),c)
+}
+fn le64(n:Int)->Bytes { byte_concat(le32(n),bytes(0x00000000)) }
+fn base_offset(n:Int)->Bytes { byte_concat(le32(n),bytes(0x01000000)) }
+fn seg_head(size:Int,label:Bytes)->Bytes {
+    byte_concat(bytes(0x19000000),byte_concat(le32(size),label))
+}
+fn pagezero()->Bytes {
+    let a:Bytes=seg_head(72,bytes(0x5f5f504147455a45524f000000000000));
+    let b:Bytes=byte_concat(le64(0),base_offset(0));
+    byte_concat(a,byte_concat(b,byte_concat(bytes(0x000000000000000000000000000000000000000000000000),bytes(0x0000000000000000))))
+}
+fn text_segment(code_len:Int,text_size:Int)->Bytes {
+    let a:Bytes=seg_head(152,bytes(0x5f5f5445585400000000000000000000));
+    let b:Bytes=byte_concat(base_offset(0),byte_concat(le64(text_size),byte_concat(le64(0),le64(text_size))));
+    let c:Bytes=bytes(0x05000000050000000100000000000000);
+    let names:Bytes=byte_concat(bytes(0x5f5f74657874000000000000000000005f5f544558540000),bytes(0x0000000000000000));
+    let section:Bytes=byte_concat(base_offset(1024),byte_concat(le64(code_len),byte_concat(bytes(0x000400000200000000000000000000000004008000000000),bytes(0x0000000000000000))));
+    byte_concat(byte_concat(a,b),byte_concat(c,byte_concat(names,section)))
+}
+fn linkedit(text_size:Int,sig_size:Int)->Bytes {
+    let a:Bytes=seg_head(72,bytes(0x5f5f4c494e4b45444954000000000000));
+    let b:Bytes=byte_concat(base_offset(text_size),byte_concat(le64(16384),byte_concat(le64(text_size),le64(sig_size))));
+    byte_concat(a,byte_concat(b,bytes(0x01000000010000000000000000000000)))
+}
+fn other(text_size:Int,sig_size:Int)->Bytes {
+    let dyld:Bytes=byte_concat(bytes(0x0e000000200000000c0000002f7573722f6c69622f64796c),bytes(0x6400000000000000));
+    let version:Bytes=bytes(0x32000000180000000100000000000b0000000b0000000000);
+    let entry:Bytes=bytes(0x280000801800000000040000000000000000000000000000);
+    let sig:Bytes=byte_concat(bytes(0x1d00000010000000),byte_concat(le32(text_size),le32(sig_size)));
+    byte_concat(byte_concat(dyld,version),byte_concat(entry,sig))
+}
+pub fn macho_header(code_len:Int,text_size:Int,sig_size:Int)->Bytes {
+    if code_len<48 || code_len>524336 || text_size<16384 || text_size>540672 || sig_size<1 || sig_size>16384 {
+        bytes(0x)
+    } else {
+        let commands:Bytes=byte_concat(pagezero(),byte_concat(text_segment(code_len,text_size),byte_concat(linkedit(text_size,sig_size),other(text_size,sig_size))));
+        let header:Bytes=byte_concat(bytes(0xcffaedfe0c000001000000000200000007000000),byte_concat(le32(byte_len(commands)),bytes(0x8500200000000000)));
+        byte_concat(header,commands)
+    }
+}
+fn main()->Int { 0 }

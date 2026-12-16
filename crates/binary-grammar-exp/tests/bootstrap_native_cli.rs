@@ -136,6 +136,32 @@ fn persisted_native_compiler_cli() -> Result<(), String> {
         let result = invoke(&args);
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
         let standalone = fs::read(&exe).unwrap();
+        // The header policy itself must compile with the self-hosted compiler
+        // and produce the same bytes on the ARM64 CPU, not just in the interpreter.
+        let header_package = dir.join("header.bpk");
+        let header_image = dir.join("header.image");
+        let header_source = src.join("macho_header.bina");
+        let result = invoke(&[Path::new("bootstrap-native-compile"), &seed, &emitter, &dir, &header_source, &header_package]);
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let result = invoke(&[Path::new("bootstrap-native-app-image"), &emitter, &dir, &header_package, Path::new("macho_header"), &header_image]);
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let scalar = binary_grammar_exp::native_image::decode(&fs::read(&scalar_image).unwrap()).unwrap();
+        let code_len = 48 + scalar[0].code.len();
+        let text_size = (1024 + code_len + 16383) & !16383;
+        let sig_size = standalone.len() - text_size;
+        let mut header = Command::new(env!("CARGO_BIN_EXE_bina-native-runner"))
+            .arg("--trusted-image").arg(&header_image).env("PATH", &no_tools)
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        {
+            use std::io::Write;
+            let mut input = header.stdin.take().unwrap();
+            for v in [0, code_len as u64, text_size as u64, sig_size as u64] {
+                input.write_all(&v.to_le_bytes()).unwrap();
+            }
+        }
+        let result = header.wait_with_output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        assert_eq!(result.stdout, [0u64.to_le_bytes().as_slice(), 424u64.to_le_bytes().as_slice(), &standalone[..424]].concat());
         assert!(!invoke(&args).status.success());
         assert_eq!(fs::read(&exe).unwrap(), standalone);
         // Copy just the executable into an empty directory and remove its image.

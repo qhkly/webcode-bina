@@ -6,10 +6,12 @@ use sha2::{Digest, Sha256};
 
 const PAGE: usize = 16384;
 const ENTRY_OFFSET: usize = 1024;
+#[cfg(test)]
 const BASE: u64 = 0x1_0000_0000;
 fn u32le(b: &mut Vec<u8>, v: u32) {
     b.extend(v.to_le_bytes());
 }
+#[cfg(test)]
 fn u64le(b: &mut Vec<u8>, v: u64) {
     b.extend(v.to_le_bytes());
 }
@@ -19,10 +21,12 @@ fn u32be(b: &mut Vec<u8>, v: u32) {
 fn u64be(b: &mut Vec<u8>, v: u64) {
     b.extend(v.to_be_bytes());
 }
+#[cfg(test)]
 fn name(b: &mut Vec<u8>, n: &str) {
     b.extend(n.as_bytes());
     b.resize(b.len() + 16 - n.len(), 0);
 }
+#[cfg(test)]
 fn segment(
     b: &mut Vec<u8>,
     n: &str,
@@ -87,26 +91,27 @@ fn signature(code: &[u8]) -> Vec<u8> {
     b
 }
 
-pub fn from_image(image: &[u8]) -> Result<Vec<u8>, String> {
-    let entries = native_image::decode(image)?;
-    let [Entry {
-        arity: 0,
-        result: 0 | 1,
-        code,
-        ..
-    }] = entries.as_slice()
-    else {
-        return Err("executable requires exactly one zero-argument Int or Bool export".into());
-    };
-    // Call the Bina-generated function using its checked native ABI.
-    // On success exit with its scalar result; on native failure exit 125.
-    let trampoline: [u32; 12] = [
-        0xd10083ff, 0x910003e0, 0xd2800101, 0x910043e2, 0x94000008, 0x350000a0, 0xf94003e0,
-        0xd2800030, 0xd4001001, 0xd4200000, 0xd2800fa0, 0x17fffffc,
-    ];
-    let code_len = trampoline.len() * 4 + code.len();
-    let text_size = (ENTRY_OFFSET + code_len + PAGE - 1) & !(PAGE - 1);
-    let sig_size = signature(&vec![0; text_size]).len();
+fn bina_header(code_len: usize, text_size: usize, sig_size: usize) -> Result<Vec<u8>, String> {
+    use crate::compiler::{check_source, Val};
+    let policy = check_source(include_str!(
+        "../../../examples/bootstrap/macho_header.bina"
+    ))?;
+    let result = policy.call_export(
+        "macho_header",
+        &[
+            Val::Int(code_len as i64),
+            Val::Int(text_size as i64),
+            Val::Int(sig_size as i64),
+        ],
+    )?;
+    match result {
+        Val::Bytes(bytes) if bytes.as_slice().len() == 424 => Ok(bytes.as_slice().to_vec()),
+        _ => Err("invalid Bina Mach-O header".into()),
+    }
+}
+
+#[cfg(test)]
+fn reference_header(code_len: usize, text_size: usize, sig_size: usize) -> Vec<u8> {
     let mut c = Vec::new();
     segment(&mut c, "__PAGEZERO", 0, BASE, 0, 0, 0, 0);
     segment(
@@ -166,6 +171,30 @@ pub fn from_image(image: &[u8]) -> Result<Vec<u8>, String> {
         u32le(&mut b, v);
     }
     b.extend(c);
+    b
+}
+
+pub fn from_image(image: &[u8]) -> Result<Vec<u8>, String> {
+    let entries = native_image::decode(image)?;
+    let [Entry {
+        arity: 0,
+        result: 0 | 1,
+        code,
+        ..
+    }] = entries.as_slice()
+    else {
+        return Err("executable requires exactly one zero-argument Int or Bool export".into());
+    };
+    // Call the Bina-generated function using its checked native ABI.
+    // On success exit with its scalar result; on native failure exit 125.
+    let trampoline: [u32; 12] = [
+        0xd10083ff, 0x910003e0, 0xd2800101, 0x910043e2, 0x94000008, 0x350000a0, 0xf94003e0,
+        0xd2800030, 0xd4001001, 0xd4200000, 0xd2800fa0, 0x17fffffc,
+    ];
+    let code_len = trampoline.len() * 4 + code.len();
+    let text_size = (ENTRY_OFFSET + code_len + PAGE - 1) & !(PAGE - 1);
+    let sig_size = signature(&vec![0; text_size]).len();
+    let mut b = bina_header(code_len, text_size, sig_size)?;
     b.resize(ENTRY_OFFSET, 0);
     for op in trampoline {
         u32le(&mut b, op);
@@ -205,6 +234,30 @@ pub fn write_executable(input: &std::path::Path, output: &std::path::Path) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bina_header_matches_reference() {
+        for n in [4, 16, 15312, 15316, 65536, 524288] {
+            let image = native_image::encode(&[Entry {
+                arity: 0,
+                result: 0,
+                types: [0; 8],
+                code: vec![0; n],
+            }])
+            .unwrap();
+            let reference = from_image(&image).unwrap();
+            let code_len = n + 48;
+            let text_size = (ENTRY_OFFSET + code_len + PAGE - 1) & !(PAGE - 1);
+            let sig_size = reference.len() - text_size;
+            let header = bina_header(code_len, text_size, sig_size).unwrap();
+            assert_eq!(header.len(), 424);
+            assert_eq!(
+                header,
+                reference_header(code_len, text_size, sig_size),
+                "code size {n}"
+            );
+            assert_eq!(header, &reference[..424]);
+        }
+    }
     #[test]
     fn rejects_non_scalar_or_nonzero_arity() {
         for (arity, result) in [(1, 0), (0, 2)] {

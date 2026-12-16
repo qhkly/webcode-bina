@@ -15,9 +15,11 @@ fn u32le(b: &mut Vec<u8>, v: u32) {
 fn u64le(b: &mut Vec<u8>, v: u64) {
     b.extend(v.to_le_bytes());
 }
+#[cfg(test)]
 fn u32be(b: &mut Vec<u8>, v: u32) {
     b.extend(v.to_be_bytes());
 }
+#[cfg(test)]
 fn u64be(b: &mut Vec<u8>, v: u64) {
     b.extend(v.to_be_bytes());
 }
@@ -47,7 +49,41 @@ fn segment(
         u32le(b, v);
     }
 }
-fn signature(code: &[u8]) -> Vec<u8> {
+fn signature_policy() -> Result<crate::compiler::Program, String> {
+    crate::compiler::check_source(include_str!(
+        "../../../examples/bootstrap/macho_signature.bina"
+    ))
+}
+fn signature_size(policy: &crate::compiler::Program, text_size: usize) -> Result<usize, String> {
+    use crate::compiler::Val;
+    match policy.call_export("signature_size", &[Val::Int(text_size as i64)])? {
+        Val::Int(n) if n > 0 && n <= 16384 => Ok(n as usize),
+        _ => Err("invalid Bina signature size".into()),
+    }
+}
+fn signature(policy: &crate::compiler::Program, code: &[u8]) -> Result<Vec<u8>, String> {
+    use crate::compiler::{Bytes, Val};
+    let hashes: Vec<u8> = code
+        .chunks(4096)
+        .flat_map(|page| Sha256::digest(page))
+        .collect();
+    let result = policy.call_export(
+        "signature_finish",
+        &[
+            Val::Int(code.len() as i64),
+            Val::Bytes(Bytes::new(&hashes)?),
+        ],
+    )?;
+    match result {
+        Val::Bytes(bytes) if bytes.as_slice().len() == signature_size(policy, code.len())? => {
+            Ok(bytes.as_slice().to_vec())
+        }
+        _ => Err("invalid Bina signature structure".into()),
+    }
+}
+
+#[cfg(test)]
+fn reference_signature(code: &[u8]) -> Vec<u8> {
     let ident = b"bina-exit\0";
     let hashes = code.chunks(4096).len() as u32;
     let hash_off = 88 + ident.len() as u32;
@@ -89,6 +125,18 @@ fn signature(code: &[u8]) -> Vec<u8> {
     }
     b.resize((b.len() + 15) & !15, 0);
     b
+}
+
+#[test]
+fn signature_policy_matches_previous_rust() {
+    let policy = signature_policy().unwrap();
+    for size in [16384, 32768, 81920, 540672] {
+        let code: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+        assert_eq!(
+            signature(&policy, &code).unwrap(),
+            reference_signature(&code)
+        );
+    }
 }
 
 fn bina_header(code_len: usize, text_size: usize, sig_size: usize) -> Result<Vec<u8>, String> {
@@ -193,7 +241,8 @@ pub fn from_image(image: &[u8]) -> Result<Vec<u8>, String> {
     ];
     let code_len = trampoline.len() * 4 + code.len();
     let text_size = (ENTRY_OFFSET + code_len + PAGE - 1) & !(PAGE - 1);
-    let sig_size = signature(&vec![0; text_size]).len();
+    let policy = signature_policy()?;
+    let sig_size = signature_size(&policy, text_size)?;
     let mut b = bina_header(code_len, text_size, sig_size)?;
     b.resize(ENTRY_OFFSET, 0);
     for op in trampoline {
@@ -201,7 +250,7 @@ pub fn from_image(image: &[u8]) -> Result<Vec<u8>, String> {
     }
     b.extend(code);
     b.resize(text_size, 0);
-    b.extend(signature(&b));
+    b.extend(signature(&policy, &b)?);
     Ok(b)
 }
 

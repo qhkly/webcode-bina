@@ -1,0 +1,45 @@
+fn div256(n:Int)->Int {
+    let q11:Int=if n>=(0+2048)*256 { 0+2048 } else { 0 };
+    let q10:Int=if n>=(q11+1024)*256 { q11+1024 } else { q11 };
+    let q9:Int=if n>=(q10+512)*256 { q10+512 } else { q10 };
+    let q8:Int=if n>=(q9+256)*256 { q9+256 } else { q9 };
+    let q7:Int=if n>=(q8+128)*256 { q8+128 } else { q8 };
+    let q6:Int=if n>=(q7+64)*256 { q7+64 } else { q7 };
+    let q5:Int=if n>=(q6+32)*256 { q6+32 } else { q6 };
+    let q4:Int=if n>=(q5+16)*256 { q5+16 } else { q5 };
+    let q3:Int=if n>=(q4+8)*256 { q4+8 } else { q4 };
+    let q2:Int=if n>=(q3+4)*256 { q3+4 } else { q3 };
+    let q1:Int=if n>=(q2+2)*256 { q2+2 } else { q2 };
+    let q0:Int=if n>=(q1+1)*256 { q1+1 } else { q1 };
+    q0
+}
+fn be32(n:Int)->Bytes {
+    let a:Int=div256(n);
+    let b:Int=div256(a);
+    let c:Int=div256(b);
+    byte_push(byte_push(byte_push(byte_push(bytes(0x),c),b-c*256),a-b*256),n-a*256)
+}
+fn be64(n:Int)->Bytes { byte_concat(bytes(0x00000000),be32(n)) }
+fn pages(n:Int)->Int { while q:Int=0;q*4096<n{q+1} }
+fn valid(n:Int)->Bool { n>=16384 && n<=540672 && pages(n)*4096==n }
+pub fn signature_size(n:Int)->Int {
+    if valid(n) { 128+32*pages(n) } else { 0 }
+}
+pub fn signature_prefix(n:Int)->Bytes {
+    if valid(n) {
+        let count:Int=pages(n);
+        let cd:Int=98+32*count;
+        let superhead:Bytes=byte_concat(bytes(0xfade0cc0),byte_concat(be32(20+cd),bytes(0x000000010000000000000014)));
+        let cdhead:Bytes=byte_concat(bytes(0xfade0c02),byte_concat(be32(cd),bytes(0x0002040000020002000000620000005800000000)));
+        let fields:Bytes=byte_concat(be32(count),byte_concat(be32(n),bytes(0x2002000c00000000000000000000000000000000)));
+        let zero:Bytes=bytes(0x00000000000000000000000000000000);
+        let tail:Bytes=byte_concat(zero,byte_concat(be64(n),byte_concat(be64(1),bytes(0x62696e612d6578697400))));
+        byte_concat(superhead,byte_concat(cdhead,byte_concat(fields,tail)))
+    } else { bytes(0x) }
+}
+pub fn signature_finish(n:Int,hashes:Bytes)->Bytes {
+    if valid(n) && byte_len(hashes)==32*pages(n) {
+        byte_concat(signature_prefix(n),byte_concat(hashes,bytes(0x00000000000000000000)))
+    } else { bytes(0x) }
+}
+fn main()->Int { 0 }

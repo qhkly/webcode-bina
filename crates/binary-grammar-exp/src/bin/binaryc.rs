@@ -63,6 +63,30 @@ fn cli() -> R<()> {
         println!("built native compiler and emitter generation {output}");
         return Ok(());
     }
+    if a[0] == "bootstrap-native-prepare" {
+        let [_, compiler, emitter, scratch, output] = a.as_slice() else {
+            return Err("usage: bina bootstrap-native-prepare <compiler-dir> <emitter-dir> <scratch-dir> <new-bundle-dir>".into());
+        };
+        binary_grammar_exp::bootstrap::prepare_native(
+            Path::new(compiler), Path::new(emitter), Path::new(scratch), Path::new(output),
+        )?;
+        println!("prepared native compiler {output}");
+        return Ok(());
+    }
+    if a[0] == "bootstrap-native-compile-prepared" {
+        let [_, trust, compiler, bundle, scratch, input, output] = a.as_slice() else {
+            return Err("usage: bina bootstrap-native-compile-prepared --trust-native <compiler-dir> <bundle-dir> <scratch-dir> <source.bina> <new.bpk>".into());
+        };
+        if trust != "--trust-native" {
+            return Err("prepared native executable requires --trust-native; use only a trusted local bundle".into());
+        }
+        binary_grammar_exp::bootstrap::compile_prepared_file(
+            Path::new(compiler), Path::new(bundle), Path::new(scratch),
+            Path::new(input), Path::new(output),
+        )?;
+        println!("compiled prepared native checked package {output}");
+        return Ok(());
+    }
     if a[0] == "bootstrap-native-compile" {
         let [_, compiler, emitter, scratch, input, output] = a.as_slice() else {
             return Err("usage: bina bootstrap-native-compile <compiler-dir> <emitter-dir> <scratch-dir> <source.bina> <new.bpk>".into());

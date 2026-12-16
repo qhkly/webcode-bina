@@ -1504,3 +1504,24 @@ These are independently persisted **checked packages**, not persisted
 machine-code runners. Each new CLI process still performs initial
 emitter preparation, native linking via clang, and trusted host
 scheduling. Eliminating those dependencies remains a separate milestone.
+
+### Prepared native compiler executable (trusted local ARM64)
+
+```sh
+bina bootstrap-native-prepare native-2/compiler native-2/emitter scratch prepared
+bina bootstrap-native-compile-prepared --trust-native native-2/compiler prepared scratch sample.bina sample.bpk
+```
+
+The preparation command links and probes the native compiler once and
+persists the actual OS executable as runner.native. Its native.lock
+binds the executable digest, canonical checked compiler lock, platform,
+and runner protocol. The compile-prepared command validates the checked
+compiler packages and manifest, copies the verified executable into
+private scratch storage, and executes it without Clang, the Bina emitter
+distribution, or compiler source. No automatic fallback is allowed.
+
+Only execute a trusted local bundle. The digest detects corruption or
+mismatched inputs, not an attacker who can replace both the executable
+and its manifest; it is neither a signature nor a sandbox. Preparation
+still needs Clang, and the Rust host scheduler and checked loader remain.
+The result is a checked BPK, not a standalone application executable.

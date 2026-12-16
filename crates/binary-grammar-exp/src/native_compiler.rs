@@ -11,10 +11,12 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Write},
-    os::unix::fs::DirBuilderExt,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
+
+use sha2::{Digest, Sha256};
 
 type R<T> = Result<T, String>;
 const MAX_NATIVE_CALLS: u64 = 1_000_000;
@@ -209,6 +211,10 @@ impl NativeLeaves {
                 String::from_utf8_lossy(&build.stderr)
             ));
         }
+        Self::spawn(scratch, bindings)
+    }
+    fn spawn(scratch: Scratch, bindings: BTreeMap<(String, String), Binding>) -> R<Self> {
+        let exe = scratch.0.join("leaves.native");
         let mut child = Command::new(&exe)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -305,6 +311,53 @@ impl HostImports for NativeLeaves {
     }
 }
 
+// An explicitly trusted prepared executable is not a sandbox or a signature.
+// Bind the runner to its checked compiler lock, protocol and host platform.
+const MAX_PREPARED_BYTES: u64 = 64 * 1024 * 1024;
+
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn read_prepared(path: &Path, limit: u64) -> R<Vec<u8>> {
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() > limit {
+        return Err("invalid prepared artifact size or file type".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > limit {
+        return Err("prepared artifact exceeds limit".into());
+    }
+    Ok(bytes)
+}
+
+fn prepared_manifest(lock: &PackageLock, exe: &[u8]) -> R<String> {
+    Ok(format!(
+        "BINA-PREPARED-NATIVE 1\nplatform {}-{}\nprotocol {}\nlock {}\nexecutable {}\n",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        digest(format!("{RUNNER}\n{:?}", compiler::DIRECT_STAGES).as_bytes()),
+        digest(lock.encode()?.as_bytes()),
+        digest(exe)
+    ))
+}
+
+fn root_imports(root: &str) -> Vec<Import> {
+    compiler::DIRECT_STAGES
+        .iter()
+        .map(|&(name, arity)| Import {
+            alias: root.to_owned(),
+            name: name.to_owned(),
+            parameters: vec![Ty::Bytes; arity],
+            returns: Ty::Bytes,
+        })
+        .collect()
+}
+
 enum CompilerMode {
     Mixed(Program),
     NativeRoot(String),
@@ -378,15 +431,7 @@ impl NativeCompiler {
         let root_id = lock.resolve(None, root_alias)?.to_owned();
         let root = instances.contains(&root_id).then_some(root_id);
         let imports = if let Some(root) = &root {
-            compiler::DIRECT_STAGES
-                .iter()
-                .map(|&(name, arity)| Import {
-                    alias: root.clone(),
-                    name: name.to_owned(),
-                    parameters: vec![Ty::Bytes; arity],
-                    returns: Ty::Bytes,
-                })
-                .collect()
+            root_imports(root)
         } else {
             program.imports()
         };
@@ -399,6 +444,72 @@ impl NativeCompiler {
         };
         Ok(Self { mode, leaves })
     }
+    /// Persist the already linked native executable, not an interpreted
+    /// package. The lock must be the one used to construct this runner.
+    pub(crate) fn save_prepared(&self, lock: &PackageLock, dest: &Path) -> R<()> {
+        if !matches!(self.mode, CompilerMode::NativeRoot(_)) || self.leaves.failed {
+            return Err("prepared distribution requires a live native root".into());
+        }
+        let bytes = read_prepared(
+            &self.leaves._scratch.0.join("leaves.native"),
+            MAX_PREPARED_BYTES,
+        )?;
+        let manifest = prepared_manifest(lock, &bytes)?;
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(dest)
+            .map_err(|e| e.to_string())?;
+        crate::packages::write_new(&dest.join("runner.native"), &bytes)
+            .map_err(|e| e.to_string())?;
+        crate::packages::write_new(&dest.join("native.lock"), manifest.as_bytes())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Load a local executable only with explicit caller trust. Hashes detect
+    /// corruption/mismatch, not hostile replacements of the entire bundle.
+    /// No emitter, clang or interpreter fallback is used here.
+    pub(crate) fn load_prepared(
+        store: &mut PackageStore,
+        lock: &PackageLock,
+        bundle: &Path,
+        scratch_parent: &Path,
+    ) -> R<Self> {
+        let instances = lock.packages.keys().cloned().collect();
+        let root = lock.resolve(None, "app")?.to_owned();
+        let (_, packages) = store.link_native_leaves(lock, None, "app", &instances)?;
+        let imports = root_imports(&root);
+        let mut bindings = BTreeMap::new();
+        for (i, import) in imports.into_iter().enumerate() {
+            let key = (import.alias.clone(), import.name.clone());
+            if !packages.contains_key(&key) {
+                return Err("prepared compiler stage absent".into());
+            }
+            bindings.insert(
+                key,
+                Binding {
+                    import,
+                    index: i as u64,
+                },
+            );
+        }
+        let manifest = read_prepared(&bundle.join("native.lock"), 4096)?;
+        let bytes = read_prepared(&bundle.join("runner.native"), MAX_PREPARED_BYTES)?;
+        if manifest != prepared_manifest(lock, &bytes)?.as_bytes() {
+            return Err("prepared native manifest mismatch".into());
+        }
+        // Copy the exact verified bytes into a private scratch directory,
+        // avoiding a check-then-execute race on the supplied executable path.
+        let scratch = Scratch::new(scratch_parent)?;
+        let exe = scratch.0.join("leaves.native");
+        fs::write(&exe, &bytes).map_err(|e| e.to_string())?;
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+        let leaves = NativeLeaves::spawn(scratch, bindings)?;
+        Ok(Self {
+            mode: CompilerMode::NativeRoot(root),
+            leaves,
+        })
+    }
+
     pub fn compile(&mut self, source: &str) -> R<Vec<u8>> {
         self.leaves.calls.clear();
         self.leaves.remaining = MAX_NATIVE_CALLS;

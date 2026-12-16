@@ -302,3 +302,70 @@ fn stage_native_distribution(
     spec.push_str(deps);
     Ok((PackageLock::parse(&spec)?, store))
 }
+
+/// Prepare a local trusted native compiler executable once.
+pub fn prepare_native(
+    compiler_dir: &Path,
+    emitter_dir: &Path,
+    scratch: &Path,
+    dest: &Path,
+) -> R<()> {
+    #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+    {
+        use crate::native_compiler::{NativeCompiler, NativeEmitter};
+        let emitter_lock = PackageLock::read(&emitter_dir.join("bina.lock"))?;
+        let mut emitter_store = PackageStore::open(&emitter_dir.join("cache"))?;
+        let policy = emitter_store.link(&emitter_lock, None, "app")?;
+        let lock = PackageLock::read(&compiler_dir.join("bina.lock"))?;
+        let mut store = PackageStore::open(&compiler_dir.join("cache"))?;
+        let instances = lock.packages.keys().cloned().collect();
+        let mut emitter = NativeEmitter::build(&policy, scratch)?;
+        let mut native = NativeCompiler::build_with_native_emitter(
+            &mut emitter,
+            &mut store,
+            &lock,
+            "app",
+            &instances,
+            scratch,
+        )?;
+        let probe = native.compile("fn main()->Int{40+2}")?;
+        if compiler::load_compiled_package(&probe)?.run()? != compiler::Val::Int(42) {
+            return Err("prepared compiler probe failed".into());
+        }
+        native.save_prepared(&lock, dest)
+    }
+    #[cfg(not(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))))]
+    {
+        let _ = (compiler_dir, emitter_dir, scratch, dest);
+        Err("native compiler requires ARM64 macOS or Linux".into())
+    }
+}
+
+/// Execute a previously prepared, explicitly trusted local native bundle.
+pub fn compile_prepared_file(
+    compiler_dir: &Path,
+    bundle: &Path,
+    scratch: &Path,
+    input: &Path,
+    output: &Path,
+) -> R<()> {
+    #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+    {
+        let code = source(input)?;
+        if output.symlink_metadata().is_ok() {
+            return Err("output already exists".into());
+        }
+        let lock = PackageLock::read(&compiler_dir.join("bina.lock"))?;
+        let mut store = PackageStore::open(&compiler_dir.join("cache"))?;
+        let mut native = crate::native_compiler::NativeCompiler::load_prepared(
+            &mut store, &lock, bundle, scratch,
+        )?;
+        let bytes = native.compile(&code)?;
+        packages::write_new(output, &bytes).map_err(|e| e.to_string())
+    }
+    #[cfg(not(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))))]
+    {
+        let _ = (compiler_dir, bundle, scratch, input, output);
+        Err("native compiler requires ARM64 macOS or Linux".into())
+    }
+}

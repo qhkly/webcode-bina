@@ -144,5 +144,58 @@ fn persisted_native_compiler_cli() -> Result<(), String> {
         String::from_utf8_lossy(&result.stderr)
     );
     assert_eq!(fs::read(&fresh_output).unwrap(), bytes);
+
+    // Persist actual machine-code executable, not just checked BPKs.
+    let bundle = dir.join("prepared");
+    let result = invoke(&[
+        Path::new("bootstrap-native-prepare"),
+        &previous_compiler,
+        &previous_emitter,
+        &dir,
+        &bundle,
+    ]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    fs::remove_dir_all(&previous_emitter).unwrap();
+    let prepared_output = dir.join("prepared.bpk");
+    let no_tools = dir.join("empty-path");
+    fs::create_dir(&no_tools).unwrap();
+    let prepared = |trust: &str| {
+        Command::new(cli)
+            .arg("bootstrap-native-compile-prepared")
+            .arg(trust)
+            .arg(&previous_compiler)
+            .arg(&bundle)
+            .arg(&dir)
+            .arg(&sample)
+            .arg(&prepared_output)
+            .current_dir(&dir)
+            .env("PATH", &no_tools)
+            .output()
+            .unwrap()
+    };
+    assert!(!prepared("--no-trust").status.success());
+    assert!(!prepared_output.exists());
+    let result = prepared("--trust-native");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(fs::read(&prepared_output).unwrap(), bytes);
+    fs::remove_file(&prepared_output).unwrap();
+
+    // Corruption must not execute the bundle or publish an output.
+    let runner = bundle.join("runner.native");
+    let mut damaged = fs::read(&runner).unwrap();
+    damaged[0] ^= 1;
+    fs::write(&runner, damaged).unwrap();
+    let result = prepared("--trust-native");
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("manifest mismatch"));
+    assert!(!prepared_output.exists());
     Ok(())
 }

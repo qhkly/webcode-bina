@@ -646,6 +646,73 @@ pub fn verify_native_compiler_exports(
         )?;
     }
     abi_case(&mut checks, &sample_checked, "z", "no_args", &[], 0)?;
+    let wide=compile("fn sum(a:Int,b:Int,c:Int,d:Int,e:Int,f:Int,g:Int,h:Int)->Int{a+2*b+3*c+4*d+5*e+6*f+7*g+8*h} pub fn ordered(a:Int,b:Int,c:Int,d:Int,e:Int,f:Int,g:Int,h:Int)->Int{sum(h,g,f,e,d,c,b,a)} fn main()->Int{0}")?;
+    let wide_checked = compiler::load_compiled_package(&wide)?;
+    append_native_export(&mut asm, &mut c, policy, &wide, "ordered", "eight_args")?;
+    abi_case(
+        &mut checks,
+        &wide_checked,
+        "ordered",
+        "eight_args",
+        &(1..=8).map(Val::Int).collect::<Vec<_>>(),
+        0,
+    )?;
+    let too_wide=compile("pub fn f(a:Int,b:Int,c:Int,d:Int,e:Int,f:Int,g:Int,h:Int,i:Int)->Int{a+i} fn main()->Int{0}")?;
+    assert!(compiler::emit_arm64_export(policy, &too_wide, "f").is_err());
+    // The branch encoding must carry into the third instruction byte
+    // when the encoded displacement is above 65535.
+    let mut tree = "byte_push(bytes(0x),42)".to_owned();
+    for _ in 0..5 {
+        tree = format!("byte_concat({tree},{tree})");
+    }
+    let long = compile(&format!(
+        "pub fn choose(b:Bool)->Bytes{{if b{{{tree}}}else{{bytes(0x07)}}}} fn main()->Int{{0}}"
+    ))?;
+    let long_checked = compiler::load_compiled_package(&long)?;
+    let long_code = compiler::emit_arm64_export(policy, &long, "choose")?;
+    assert!(
+        long_code.len() > 10000,
+        "long branch code only {} bytes",
+        long_code.len()
+    );
+    append_native_export(&mut asm, &mut c, policy, &long, "choose", "long_branch")?;
+    for b in [true, false] {
+        abi_case(
+            &mut checks,
+            &long_checked,
+            "choose",
+            "long_branch",
+            &[Val::Bool(b)],
+            usize::from(b),
+        )?;
+    }
+    // 24 real local functions (including the export), all reachable.
+    let mut chain = "fn f1(x:Int)->Int{x+1}\n".to_owned();
+    for i in 2..24 {
+        chain.push_str(&format!("fn f{i}(x:Int)->Int{{f{}(x)+1}}\n", i - 1));
+    }
+    chain.push_str("pub fn top(x:Int)->Int{f23(x)+1} fn main()->Int{0}");
+    let chain_pkg = compile(&chain)?;
+    let chain_checked = compiler::load_compiled_package(&chain_pkg)?;
+    append_native_export(
+        &mut asm,
+        &mut c,
+        policy,
+        &chain_pkg,
+        "top",
+        "twenty_four_functions",
+    )?;
+    abi_case(
+        &mut checks,
+        &chain_checked,
+        "top",
+        "twenty_four_functions",
+        &[Val::Int(18)],
+        0,
+    )?;
+    let over = compile(&format!("fn unused()->Int{{0}} {chain}"))?;
+    assert!(compiler::emit_arm64_export(policy, &over, "top").is_err());
+
     checks.push_str("{uint64_t out=777;if(no_args(&out,8,0)!=0||out!=1)return 6; if(no_args(0,8,0)!=1)return 7;}\n");
     if cfg!(all(
         target_arch = "aarch64",

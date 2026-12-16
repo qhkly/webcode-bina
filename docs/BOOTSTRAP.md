@@ -1173,7 +1173,7 @@ typed code fragments, calculating branch offsets and a compact function
 offset table. Arguments evaluate left to right, then the call checks
 the shared fuel and recursion depth. Each callee saves the caller's
 local-frame pointer and return address, uses its own 512-byte local
-frame, and copies up to four arguments from aligned temporary stack
+frame, and copies up to eight arguments from aligned temporary stack
 slots. Canonical local IDs 1..64 map to eight-byte slots.
 
 A native Bytes value is a pointer to immutable storage containing an
@@ -1220,7 +1220,7 @@ must have sufficient native stack space for the arena and frames.
 compiler::emit_arm64_subset independently checks IR and invokes a trusted
 linked Bina emitter policy. It is a raw-code generator, not a verifier
 or sandbox for arbitrary native code. The subset limits the input to
-2048 bytes, 16 functions, four parameters per function, 512 records
+2048 bytes, 24 functions, four parameters per function, 512 records
 per expression body, and 4096 output bytes; the policy also remains
 subject to interpreter fuel. The original rustc-based native package
 backend is unchanged.
@@ -1260,11 +1260,11 @@ or effects ABI.
 Bina prepares the checked module, scans and lowers each function in
 resumable batches of at most sixteen prefix records, then assembles the
 selected export entry and function table. The host validates the export
-signature and schedules at most sixteen functions, each with at most 32
+signature and schedules at most twenty-four functions, each with at most 32
 scan batches and 32 lowering batches, without a Rust code-generation
 fallback. Each batch retains the ordinary interpreter fuel limit.
 Offset division uses fixed binary digit decisions rather than repeated
-subtraction. Export mode accepts up to 8192 input bytes, 32768 output
+subtraction. Export mode accepts up to 16384 input bytes, 49152 output
 bytes, and 512 prefix records per body, with a 16384-byte per-body
 lowering-state bound. Complex inputs may still exhaust these budgets. The original scalar closed-root
 API retains its 2048-byte input and 4096-byte output ceilings.
@@ -1284,7 +1284,7 @@ self-hosting.
 ### Native lexer and package writer with typed export ABI
 
 compiler::emit_arm64_export accepts a checked closed module and selects
-one named export with zero to four Int, Bool or Bytes parameters and
+one named export with zero to eight Int, Bool or Bytes parameters and
 an Int, Bool or Bytes result. The generated entry is
 int function(uint64_t *out, uint64_t capacity, const uint64_t *args).
 The caller provides aligned, valid, immutable borrowed inputs and a
@@ -1314,7 +1314,10 @@ symbols and malformed UTF-8, and 214 package-writer calls across record
 kinds, data and traversal states. Expected results are independently
 obtained from the checked IR interpreter; the resulting executables
 call only emitted machine code. Additional tests cover four mixed
-arguments, a zero-argument Bool export, insufficient output capacity
+arguments, an eight-argument call with reordered arguments, a 24-function
+call chain, rejection of a ninth parameter or 25th function, a large
+conditional branch spanning more than 8 KiB, a zero-argument Bool export,
+insufficient output capacity
 for every result, invalid input metadata and unchanged output on
 failure. The previous 96 native cases and 264 UTF-8 calls remain green.
 
@@ -1349,12 +1352,19 @@ execution has its own bounded call/loop fuel and arena. The default
 interpreter-only API is unchanged. This experimental mode is available
 through the library API, not yet the public CLI.
 
-The third-generation acceptance test selects the locked lexer and output
-instances and recompiles all fourteen actual compiler sources plus four
-samples through this mixed native/interpreted pipeline. All eighteen
-packages are byte-identical to the ordinary direct compiler's outputs.
-The runner performs 49,375 lexer.scan and 10,747 output.package_record
-calls during these successful compilations. Invalid sources are rejected;
+The third-generation acceptance test selects five locked leaf instances:
+lexer, output, syntax, types and globals. It recompiles all fourteen
+actual compiler sources plus four samples through this mixed
+native/interpreted pipeline. All eighteen packages are byte-identical
+to the ordinary direct compiler's outputs. The successful compilations
+execute 49,375 lexer.scan, 10,747 output.package_record, 954
+syntax.parse_expression_v6, 258 syntax.parse_signature, 3,504
+types.result_type and 189 globals.globals_resume native calls.
+The syntax package exceeds the previous 8192-byte input limit and uses
+more than sixteen functions and four parameters in its internal calls.
+The expanded limits accommodate the original Bina source unchanged.
+Forward branch encoding now carries the full scaled displacement,
+including its third byte, rather than treating it as a 16-bit value. Invalid sources are rejected;
 a compatible deliberately trapping lexer fails without fallback and
 the failed runner refuses subsequent compilation. An unreachable leaf
 is also rejected.

@@ -69,10 +69,12 @@ fn top(s: Bytes) -> Int { byte_len(s)-2-read16(s,byte_len(s)-2) }
 pub fn item(s: Bytes) -> Bytes { byte_slice(s,top(s),byte_len(s)-2) }
 pub fn rest(s: Bytes) -> Bytes { byte_slice(s,0,top(s)) }
 fn branch(n: Int,reg: Int) -> Bytes {
-    let v: Int = n*8+reg;
-    let hi: Int = div256(v);
-    let upper: Int = div256(hi);
-    byte_push(byte_push(byte_push(byte_push(bytes(0x),v-hi*256),hi-upper*256),upper),180)
+    let q:Int=div256(n);
+    let v:Int=(n-q*256)*8+reg;
+    let low_hi:Int=div256(v);
+    let hi:Int=q*8+low_hi;
+    let upper:Int=div256(hi);
+    byte_push(byte_push(byte_push(byte_push(bytes(0x),v-low_hi*256),hi-upper*256),upper),180)
 }
 fn choose(c: Bytes,a: Bytes,b: Bytes) -> Bytes {
     let first: Bytes = byte_concat(c,byte_concat(bytes(0xe00741f8),branch(byte_len(a)+8,0)));
@@ -106,7 +108,7 @@ fn loop_code(id: Int,init: Bytes,c: Bytes,step: Bytes,t:Int) -> Bytes {
 pub fn call_code(id: Int,n: Int) -> Bytes {
     let guard: Bytes = byte_concat(bytes(0xdf8100f1830000543f01009120008052e0011fd68b0000b5),bytes(0x3f01009120008052e0011fd66b0500d1ce050091));
     let target: Bytes = byte_concat(byte_push(bytes(0x8d),1+(id-1)*4),bytes(0x40b98d010d8ba0013fd6ce0500d1));
-    let cleanup: Bytes = if n==0 { bytes(0x) } else { byte_concat(byte_push(byte_push(bytes(0xff),if n==4 {3} else {n*64+3}),if n==4 {1} else {0}),bytes(0x91)) };
+    let cleanup: Bytes = if n==0 { bytes(0x) } else { byte_concat(byte_push(byte_push(bytes(0xff),n*64+3-div256(n*64)*256),div256(n*64)),bytes(0x91)) };
     byte_concat(guard,byte_concat(target,byte_concat(cleanup,bytes(0xe00f1ff8))))
 }
 fn collect_args(s: Bytes,n: Int) -> Bytes {

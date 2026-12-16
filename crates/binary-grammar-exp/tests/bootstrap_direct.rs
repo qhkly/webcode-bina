@@ -831,11 +831,12 @@ fn direct_compiler_three_generations() -> Result<(),String> {
             {
                 use binary_grammar_exp::native_compiler::NativeCompiler;
                 use std::collections::BTreeSet;
-                let leaves=BTreeSet::from(["lexer".to_owned(),"output".to_owned()]);
+                let leaves=BTreeSet::from(["lexer".to_owned(),"output".to_owned(),"types".to_owned(),"globals".to_owned(),"syntax".to_owned()]);
                 let mut native=NativeCompiler::build(&native_policy,&mut store,&lock,"app",&leaves,&root)?;
                 let mut source_count=0;
                 let mut lexer_calls=0u64;
                 let mut writer_calls=0u64;
+                let mut stage_calls=std::collections::BTreeMap::new();
                 let mut sources=vec![
                     ("int".to_owned(),"fn main()->Int{let x:Int=40;x+2}".to_owned()),
                     ("bytes".to_owned(),"fn main()->Bytes{while b:Bytes=bytes(0x);byte_len(b)<4{byte_push(b,255)}}".to_owned()),
@@ -852,12 +853,15 @@ fn direct_compiler_three_generations() -> Result<(),String> {
                     let write=native.calls().get(&("output".to_owned(),"package_record".to_owned())).copied().unwrap_or(0);
                     assert!(lex>0&&write>0,"native pipeline {name} did not execute both leaves");
                     lexer_calls+=lex;writer_calls+=write;source_count+=1;
+                    for (key,count) in native.calls(){*stage_calls.entry(key.clone()).or_insert(0u64)+=count;}
                 }
                 for source in ["fn main()->Int{true}","fn main()->Int{@}","fn main()->Int{missing}"] {
                     assert!(native.compile(source).is_err(),"native pipeline accepted {source}");
                 }
                 assert_eq!(native.compile("fn main()->Int{42}")?,compiler::compile_source_direct(&current,"fn main()->Int{42}")?);
                 println!("native compiler pipeline: {source_count} byte-identical packages, {lexer_calls} lexer calls, {writer_calls} writer calls");
+                println!("native compiler pipeline calls: {stage_calls:?}");
+                for (leaf,export) in [("types","result_type"),("globals","globals_resume"),("syntax","parse_expression_v6"),("syntax","parse_signature")] { assert!(stage_calls.get(&(leaf.to_owned(),export.to_owned())).copied().unwrap_or(0)>0,"native export not exercised: {leaf}.{export}"); }
                 // Replace the exact locked lexer package with a compatible
                 // signature that traps natively. The native path must fail,
                 // kill that runner and refuse a second invocation.

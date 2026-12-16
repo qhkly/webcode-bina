@@ -22,7 +22,7 @@ fn header(p: Bytes,s: Bytes) -> Bytes {
     let id: Int=byte_len(s)-1;
     if i+10>byte_len(p) || byte_at(p,i)!=id || byte_slice(p,i+1,i+8)!=bytes(0x00000000000000) { bytes(0x) } else {
         let n: Int=byte_at(p,i+8);
-        if n>4 || i+10+n*9>byte_len(p) || params_ok(p,i+9,n)==false { bytes(0x) } else {
+        if n>8 || i+10+n*9>byte_len(p) || params_ok(p,i+9,n)==false { bytes(0x) } else {
             byte_concat(body.word(i+10+n*9),byte_push(byte_slice(s,2,byte_len(s)),n))
         }
     }
@@ -74,10 +74,10 @@ fn entry_code(id:Int)->Bytes {
     byte_concat(byte_concat(bytes(0xe10000b4230040f97f4040f188000054e10f1ff8e20f1ff8),bytes(0x040000143f01009120008052e0011fd6)),body.call_code(id,2))
 }
 fn prepare(p:Bytes,entry:Int)->Bytes {
-    if byte_len(p)<=20 || byte_len(p)>8192 { bytes(0x) } else {
+    if byte_len(p)<=20 || byte_len(p)>16384 { bytes(0x) } else {
         let n:Int=byte_at(p,8);
         let exports:Int=byte_at(p,16);
-        if n>16 || exports>16 || byte_slice(p,0,8)!=bytes(0x42494e4149523031) || byte_slice(p,9,16)!=bytes(0x00000000000000) || byte_slice(p,17,20)!=bytes(0x000000) || (entry==0 && exports!=0) || entry<0 || entry>n { bytes(0x) } else {
+        if n>24 || exports>24 || byte_slice(p,0,8)!=bytes(0x42494e4149523031) || byte_slice(p,9,16)!=bytes(0x00000000000000) || byte_slice(p,17,20)!=bytes(0x000000) || (entry==0 && exports!=0) || entry<0 || entry>n { bytes(0x) } else {
             let h:Bytes=while s:Bytes=body.word(20);byte_len(s)>0 && byte_len(s)<n+2 {header(p,s)};
             if byte_len(h)!=n+2 {bytes(0x)}else{
                 let pos:Int=export_end(p,body.read16(h,0),exports);
@@ -133,5 +133,5 @@ pub fn emit_export_append(h:Bytes,s:Bytes,scan:Bytes,lower:Bytes)->Bytes {
     }
 }
 pub fn emit_export_finish(p:Bytes,s:Bytes,id:Int)->Bytes { if id<1{bytes(0x)}else{finish(p,s,id,bytes(0x))} }
-pub fn emit_export_finish_abi(p:Bytes,s:Bytes,id:Int,sig:Bytes)->Bytes { if id<1 || byte_len(sig)<1 || byte_len(sig)>5{bytes(0x)}else{finish(p,s,id,sig)} }
+pub fn emit_export_finish_abi(p:Bytes,s:Bytes,id:Int,sig:Bytes)->Bytes { if id<1 || byte_len(sig)<1 || byte_len(sig)>9{bytes(0x)}else{finish(p,s,id,sig)} }
 fn main() -> Bytes { emit_arm64(byte_concat(bytes(0x42494e4149523031000000000000000000000000002a0000),bytes(0x0000000000))) }

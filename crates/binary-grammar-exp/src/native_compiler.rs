@@ -66,10 +66,10 @@ const RUNNER: &str = r#"
 #include <stdio.h>
 #include <stddef.h>
 typedef int (*entry)(uint64_t*,uint64_t,const uint64_t*);
-typedef struct { entry fn; unsigned n; unsigned types[4]; unsigned result; } binding;
+typedef struct { entry fn; unsigned n; unsigned types[8]; unsigned result; } binding;
 static int read64(uint64_t *v){return fread(v,1,8,stdin)==8;}
 static int write64(uint64_t v){return fwrite(&v,1,8,stdout)==8;}
-static uint64_t in[4][8193], out[8193], args[4];
+static uint64_t in[8][8193], out[8193], args[8];
 static int serve(const binding *bindings,size_t n){
     uint64_t id;
     while(read64(&id)){
@@ -138,7 +138,14 @@ impl NativeLeaves {
             let pkg = packages
                 .get(&import.alias)
                 .ok_or("native leaf package absent")?;
-            let code = compiler::emit_arm64_export(policy, pkg, &import.name)?;
+            let code = compiler::emit_arm64_export(policy, pkg, &import.name).map_err(|e| {
+                format!(
+                    "native {}.{} ({} bytes): {e}",
+                    import.alias,
+                    import.name,
+                    pkg.len()
+                )
+            })?;
             let prefix = if cfg!(target_os = "macos") { "_" } else { "" };
             let symbol = format!("bina_native_leaf_{i}");
             asm.push_str(&format!(
@@ -158,17 +165,18 @@ impl NativeLeaves {
             c.push_str(&format!(
                 "extern int {symbol}(uint64_t*,uint64_t,const uint64_t*);\n"
             ));
-            let mut types = [0u8; 4];
+            let mut types = [0u8; 8];
             for (j, t) in import.parameters.iter().enumerate() {
                 types[j] = ty_tag(*t);
             }
             table.push_str(&format!(
-                "{{{symbol},{},{{{},{},{},{}}},{}}},\n",
+                "{{{symbol},{},{{{}}},{}}},\n",
                 import.parameters.len(),
-                types[0],
-                types[1],
-                types[2],
-                types[3],
+                types
+                    .iter()
+                    .map(u8::to_string)
+                    .collect::<Vec<_>>()
+                    .join(","),
                 ty_tag(import.returns)
             ));
             bindings.insert(
@@ -279,7 +287,7 @@ impl HostImports for NativeLeaves {
         }
         let key = (import.alias.clone(), import.name.clone());
         let binding = self.bindings.get(&key).ok_or("ungranted native leaf")?;
-        if binding.import != *import || args.len() != import.parameters.len() || args.len() > 4 {
+        if binding.import != *import || args.len() != import.parameters.len() || args.len() > 8 {
             return Err("native leaf signature mismatch".into());
         }
         let index = binding.index;

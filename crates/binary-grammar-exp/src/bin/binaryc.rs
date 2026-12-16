@@ -87,6 +87,16 @@ fn cli() -> R<()> {
         println!("compiled prepared native checked package {output}");
         return Ok(());
     }
+    if a[0] == "bootstrap-native-app-image" {
+        let [_, emitter, scratch, input, export, output] = a.as_slice() else {
+            return Err("usage: bina bootstrap-native-app-image <emitter-dir> <scratch-dir> <input.bpk> <export> <new.image>".into());
+        };
+        binary_grammar_exp::bootstrap::build_native_application_image(
+            Path::new(emitter), Path::new(scratch), Path::new(input), export, Path::new(output),
+        )?;
+        println!("built trusted native application image {output}");
+        return Ok(());
+    }
     if a[0] == "bootstrap-native-compile" {
         let [_, compiler, emitter, scratch, input, output] = a.as_slice() else {
             return Err("usage: bina bootstrap-native-compile <compiler-dir> <emitter-dir> <scratch-dir> <source.bina> <new.bpk>".into());

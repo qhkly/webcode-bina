@@ -55,7 +55,7 @@ fn persisted_native_compiler_cli() -> Result<(), String> {
             .len(),
         5
     );
-    let code = "fn main()->Int{let x:Int=40;x+2}";
+    let code = "pub fn answer(x:Int)->Int{x+2} fn main()->Int{let x:Int=40;answer(x)}";
     fs::write(&sample, code).unwrap();
     let result = invoke(&[
         Path::new("bootstrap-native-compile"),
@@ -89,6 +89,36 @@ fn persisted_native_compiler_cli() -> Result<(), String> {
     ]);
     assert!(!result.status.success());
     assert_eq!(fs::read(&output).unwrap(), bytes);
+
+    // A checked application can be emitted and executed without rustc or clang.
+    let app_image = dir.join("app.image");
+    let build_app = |export: &str| invoke(&[
+        Path::new("bootstrap-native-app-image"), &emitter, &dir, &output,
+        Path::new(export), &app_image,
+    ]);
+    assert!(!build_app("missing").status.success());
+    assert!(!app_image.exists());
+    let result = build_app("answer");
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let image_bytes = fs::read(&app_image).unwrap();
+    assert!(!build_app("answer").status.success());
+    assert_eq!(fs::read(&app_image).unwrap(), image_bytes);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bina-native-runner"))
+        .arg("--trusted-image")
+        .arg(&app_image)
+        .env("PATH", &no_tools)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn().unwrap();
+    {
+        use std::io::Write;
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(&0u64.to_le_bytes()).unwrap();
+        input.write_all(&40u64.to_le_bytes()).unwrap();
+    }
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success());
+    assert_eq!(result.stdout, [0u64.to_le_bytes(), 42u64.to_le_bytes()].concat());
 
     // Each rebuild is a new process, reads only the immediately preceding
     // checked packages, and generates both compiler and emitter from source.

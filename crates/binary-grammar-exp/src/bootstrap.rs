@@ -204,6 +204,67 @@ pub fn compile_native_file(
     }
 }
 
+/// Emit a single exported function from a checked, closed BPK into a trusted
+/// ARM64 application image. The image runs via bina-native-runner without
+/// an external compiler or linker; it is not a standalone OS executable.
+pub fn build_native_application_image(
+    emitter_dir: &Path,
+    scratch: &Path,
+    input: &Path,
+    export: &str,
+    output: &Path,
+) -> R<()> {
+    #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+    {
+        use crate::{native_compiler::NativeEmitter, native_image::{self, Entry}};
+        if output.symlink_metadata().is_ok() {
+            return Err("output already exists".into());
+        }
+        let file = fs::File::open(input).map_err(|e| e.to_string())?;
+        if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+            return Err("expected regular checked package".into());
+        }
+        let mut package = Vec::new();
+        file.take(65535).read_to_end(&mut package).map_err(|e| e.to_string())?;
+        if package.len() > 65534 {
+            return Err("ARM64 export input budget".into());
+        }
+        let program = compiler::load_compiled_package(&package)?;
+        let signature = program.exports().into_iter()
+            .find(|signature| signature.name == export)
+            .ok_or("unknown ARM64 export")?;
+        if signature.parameters.len() > 8 {
+            return Err("unsupported ARM64 export signature".into());
+        }
+        let lock = PackageLock::read(&emitter_dir.join("bina.lock"))?;
+        let mut store = PackageStore::open(&emitter_dir.join("cache"))?;
+        let policy = store.link(&lock, None, "app")?;
+        let mut emitter = NativeEmitter::build(&policy, scratch)?;
+        let code = emitter.emit(&package, export, false)?;
+        let tag = |t| match t {
+            compiler::Ty::Int => 0,
+            compiler::Ty::Bool => 1,
+            compiler::Ty::Bytes => 2,
+        };
+        let mut types = [0; 8];
+        for (slot, ty) in types.iter_mut().zip(&signature.parameters) {
+            *slot = tag(*ty);
+        }
+        let image = native_image::encode(&[Entry {
+            arity: signature.parameters.len() as u8,
+            types,
+            result: tag(signature.returns),
+            code,
+        }])?;
+        packages::write_new(output, &image).map_err(|e| e.to_string())
+    }
+    #[cfg(not(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))))]
+    {
+        let _ = (emitter_dir, scratch, input, export, output);
+        Err("native application image requires ARM64 macOS or Linux".into())
+    }
+}
+
 /// Rebuild both checked distributions using the preceding native compiler.
 /// Publish locks only after the new native generation compiles a probe.
 pub fn rebuild_native(

@@ -38,6 +38,7 @@ pub mod native_package;
 pub mod native_compiler;
 #[doc(hidden)]
 pub mod native_image;
+pub mod macho_exit;
 
 /// Bounded byte transfers for the stage-0 trusted host.
 pub mod host_io;

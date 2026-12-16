@@ -1545,3 +1545,40 @@ native code, not a sandbox. This removes Clang from native compiler
 preparation, rebuild and execution, not from building the Rust host itself
 or from the separate legacy application-native linking path.
 ARM64 macOS is the tested platform; Linux still needs independent validation.
+
+### Standalone macOS ARM64 scalar applications (experimental)
+
+```sh
+bina bootstrap-native-compile compiler-dir emitter-dir scratch-dir app.bina app.bpk
+bina bootstrap-native-app-image emitter-dir scratch-dir app.bpk app app.image
+bina bootstrap-native-app-executable --trust-native app.image app
+./app
+echo $?
+```
+
+Use a closed checked module with a zero-argument exported function such as
+`pub fn app()->Int{40+2}` and a normal `fn main()->Int{app()}`.
+The native Bina emitter produces the machine instructions; the current Rust
+packager writes the Mach-O header, entry trampoline and SHA-256 ad-hoc code
+signature directly. It does not invoke rustc, clang, ld or codesign.
+The resulting executable needs macOS and its system dynamic loader, not the
+Bina CLI, Rust runner, source, checked package or image. The OS exit status
+is the low eight bits of the scalar result (native failure uses 125).
+This is not a general-purpose application ABI, an external distribution
+signature, a sandbox, or a fully self-hosted compiler. Only trusted local
+images may be packaged. Other export signatures and output replacement
+are rejected.
+
+The CLI regression compiles real Bina source with an internal function call,
+emits its native image and packages it with an empty PATH; after moving
+only the executable to an empty directory and deleting the image, the
+OS process returns exit status 42. The Mach-O container and signature
+still need to be implemented in Bina itself; file I/O, full application
+entry points and other platforms remain separate acceptance gates.
+
+Format references: Apple's Mach-O loader definitions
+(https://github.com/apple-oss-distributions/xnu/blob/main/EXTERNAL_HEADERS/mach-o/loader.h);
+macOS 26 minimal dyld/16 KiB layout observations
+(https://github.com/badoriie/arm64-macho-from-scratch).
+The implementation was independently written and verified against a local
+Apple linker fixture and real process execution.

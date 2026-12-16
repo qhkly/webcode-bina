@@ -1,0 +1,251 @@
+//! Minimal ARM64 macOS executable for a trusted, closed scalar export.
+//! No linker, assembler, external signer, or Bina runner at execution time.
+//! The generated program returns the low eight bits through the OS exit status.
+use crate::native_image::{self, Entry};
+use sha2::{Digest, Sha256};
+
+const PAGE: usize = 16384;
+const ENTRY_OFFSET: usize = 1024;
+const BASE: u64 = 0x1_0000_0000;
+fn u32le(b: &mut Vec<u8>, v: u32) {
+    b.extend(v.to_le_bytes());
+}
+fn u64le(b: &mut Vec<u8>, v: u64) {
+    b.extend(v.to_le_bytes());
+}
+fn u32be(b: &mut Vec<u8>, v: u32) {
+    b.extend(v.to_be_bytes());
+}
+fn u64be(b: &mut Vec<u8>, v: u64) {
+    b.extend(v.to_be_bytes());
+}
+fn name(b: &mut Vec<u8>, n: &str) {
+    b.extend(n.as_bytes());
+    b.resize(b.len() + 16 - n.len(), 0);
+}
+fn segment(
+    b: &mut Vec<u8>,
+    n: &str,
+    addr: u64,
+    vm: u64,
+    off: u64,
+    size: u64,
+    prot: u32,
+    sections: u32,
+) {
+    u32le(b, 0x19);
+    u32le(b, 72 + 80 * sections);
+    name(b, n);
+    for v in [addr, vm, off, size] {
+        u64le(b, v);
+    }
+    for v in [prot, prot, sections, 0] {
+        u32le(b, v);
+    }
+}
+fn signature(code: &[u8]) -> Vec<u8> {
+    let ident = b"bina-exit\0";
+    let hashes = code.chunks(4096).len() as u32;
+    let hash_off = 88 + ident.len() as u32;
+    let cd_len = hash_off + hashes * 32;
+    let mut b = Vec::new();
+    for v in [
+        0xfade0cc0,
+        20 + cd_len,
+        1,
+        0,
+        20,
+        0xfade0c02,
+        cd_len,
+        0x20400,
+        0x20002,
+        hash_off,
+        88,
+        0,
+        hashes,
+        code.len() as u32,
+    ] {
+        u32be(&mut b, v);
+    }
+    b.extend([32, 2, 0, 12]);
+    for _ in 0..4 {
+        u32be(&mut b, 0);
+    }
+    // codeLimit64, execSegBase, execSegLimit, execSegFlags
+    // The first two zero words above are spare2 and scatterOffset;
+    // the next two are teamOffset and spare3.
+    u64be(&mut b, 0);
+    u64be(&mut b, 0);
+    u64be(&mut b, code.len() as u64);
+    u64be(&mut b, 1);
+    debug_assert_eq!(b.len(), 20 + 88);
+    b.extend(ident);
+    for page in code.chunks(4096) {
+        b.extend(Sha256::digest(page));
+    }
+    b.resize((b.len() + 15) & !15, 0);
+    b
+}
+
+pub fn from_image(image: &[u8]) -> Result<Vec<u8>, String> {
+    let entries = native_image::decode(image)?;
+    let [Entry {
+        arity: 0,
+        result: 0 | 1,
+        code,
+        ..
+    }] = entries.as_slice()
+    else {
+        return Err("executable requires exactly one zero-argument Int or Bool export".into());
+    };
+    // Call the Bina-generated function using its checked native ABI.
+    // On success exit with its scalar result; on native failure exit 125.
+    let trampoline: [u32; 12] = [
+        0xd10083ff, 0x910003e0, 0xd2800101, 0x910043e2, 0x94000008, 0x350000a0, 0xf94003e0,
+        0xd2800030, 0xd4001001, 0xd4200000, 0xd2800fa0, 0x17fffffc,
+    ];
+    let code_len = trampoline.len() * 4 + code.len();
+    let text_size = (ENTRY_OFFSET + code_len + PAGE - 1) & !(PAGE - 1);
+    let sig_size = signature(&vec![0; text_size]).len();
+    let mut c = Vec::new();
+    segment(&mut c, "__PAGEZERO", 0, BASE, 0, 0, 0, 0);
+    segment(
+        &mut c,
+        "__TEXT",
+        BASE,
+        text_size as u64,
+        0,
+        text_size as u64,
+        5,
+        1,
+    );
+    name(&mut c, "__text");
+    name(&mut c, "__TEXT");
+    u64le(&mut c, BASE + ENTRY_OFFSET as u64);
+    u64le(&mut c, code_len as u64);
+    for v in [ENTRY_OFFSET as u32, 2, 0, 0, 0x80000400, 0, 0, 0] {
+        u32le(&mut c, v);
+    }
+    segment(
+        &mut c,
+        "__LINKEDIT",
+        BASE + text_size as u64,
+        ((sig_size + PAGE - 1) & !(PAGE - 1)) as u64,
+        text_size as u64,
+        sig_size as u64,
+        1,
+        0,
+    );
+    // LC_LOAD_DYLINKER, LC_BUILD_VERSION, LC_MAIN, LC_CODE_SIGNATURE.
+    for v in [0xe, 32, 12] {
+        u32le(&mut c, v);
+    }
+    c.extend(b"/usr/lib/dyld\0");
+    c.resize(c.len() + 6, 0);
+    for v in [0x32, 24, 1, 0x000b0000, 0x000b0000, 0] {
+        u32le(&mut c, v);
+    }
+    u32le(&mut c, 0x80000028);
+    u32le(&mut c, 24);
+    u64le(&mut c, ENTRY_OFFSET as u64);
+    u64le(&mut c, 0);
+    for v in [0x1d, 16, text_size as u32, sig_size as u32] {
+        u32le(&mut c, v);
+    }
+    let mut b = Vec::new();
+    for v in [
+        0xfeedfacf,
+        0x0100000c,
+        0,
+        2,
+        7,
+        c.len() as u32,
+        0x00200085,
+        0,
+    ] {
+        u32le(&mut b, v);
+    }
+    b.extend(c);
+    b.resize(ENTRY_OFFSET, 0);
+    for op in trampoline {
+        u32le(&mut b, op);
+    }
+    b.extend(code);
+    b.resize(text_size, 0);
+    b.extend(signature(&b));
+    Ok(b)
+}
+
+/// Publish a trusted native image as an executable without overwriting files.
+pub fn write_executable(input: &std::path::Path, output: &std::path::Path) -> Result<(), String> {
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    {
+        use std::{fs::File, io::Read};
+        let file = File::open(input).map_err(|e| e.to_string())?;
+        if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+            return Err("expected regular native image".into());
+        }
+        let mut image = Vec::new();
+        file.take(native_image::MAX_IMAGE as u64 + 1)
+            .read_to_end(&mut image)
+            .map_err(|e| e.to_string())?;
+        if image.len() > native_image::MAX_IMAGE {
+            return Err("native image size limit".into());
+        }
+        crate::packages::write_new_executable(output, &from_image(&image)?)
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+    {
+        let _ = (input, output);
+        Err("executable generation currently requires ARM64 macOS".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_non_scalar_or_nonzero_arity() {
+        for (arity, result) in [(1, 0), (0, 2)] {
+            let image = native_image::encode(&[Entry {
+                arity,
+                result,
+                types: [0; 8],
+                code: vec![0; 4],
+            }])
+            .unwrap();
+            assert!(from_image(&image).is_err());
+        }
+    }
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    #[test]
+    fn executes_without_runner_or_tools() {
+        use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+        // ABI fixture: mov x3,#42; str x3,[x0]; mov w0,#0; ret.
+        let code = [0xd2800543u32, 0xf9000003, 0x52800000, 0xd65f03c0]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let image = native_image::encode(&[Entry {
+            arity: 0,
+            result: 0,
+            types: [0; 8],
+            code,
+        }])
+        .unwrap();
+        let path = std::env::temp_dir().join(format!("bina-macho-test-{}", std::process::id()));
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        use std::io::Write;
+        f.write_all(&from_image(&image).unwrap()).unwrap();
+        drop(f);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let result = Command::new(&path).env("PATH", "").status();
+        let _ = fs::remove_file(path);
+        assert_eq!(result.unwrap().code(), Some(42));
+    }
+}

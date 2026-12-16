@@ -55,7 +55,7 @@ fn persisted_native_compiler_cli() -> Result<(), String> {
             .len(),
         5
     );
-    let code = "pub fn answer(x:Int)->Int{x+2} fn main()->Int{let x:Int=40;answer(x)}";
+    let code = "pub fn answer(x:Int)->Int{x+2} pub fn app()->Int{answer(40)} fn main()->Int{let x:Int=40;answer(x)}";
     fs::write(&sample, code).unwrap();
     let result = invoke(&[
         Path::new("bootstrap-native-compile"),
@@ -119,6 +119,34 @@ fn persisted_native_compiler_cli() -> Result<(), String> {
     let result = child.wait_with_output().unwrap();
     assert!(result.status.success());
     assert_eq!(result.stdout, [0u64.to_le_bytes(), 42u64.to_le_bytes()].concat());
+
+    #[cfg(target_os = "macos")]
+    {
+        let scalar_image = dir.join("scalar.image");
+        let result = invoke(&[Path::new("bootstrap-native-app-image"), &emitter, &dir, &output, Path::new("app"), &scalar_image]);
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let exe = dir.join("standalone");
+        let bad = invoke(&[Path::new("bootstrap-native-app-executable"), Path::new("--trust-native"), &app_image, &exe]);
+        assert!(!bad.status.success());
+        assert!(!exe.exists());
+        let bad = invoke(&[Path::new("bootstrap-native-app-executable"), Path::new("--no-trust"), &scalar_image, &exe]);
+        assert!(!bad.status.success());
+        assert!(!exe.exists());
+        let args = [Path::new("bootstrap-native-app-executable"), Path::new("--trust-native"), &scalar_image, &exe];
+        let result = invoke(&args);
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let standalone = fs::read(&exe).unwrap();
+        assert!(!invoke(&args).status.success());
+        assert_eq!(fs::read(&exe).unwrap(), standalone);
+        // Copy just the executable into an empty directory and remove its image.
+        let alone = dir.join("alone");
+        fs::create_dir(&alone).unwrap();
+        let copy = alone.join("app");
+        fs::rename(&exe, &copy).unwrap();
+        fs::remove_file(&scalar_image).unwrap();
+        let status = Command::new(&copy).current_dir(&alone).env_clear().env("PATH", &no_tools).status().unwrap();
+        assert_eq!(status.code(), Some(42));
+    }
 
     // Each rebuild is a new process, reads only the immediately preceding
     // checked packages, and generates both compiler and emitter from source.

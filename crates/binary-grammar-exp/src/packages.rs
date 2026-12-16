@@ -633,6 +633,14 @@ pub fn compile_ir_source_file(source: &Path, dest: &Path) -> R<()> {
     write_new(dest, &bytes).map_err(|e| e.to_string())
 }
 pub(crate) fn write_new(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_new_with(dest, bytes, |_| Ok(()))
+}
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) fn write_new_executable(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    write_new_with(dest, bytes, |file| file.set_permissions(fs::Permissions::from_mode(0o700)))
+}
+fn write_new_with(dest: &Path, bytes: &[u8], prepare: impl FnOnce(&File) -> std::io::Result<()>) -> std::io::Result<()> {
     let parent = dest
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -651,6 +659,7 @@ pub(crate) fn write_new(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
     };
     let result = (|| -> std::io::Result<()> {
         file.write_all(bytes)?;
+        prepare(&file)?;
         file.sync_all()?;
         drop(file);
         fs::hard_link(&temp, dest)?;

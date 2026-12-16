@@ -42,6 +42,27 @@ fn cli() -> R<()> {
         println!("built checked compiler {}", a.last().unwrap());
         return Ok(());
     }
+    if a[0] == "bootstrap-emitter" {
+        let [_, sources, previous, output] = a.as_slice() else {
+            return Err("usage: bina bootstrap-emitter <source-dir> <compiler-dir> <new-dir>".into());
+        };
+        binary_grammar_exp::bootstrap::build_emitter(
+            Path::new(sources), Path::new(previous), Path::new(output),
+        )?;
+        println!("built checked emitter {output}");
+        return Ok(());
+    }
+    if a[0] == "bootstrap-native-compile" {
+        let [_, compiler, emitter, scratch, input, output] = a.as_slice() else {
+            return Err("usage: bina bootstrap-native-compile <compiler-dir> <emitter-dir> <scratch-dir> <source.bina> <new.bpk>".into());
+        };
+        binary_grammar_exp::bootstrap::compile_native_file(
+            Path::new(compiler), Path::new(emitter), Path::new(scratch),
+            Path::new(input), Path::new(output),
+        )?;
+        println!("compiled native checked package {output}");
+        return Ok(());
+    }
     if a[0] == "run-io" {
         if a.len() != 4 {
             return Err("usage: bina run-io <program.bpk> <input-file> <new-output-file>".into());

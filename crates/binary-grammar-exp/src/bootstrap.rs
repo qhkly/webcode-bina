@@ -113,3 +113,87 @@ pub fn build_compiler(sources: &Path, dest: &Path, mode: BootstrapMode<'_>) -> R
         .map_err(|e| e.to_string())?;
     Ok(())
 }
+
+/// Construct a persisted ARM64 emitter distribution using a checked Bina
+/// compiler. The reference compiler is not used to compile emitter sources.
+pub fn build_emitter(sources: &Path, previous: &Path, dest: &Path) -> R<()> {
+    let modules = [
+        ("mem", "native_arm64_bytes.bina"),
+        ("scan", "native_arm64_scan.bina"),
+        ("body", "native_arm64_body.bina"),
+        ("abi", "native_arm64_abi.bina"),
+        ("driver", "native_arm64.bina"),
+    ];
+    let sources = modules
+        .iter()
+        .map(|(name, file)| Ok((*name, source(&sources.join(file))?)))
+        .collect::<R<Vec<_>>>()?;
+    let lock = PackageLock::read(&previous.join("bina.lock"))?;
+    let mut previous_store = PackageStore::open(&previous.join("cache"))?;
+    let previous = previous_store.link(&lock, None, "app")?;
+
+    fs::create_dir(dest).map_err(|e| format!("new emitter directory: {e}"))?;
+    let mut store = PackageStore::open(&dest.join("cache"))?;
+    let mut spec = String::from("BINA-LOCK 1\n");
+    for (name, code) in sources {
+        let bytes = compiler::compile_source_direct(&previous, &code)
+            .map_err(|e| format!("{name}: {e}"))?;
+        let artifact = dest.join(format!("{name}.bpk"));
+        packages::write_new(&artifact, &bytes).map_err(|e| e.to_string())?;
+        let digest = store.publish(&artifact)?;
+        fs::remove_file(&artifact).map_err(|e| e.to_string())?;
+        spec.push_str(&format!("package {name} {name} 1.0.0 {digest}\n"));
+    }
+    spec.push_str("root app driver\ndep driver body body\ndep driver mem mem\ndep driver abi abi\ndep abi body body\ndep body scan scan\ndep body mem mem\n");
+    let lock = PackageLock::parse(&spec)?;
+    let policy = store.link(&lock, None, "app")?;
+    let probe =
+        compiler::compile_source_direct(&previous, "pub fn f(x:Int)->Int{x+42} fn main()->Int{0}")?;
+    if compiler::emit_arm64_export(&policy, &probe, "f")?.is_empty() {
+        return Err("emitter probe produced no machine code".into());
+    }
+    packages::write_new(&dest.join("bina.lock"), lock.encode()?.as_bytes())
+        .map_err(|e| e.to_string())
+}
+
+/// Compile a source file with all compiler stages executing natively. Only
+/// persisted checked distributions are required; no compiler/emitter source
+/// or reference compilation is used. The output must not already exist.
+pub fn compile_native_file(
+    compiler_dir: &Path,
+    emitter_dir: &Path,
+    scratch: &Path,
+    input: &Path,
+    output: &Path,
+) -> R<()> {
+    #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+    {
+        use crate::native_compiler::{NativeCompiler, NativeEmitter};
+        let code = source(input)?;
+        if output.symlink_metadata().is_ok() {
+            return Err("output already exists".into());
+        }
+        let emitter_lock = PackageLock::read(&emitter_dir.join("bina.lock"))?;
+        let mut emitter_store = PackageStore::open(&emitter_dir.join("cache"))?;
+        let policy = emitter_store.link(&emitter_lock, None, "app")?;
+        let lock = PackageLock::read(&compiler_dir.join("bina.lock"))?;
+        let mut store = PackageStore::open(&compiler_dir.join("cache"))?;
+        let instances = lock.packages.keys().cloned().collect();
+        let mut emitter = NativeEmitter::build(&policy, scratch)?;
+        let mut native = NativeCompiler::build_with_native_emitter(
+            &mut emitter,
+            &mut store,
+            &lock,
+            "app",
+            &instances,
+            scratch,
+        )?;
+        let bytes = native.compile(&code)?;
+        packages::write_new(output, &bytes).map_err(|e| e.to_string())
+    }
+    #[cfg(not(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))))]
+    {
+        let _ = (compiler_dir, emitter_dir, scratch, input, output);
+        Err("native compiler requires ARM64 macOS or Linux".into())
+    }
+}

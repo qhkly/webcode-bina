@@ -1455,6 +1455,31 @@ architecture. It is not yet a standalone, distributable compiler
 toolchain: the initial trusted seed, Rust checked loader/linker and
 bounded scheduler, C ABI marshalling runner, and clang assembly/link
 step remain. The three legacy compatibility modules are not executed
-in this workload. Public CLI integration, independent persisted
-native generations, shared code across entry units, other architectures,
+in this workload. Standalone native CLI integration, independent persisted
+native machine-code generations, shared code across entry units, other architectures,
 native host effects and the standalone runtime remain future work.
+
+### Persisted compiler and emitter CLI (ARM64 preview)
+
+A checked compiler distribution can now produce a separately persisted
+ARM64 emitter distribution. Both distributions consist of a content-addressed
+cache and a lock file, which is published only after the emitter probe passes.
+
+```sh
+bina bootstrap-seed examples/bootstrap stage-0
+bina bootstrap-rebuild examples/bootstrap stage-0 stage-1
+bina bootstrap-emitter examples/bootstrap stage-1 emitter
+mkdir scratch
+bina bootstrap-native-compile stage-1 emitter scratch sample.bina sample.bpk
+```
+
+The final command takes only the two checked distributions, an existing
+scratch directory and the application source; it needs neither compiler
+nor emitter source files. It prepares native entry units with the checked
+Bina emitter and uses native execution for every active compiler stage.
+It refuses existing output files and never silently falls back to interpreted
+compiler stages. The resulting .bpk remains a checked package, not a standalone
+executable. The initial emitter preparation, Rust loader and bounded
+scheduler, and clang are still trusted host dependencies. The native
+compile command is restricted to ARM64 macOS/Linux; Linux requires
+independent platform verification.

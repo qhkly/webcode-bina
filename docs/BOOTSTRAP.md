@@ -1179,7 +1179,7 @@ slots. Canonical local IDs 1..64 map to eight-byte slots.
 A native Bytes value is a pointer to immutable storage containing an
 eight-byte length followed by the bytes. Literals are stored in inline
 read-only code data with position-independent addresses; control flow
-skips over that data. Constructed byte values use a single 64 KiB
+skips over that data. Constructed byte values in ordinary native exports use a single 64 KiB
 stack-backed arena, reserved and touched in 4 KiB steps on entry.
 Objects are aligned to eight bytes; concatenation, append and slice
 allocate and copy without changing their operands.
@@ -1199,11 +1199,11 @@ Reference records preserve checked Bytes type information, including
 for comparisons and loop state. The arena and all frames are reclaimed
 on return or failure. No garbage collector or heap allocation is needed.
 
-The arena deliberately imposes an additional native resource bound:
+The ordinary arena deliberately imposes an additional native resource bound:
 allocation can still fail when simultaneous live operands and a new
 result exceed 64 KiB, even if the interpreter's individual 65536-byte
-value limit is not exceeded. Dynamic arena growth and a public Bytes
-ABI are not implemented. Length/index/slice bounds, byte values
+value limit is not exceeded. Dynamic arena growth is not implemented. The dedicated compiler runner
+can reserve a separate fixed 1 MiB arena, as described below. Length/index/slice bounds, byte values
 0..255, arena capacity and arithmetic overflow are checked before
 access or writes. Equality compares byte content, not addresses.
 
@@ -1332,83 +1332,91 @@ insufficient output capacity
 for every result, invalid input metadata and unchanged output on
 failure. The previous 96 native cases and 264 UTF-8 calls remain green.
 
-### Native modules in the actual compiler pipeline
+### Native modules and fully native direct compiler execution
 
 On ARM64 macOS and Linux, native_compiler::NativeCompiler::build
 accepts the trusted Bina emitter, compiler package store and lock, root
-alias, explicitly selected reachable non-root module instances, and a
-trusted scratch directory. The native selection must be dependency
-closed. The ordinary package linker resolves every import against its
-exact locked instance and validates signatures. Every selected instance,
+alias, explicitly selected reachable module instances, and a trusted
+scratch directory. The native selection must be dependency closed.
+The ordinary package linker resolves every import against its exact
+locked instance and validates signatures. Every selected instance,
 including dependencies used only by native code, must be an exact
-checked-IR BPK. Native module bodies are removed from the interpreted
-program. Only calls from interpreted modules to selected native modules
-become explicit typed host imports.
+checked-IR BPK.
 
-For a selected module with dependencies, the existing checked linker
-resolves its transitive dependency closure into a closed IR program.
-Each external entry is sliced to the functions reachable through its
-checked call graph, including lazy branches and recursive calls, and
-serialized as a canonical BPK that is independently checked again.
-The unused sample main is replaced with a constant. Calls between
-modules in that unit are local native calls, not host callbacks.
-Distinct locked instances retain distinct function identities.
-The implementation may duplicate a dependency's machine code across
-different external entry units; it does not yet share one native
-library body for each package instance. Closed leaf modules still
-use their original exact BPK directly.
+Partial selections omit the root; selected module bodies are removed
+from the interpreted program and only calls from interpreted modules
+to selected native modules become typed host imports. The previous
+mixed mode remains supported and is regression tested.
+
+Selecting the root requires selecting every reachable dependency.
+All seven direct-compiler root exports are validated for exact Bytes
+parameter/result signatures, and the checked linker resolves their
+dependency closures. The host scheduler dispatches scan_resume,
+qualify_resume, index_resume, globals_resume, function_resume,
+assemble_step and assemble_result directly to native entries.
+The native-root mode retains no interpreted Program and cannot
+fall back to its bodies. The same bounded scheduler checks continuation
+framing, progress, total steps, source and token limits, and independently
+validates the final BPK. Grammar, typing and emission decisions remain
+in the Bina code. The Rust host still provides package loading, linking,
+scheduling and I/O.
+
+For a selected module with dependencies, each external entry is sliced
+to the functions reachable through its checked call graph, including
+lazy branches and recursive calls. The closed IR unit is serialized
+as a canonical BPK and independently checked again. The unused sample
+main is replaced with a constant. Calls between modules in that unit
+are local native calls, not host callbacks. Distinct locked instances
+retain distinct function identities. The implementation may duplicate
+a dependency's machine code across different external entry units.
+Closed leaf modules use their original exact BPK directly.
 
 The Bina emitter generates each required export's machine instructions.
 Clang assembles and links these bytes with a small fixed C ABI
 marshalling runner in a private scratch directory. The native process
 is kept alive across invocations and communicates through bounded
-binary stdin/stdout messages. It accepts only the prepared export
-indices and typed arguments, returns scalar or copied Bytes values,
-and is terminated on a native trap or transport error. The Rust host
-uses safe I/O only and does not contain a lexer or writer implementation.
-The runner is not an OS security sandbox; the caller must trust the
-compiler packages, emitter, toolchain and scratch parent.
+binary stdin/stdout messages. It accepts only prepared export indices
+and typed arguments, returns scalar or copied Bytes values, and is
+terminated on a native trap or transport error. The Rust host uses safe
+I/O only. The runner is not an OS security sandbox; the caller must trust
+the compiler packages, emitter, toolchain and scratch parent.
 
-NativeCompiler::compile uses the same direct compiler scheduler and
-checked package validation as compile_source_direct. It grants the
-selected imports explicitly, retains the ordinary continuation limits,
-and adds a one-million boundary-call limit per compilation. Each
-native invocation has its own bounded call/loop fuel and arena. The
-default interpreter-only API is unchanged. This experimental mode is
-available through the library API, not yet the public CLI.
+A native-root invocation reserves a dedicated fixed 1 MiB stack-backed
+arena (256 pages of 4096 bytes, touched on entry), because the real
+compiler manipulates live source, token and IR buffers together. This
+does not change the 65536-byte language value limit, the existing
+per-invocation fuel or recursion bounds, or the ordinary 64 KiB native
+arena. The child must have sufficient stack space; failure does not
+trigger an interpreted fallback. Both modes retain a one-million
+boundary-call limit per compilation. The default interpreter-only
+API is unchanged. This is an experimental library API, not yet the
+public CLI.
 
-The third-generation acceptance test selects twelve locked instances:
-lexer, output, syntax, types, globals, calls, index, assemble, exports,
-declarations, lowering and functions. It recompiles all fourteen actual
-compiler sources plus four samples through the mixed native/interpreted
-pipeline. All eighteen packages remain byte-identical to the ordinary
-direct compiler's outputs. Five modules are observed at the native
-boundary: 49,375 lexer.scan, 189 globals.globals_resume, 1,537
-index.index_resume, 258 assemble.assemble_step, 18
-assemble.assemble_result, and 5,105 functions.function_resume calls.
-The 28,896-byte function compiler dependency unit exceeded the previous
-64-function limit. The indexed function-table load now encodes the
-high offset bits, supporting up to 128 functions without changing the
-Bytes representation or native execution arena. Calls to syntax,
-lowering, types, output and calls occur inside the native dependency
-units. Those modules were individually exercised in previous acceptance
-rounds. Ten active modules have therefore been exercised natively.
-The exports and declarations compatibility modules are selected but
-are not observed executing in this resumable workload.
+The third-generation acceptance test selects all fourteen locked
+compiler instances. All seven direct compiler stages run as native
+machine code. It recompiles all fourteen actual compiler sources plus
+four samples; all eighteen packages are byte-identical to the ordinary
+direct compiler's outputs. The root boundary counts are 4,760
+scan_resume, 1,548 qualify_resume, 1,537 index_resume, 189
+globals_resume, 5,105 function_resume, 258 assemble_step and 18
+assemble_result calls. All calls inside these entries are native.
+The active resumable pipeline, including the root driver, has exercised
+eleven modules; the legacy module, exports and declarations compatibility
+paths are selected and validated but are not executed by this workload.
 
-Invalid sources are rejected. A deliberately trapping lexer fails
-without fallback and the failed runner refuses subsequent compilation.
-A deliberately trapping parse_signature in the exact locked syntax
-dependency also propagates a native trap at index.index_resume;
-no separate parse_signature callback exists. A deliberately trapping
-result_type in the exact locked types dependency propagates a native
-trap at functions.function_resume, with no type-result host callback.
-Unreachable selections
-and selecting a module without all of its native dependencies are
-rejected.
+Invalid sources are rejected. A deliberately trapping lexer propagates
+a native trap at driver.scan_resume. Deliberately trapping
+parse_signature and result_type in exact locked dependencies propagate
+native traps at driver.index_resume and driver.function_resume.
+The failed runner refuses subsequent compilation. Missing selections,
+incomplete dependency closures and an incomplete native root are
+rejected. The partial native selection also recompiles a sample
+byte-identically, with native lexer and function compiler boundary calls.
 
-This demonstrates real static native linking of compiler dependency
-subgraphs, not yet a fully native self-hosting compiler. Larger
-compiler stages, sharing machine code across entries, larger runtime
-arenas, public CLI integration and a standalone native runtime remain
-future work.
+This demonstrates fully native execution of the active checked-package
+compilation pipeline, not a fully native self-hosting compiler
+toolchain. The Bina machine-code emitter still runs via the checked
+interpreter during preparation; the legacy compatibility paths,
+public CLI integration, native preparation of the emitter itself,
+sharing machine code across entries and a standalone native runtime
+remain future work.

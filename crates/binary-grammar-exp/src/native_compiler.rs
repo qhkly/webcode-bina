@@ -121,12 +121,12 @@ fn read_word(r: &mut impl Read) -> R<u64> {
 impl NativeLeaves {
     fn build(
         policy: &Program,
-        program: &Program,
-        packages: &BTreeMap<(String,String), Vec<u8>>,
+        imports: Vec<Import>,
+        packages: &BTreeMap<(String, String), Vec<u8>>,
         parent: &Path,
+        compiler_arena: bool,
     ) -> R<Self> {
         let scratch = Scratch::new(parent)?;
-        let imports = program.imports();
         if imports.is_empty() {
             return Err("no native compiler imports".into());
         }
@@ -136,9 +136,14 @@ impl NativeLeaves {
         let mut bindings = BTreeMap::new();
         for (i, import) in imports.into_iter().enumerate() {
             let pkg = packages
-                .get(&(import.alias.clone(),import.name.clone()))
+                .get(&(import.alias.clone(), import.name.clone()))
                 .ok_or("native leaf package absent")?;
-            let code = compiler::emit_arm64_export(policy, pkg, &import.name).map_err(|e| {
+            let code = (if compiler_arena {
+                compiler::emit_arm64_compiler_export(policy, pkg, &import.name)
+            } else {
+                compiler::emit_arm64_export(policy, pkg, &import.name)
+            })
+            .map_err(|e| {
                 format!(
                     "native {}.{} ({} bytes): {e}",
                     import.alias,
@@ -306,10 +311,16 @@ impl HostImports for NativeLeaves {
     }
 }
 
-/// Explicitly selected dependency-closed native compiler modules; all other
-/// modules execute checked Bina IR. Native modules have no IR fallback.
+enum CompilerMode {
+    Mixed(Program),
+    NativeRoot(String),
+}
+/// Explicitly selected dependency-closed native compiler modules.
+/// Selecting the root and every reachable dependency executes all seven
+/// direct compiler stages natively, without retaining an interpreted program.
+/// Partial selections execute other modules through checked Bina IR.
 pub struct NativeCompiler {
-    program: Program,
+    mode: CompilerMode,
     leaves: NativeLeaves,
 }
 impl NativeCompiler {
@@ -330,8 +341,28 @@ impl NativeCompiler {
             return Err("native compiler requires selected modules".into());
         }
         let (program, packages) = store.link_native_leaves(lock, None, root_alias, instances)?;
-        let leaves = NativeLeaves::build(emitter, &program, &packages, scratch_parent)?;
-        Ok(Self { program, leaves })
+        let root_id = lock.resolve(None, root_alias)?.to_owned();
+        let root = instances.contains(&root_id).then_some(root_id);
+        let imports = if let Some(root) = &root {
+            compiler::DIRECT_STAGES
+                .iter()
+                .map(|&(name, arity)| Import {
+                    alias: root.clone(),
+                    name: name.to_owned(),
+                    parameters: vec![Ty::Bytes; arity],
+                    returns: Ty::Bytes,
+                })
+                .collect()
+        } else {
+            program.imports()
+        };
+        let leaves =
+            NativeLeaves::build(emitter, imports, &packages, scratch_parent, root.is_some())?;
+        let mode = match root {
+            Some(root) => CompilerMode::NativeRoot(root),
+            None => CompilerMode::Mixed(program),
+        };
+        Ok(Self { mode, leaves })
     }
     pub fn compile(&mut self, source: &str) -> R<Vec<u8>> {
         self.leaves.calls.clear();
@@ -339,7 +370,27 @@ impl NativeCompiler {
         if self.leaves.failed {
             return Err("native runner unavailable after failure".into());
         }
-        compiler::compile_source_direct_with_host(&self.program, source, &mut self.leaves)
+        match &self.mode {
+            CompilerMode::NativeRoot(root) => {
+                compiler::compile_source_with_dispatch(source, &mut |name, args| {
+                    let arity = compiler::DIRECT_STAGES
+                        .iter()
+                        .find(|(stage, _)| *stage == name)
+                        .ok_or("unknown native compiler stage")?
+                        .1;
+                    let import = Import {
+                        alias: root.clone(),
+                        name: name.to_owned(),
+                        parameters: vec![Ty::Bytes; arity],
+                        returns: Ty::Bytes,
+                    };
+                    self.leaves.invoke(&import, args)
+                })
+            }
+            CompilerMode::Mixed(program) => {
+                compiler::compile_source_direct_with_host(program, source, &mut self.leaves)
+            }
+        }
     }
     pub fn calls(&self) -> &BTreeMap<(String, String), u64> {
         &self.leaves.calls

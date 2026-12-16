@@ -14,6 +14,7 @@ pub fn literal(p:Bytes,i:Int,n:Int)->Bytes {
     byte_concat(bytes(0x40000010),byte_concat(op,byte_concat(data,bytes(0xe00f1ff8))))
 }
 pub fn reserve()->Bytes { byte_concat(bytes(0xf1030091030280d2ff0740d1ff0300f9630400f1a1ffff54),bytes(0xf0030091)) }
+pub fn reserve_compiler()->Bytes { byte_concat(bytes(0xf1030091032080d2ff0740d1ff0300f9630400f1a1ffff54),bytes(0xf0030091)) }
 pub fn length()->Bytes { bytes(0xe00741f8000040f9e00f1ff8) }
 pub fn at()->Bytes { byte_concat(bytes(0xe10741f8e00741f8020040f93f0002eba200005400200091),bytes(0x00686138e00f1ff8040000143f01009120008052e0011fd6)) }
 pub fn concat()->Bytes { byte_concat(byte_concat(byte_concat(byte_concat(byte_concat(bytes(0xe10741f8e00741f8078440f82d8440f8e2000d8b5f4040f1),bytes(0xe8020054433c009163f07d920302038b7f0011eb48020054)),bytes(0xe40310aa820000f985200091f00303aaa70000b406144038)),bytes(0xa6140038e70400f1a1ffff54ad0000b426144038a6140038)),bytes(0xad0500f1a1ffff54e00304aae00f1ff8040000143f010091)),bytes(0x20008052e0011fd6)) }

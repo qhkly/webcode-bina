@@ -3,6 +3,8 @@
 mod bootstrap_lexer;
 mod compiled;
 mod direct;
+#[cfg(all(target_arch="aarch64",any(target_os="macos",target_os="linux")))]
+pub(crate) use direct::compile_source_with_dispatch;
 pub use direct::{compile_source_direct, compile_source_direct_with_host, MAX_SOURCE_BYTES};
 mod ir;
 mod lower;
@@ -414,6 +416,12 @@ pub(crate) fn native_export_unit(mut program:Program,name:&str)->R<Vec<u8>>{
     Ok(bytes)
 }
 
+pub(crate) const DIRECT_STAGES: &[(&str,usize)] = &[
+    ("scan_resume",2),("qualify_resume",2),("index_resume",2),
+    ("globals_resume",4),("function_resume",5),("assemble_step",5),
+    ("assemble_result",2),
+];
+
 pub const COMPILED_MAGIC: &[u8; 8] = b"BINAIR01";
 /// Versioned binary checked IR, not a source graph or a native Rust ABI.
 pub fn compile_package(program: &Program) -> R<Vec<u8>> {
@@ -450,7 +458,7 @@ pub fn emit_arm64_subset(policy: &Program, package: &[u8]) -> R<Vec<u8>> {
 /// that many bytes, and must remain readable for the complete invocation.
 /// Only trusted generated code may be executed; this is not a sandbox.
 pub fn emit_arm64_bytes_int_export(policy: &Program, package: &[u8], name: &str) -> R<Vec<u8>> {
-    emit_arm64_export_impl(policy,package,name,false)
+    emit_arm64_export_impl(policy,package,name,false,false)
 }
 
 /// Generate a closed module export with up to eight Int, Bool or Bytes arguments.
@@ -461,9 +469,13 @@ pub fn emit_arm64_bytes_int_export(policy: &Program, package: &[u8], name: &str)
 /// buffers must be valid, aligned, and out must not overlap inputs or args.
 /// Failure returns 1 without writing output. Trusted code only, not a sandbox.
 pub fn emit_arm64_export(policy: &Program, package: &[u8], name: &str) -> R<Vec<u8>> {
-    emit_arm64_export_impl(policy,package,name,true)
+    emit_arm64_export_impl(policy,package,name,true,false)
 }
-fn emit_arm64_export_impl(policy:&Program,package:&[u8],name:&str,general:bool)->R<Vec<u8>> {
+#[cfg(all(target_arch="aarch64",any(target_os="macos",target_os="linux")))]
+pub(crate) fn emit_arm64_compiler_export(policy:&Program,package:&[u8],name:&str)->R<Vec<u8>>{
+    emit_arm64_export_impl(policy,package,name,true,true)
+}
+fn emit_arm64_export_impl(policy:&Program,package:&[u8],name:&str,general:bool,compiler_arena:bool)->R<Vec<u8>> {
     if package.len()>65534 {return Err("ARM64 export input budget".into());}
     let program=load_compiled_package(package)?;
     if !program.0.imports.is_empty(){return Err("ARM64 export requires a closed module".into());}
@@ -525,7 +537,7 @@ fn emit_arm64_export_impl(policy:&Program,package:&[u8],name:&str,general:bool)-
     let mut layout=s.as_slice().to_vec();
     layout.extend(lengths);
     let sig=if general{signature}else{Vec::new()};
-    let result=policy.call_export("emit_export_prefix",&[input,Val::Bytes(Bytes::new(&layout)?),Val::Int(id),Val::Bytes(Bytes::new(&sig)?)])?;
+    let result=policy.call_export("emit_export_prefix",&[input,Val::Bytes(Bytes::new(&layout)?),Val::Int(id),Val::Bytes(Bytes::new(&sig)?),Val::Bool(compiler_arena)])?;
     match result{
         Val::Bytes(code) if !code.as_slice().is_empty() && code.as_slice().len()%4==0 && fragments.len()+code.as_slice().len()<=MAX_NATIVE_UNIT=>{
             let mut output=code.as_slice().to_vec();

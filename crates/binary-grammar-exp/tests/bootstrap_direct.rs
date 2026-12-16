@@ -831,10 +831,24 @@ fn direct_compiler_three_generations() -> Result<(),String> {
             {
                 use binary_grammar_exp::native_compiler::NativeCompiler;
                 use std::collections::BTreeSet;
-                let leaves=["lexer","output","types","globals","syntax","calls","index","exports","declarations","assemble","lowering","functions"].into_iter().map(str::to_owned).collect::<BTreeSet<_>>();
+                let leaves=["lexer","output","types","globals","syntax","calls","index","exports","declarations","assemble","lowering","functions","module","driver"].into_iter().map(str::to_owned).collect::<BTreeSet<_>>();
                 let mut native=NativeCompiler::build(&native_policy,&mut store,&lock,"app",&leaves,&root)?;
+                let mut partial=leaves.clone();
+                partial.remove("driver");
+                partial.remove("module");
+                let mut mixed=NativeCompiler::build(&native_policy,&mut store,&lock,"app",&partial,&root)?;
+                let small="fn main()->Int{let x:Int=40;x+2}";
+                assert_eq!(mixed.compile(small)?,compiler::compile_source_direct(&current,small)?);
+                assert!(mixed.calls().get(&("lexer".to_owned(),"scan".to_owned())).copied().unwrap_or(0)>0);
+                assert!(mixed.calls().get(&("functions".to_owned(),"function_resume".to_owned())).copied().unwrap_or(0)>0);
+                assert!(mixed.calls().keys().all(|(instance,_)|instance!="driver"));
+                drop(mixed);
+                let only_root=BTreeSet::from(["driver".to_owned()]);
+                let error=NativeCompiler::build(&native_policy,&mut store,&lock,"app",&only_root,&root).err().expect("incomplete native root accepted");
+                assert!(error.contains("native root requires every reachable dependency selected"),"{error}");
+
                 let mut source_count=0;
-                let mut lexer_calls=0u64;
+                let mut scan_calls=0u64;
 
                 let mut stage_calls=std::collections::BTreeMap::new();
                 let mut sources=vec![
@@ -849,18 +863,21 @@ fn direct_compiler_three_generations() -> Result<(),String> {
                     let expected=compiler::compile_source_direct(&current,&source)?;
                     let actual=native.compile(&source).map_err(|e|format!("native pipeline {name}: {e}"))?;
                     assert_eq!(actual,expected,"native pipeline {name}");
-                    let lex=native.calls().get(&("lexer".to_owned(),"scan".to_owned())).copied().unwrap_or(0);
-                    assert!(lex>0 && native.calls().get(&("functions".to_owned(),"function_resume".to_owned())).copied().unwrap_or(0)>0,"native pipeline {name} did not execute lexer and function compiler");
-                    lexer_calls+=lex;source_count+=1;
+                    let lex=native.calls().get(&("driver".to_owned(),"scan_resume".to_owned())).copied().unwrap_or(0);
+                    assert!(lex>0 && native.calls().get(&("driver".to_owned(),"function_resume".to_owned())).copied().unwrap_or(0)>0,"native pipeline {name} did not execute lexer and function compiler");
+                    scan_calls+=lex;source_count+=1;
                     for (key,count) in native.calls(){*stage_calls.entry(key.clone()).or_insert(0u64)+=count;}
                 }
                 for source in ["fn main()->Int{true}","fn main()->Int{@}","fn main()->Int{missing}"] {
                     assert!(native.compile(source).is_err(),"native pipeline accepted {source}");
                 }
                 assert_eq!(native.compile("fn main()->Int{42}")?,compiler::compile_source_direct(&current,"fn main()->Int{42}")?);
-                println!("native compiler pipeline: {source_count} byte-identical packages, {lexer_calls} lexer calls");
+                println!("native compiler pipeline: {source_count} byte-identical packages, {scan_calls} native scan continuation calls");
                 println!("native compiler pipeline calls: {stage_calls:?}");
-                for (leaf,export) in [("globals","globals_resume"),("functions","function_resume"),("index","index_resume"),("assemble","assemble_step"),("assemble","assemble_result")] { assert!(stage_calls.get(&(leaf.to_owned(),export.to_owned())).copied().unwrap_or(0)>0,"native export not exercised: {leaf}.{export}"); }
+                assert_eq!(stage_calls.len(),7);
+                assert!(stage_calls.keys().all(|(instance,_)|instance=="driver"));
+
+                for (leaf,export) in [("driver","globals_resume"),("driver","function_resume"),("driver","index_resume"),("driver","qualify_resume"),("driver","assemble_step"),("driver","assemble_result")] { assert!(stage_calls.get(&(leaf.to_owned(),export.to_owned())).copied().unwrap_or(0)>0,"native export not exercised: {leaf}.{export}"); }
                 // Replace the exact locked lexer package with a compatible
                 // signature that traps natively. The native path must fail,
                 // kill that runner and refuse a second invocation.
@@ -873,7 +890,7 @@ fn direct_compiler_three_generations() -> Result<(),String> {
                 broken.packages.get_mut("lexer").unwrap().sha256=digest;
                 let mut bad_native=NativeCompiler::build(&native_policy,&mut store,&broken,"app",&leaves,&root)?;
                 let error=bad_native.compile("fn main()->Int{42}").unwrap_err();
-                assert!(error.contains("native leaf lexer.scan trapped"),"{error}");
+                assert!(error.contains("native leaf driver.scan_resume trapped"),"{error}");
                 assert!(bad_native.compile("fn main()->Int{42}").unwrap_err().contains("runner unavailable"));
                 assert!(NativeCompiler::build(&native_policy,&mut store,&lock,"app",&BTreeSet::from(["unreachable".to_owned()]),&root).is_err());
                 let incomplete=BTreeSet::from(["index".to_owned()]);
@@ -895,7 +912,7 @@ fn direct_compiler_three_generations() -> Result<(),String> {
                 broken_dep.packages.get_mut("syntax").unwrap().sha256=digest;
                 let mut dep_native=NativeCompiler::build(&native_policy,&mut store,&broken_dep,"app",&leaves,&root)?;
                 let error=dep_native.compile("fn main()->Int{42}").unwrap_err();
-                assert!(error.contains("native leaf index.index_resume trapped"),"{error}");
+                assert!(error.contains("native leaf driver.index_resume trapped"),"{error}");
                 assert!(dep_native.compile("fn main()->Int{42}").unwrap_err().contains("runner unavailable"));
                 println!("native dependency trap propagated through index_resume; no host callback or interpreter fallback");
                 // Lowering includes the original type checker in its
@@ -914,7 +931,7 @@ fn direct_compiler_three_generations() -> Result<(),String> {
                 broken_types.packages.get_mut("types").unwrap().sha256=digest;
                 let mut type_native=NativeCompiler::build(&native_policy,&mut store,&broken_types,"app",&leaves,&root)?;
                 let error=type_native.compile("fn main()->Int{40+2}").unwrap_err();
-                assert!(error.contains("native leaf functions.function_resume trapped"),"{error}");
+                assert!(error.contains("native leaf driver.function_resume trapped"),"{error}");
                 assert!(type_native.compile("fn main()->Int{42}").unwrap_err().contains("runner unavailable"));
                 println!("native dependency trap propagated from type checker through function compiler");
 

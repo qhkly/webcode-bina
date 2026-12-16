@@ -568,6 +568,22 @@ impl PackageStore {
             }
             exact.insert(leaf.clone(),bytes);
         }
+        if leaves.contains(&root_id){
+            if leaves.len()!=programs.len(){
+                return Err("native root requires every reachable dependency selected".into());
+            }
+            // Reuse the checked linker for the full exact dependency closure.
+            let program=compiler::link(&root_id,programs,&edges)?;
+            let signatures=program.exports();
+            let mut native=BTreeMap::new();
+            for &(name,arity) in compiler::DIRECT_STAGES{
+                if !signatures.iter().any(|s|s.name==name && s.parameters==vec![compiler::Ty::Bytes;arity] && s.returns==compiler::Ty::Bytes){
+                    return Err(format!("invalid native root compiler stage: {name}"));
+                }
+                native.insert((root_id.clone(),name.to_owned()),compiler::native_export_unit(program.clone(),name)?);
+            }
+            return Ok((program,native));
+        }
         let program=compiler::link_with_leaves(&root_id,programs.clone(),&edges,leaves)?;
         let mut native=BTreeMap::new();
         for import in program.imports(){

@@ -246,7 +246,7 @@ pub fn build_native_macho_policy_image(
     emitter: &Path, scratch: &Path, input: &Path, kind: &str, output: &Path,
 ) -> R<()> {
     let exports: &[&str] = match kind {
-        "header" => &["executable_text_size", "executable_prefix", "executable_stdout_text_size", "executable_stdout_prefix"],
+        "header" => &["executable_text_size", "executable_prefix", "executable_stdout_text_size", "executable_stdout_prefix", "executable_filter_text_size", "executable_filter_prefix"],
         "signature" => &["signature_size", "signature_finish"],
         _ => return Err("expected header or signature policy".into()),
     };

@@ -50,7 +50,7 @@ fn other(text_size:Int,sig_size:Int)->Bytes {
     byte_concat(byte_concat(dyld,version),byte_concat(entry,sig))
 }
 pub fn macho_header(code_len:Int,text_size:Int,sig_size:Int)->Bytes {
-    if code_len<48 || code_len>524412 || text_size<16384 || text_size>540672 || sig_size<1 || sig_size>16384 {
+    if code_len<48 || code_len>524520 || text_size<16384 || text_size>540672 || sig_size<1 || sig_size>16384 {
         bytes(0x)
     } else {
         let commands:Bytes=byte_concat(pagezero(),byte_concat(text_segment(code_len,text_size),byte_concat(linkedit(text_size,sig_size),other(text_size,sig_size))));
@@ -92,6 +92,33 @@ pub fn executable_stdout_prefix(code_len:Int,sig_size:Int)->Bytes {
             let d:Bytes=bytes(0x22010054000100b41f0014ebc80000547302008b940200cb);
             let e:Bytes=bytes(0xf4ffff17000080d202000014a00f80d2300080d2011000d4);
             byte_concat(padded,byte_concat(a,byte_concat(b,byte_concat(c,byte_concat(d,byte_concat(e,bytes(0x000020d4)))))))
+        }
+    }
+}
+
+pub fn executable_filter_text_size(code_len:Int)->Int {
+    if code_len<4 || code_len>524288 {0} else {
+        let pages:Int=while q:Int=0;q*16384<1256+code_len{q+1};
+        pages*16384
+    }
+}
+pub fn executable_filter_prefix(code_len:Int,sig_size:Int)->Bytes {
+    let n:Int=executable_filter_text_size(code_len);
+    if n==0 {bytes(0x)} else {
+        let header:Bytes=macho_header(code_len+232,n,sig_size);
+        if byte_len(header)!=424 {bytes(0x)} else {
+            let padded:Bytes=while b:Bytes=header;byte_len(b)<1024{byte_push(b,0)};
+            let part0:Bytes=byte_concat(padded,bytes(0xff8340d1ffc300d1f30300917442409194820091150080d2));
+            let part1:Bytes=byte_concat(part0,bytes(0x360080d2d6be70d3d60215cb560000b5360080d261220091));
+            let part2:Bytes=byte_concat(part1,bytes(0x2100158b000080d2e20316aa700080d2011000d4a2040054));
+            let part3:Bytes=byte_concat(part2,bytes(0xe00000b41f0016eb48040054b502008bbf4240f1e8030054));
+            let part4:Bytes=byte_concat(part3,bytes(0xeeffff17750200f9824200d1530000f9e00314aa010180d2));
+            let part5:Bytes=byte_concat(part4,bytes(0x2100a0f21b000094c0020035f443409194820091950240f9));
+            let part6:Bytes=byte_concat(part5,bytes(0xbf4240f12802005493220091b50100b4200080d2e10313aa));
+            let part7:Bytes=byte_concat(part6,bytes(0xe20315aa900080d2011000d422010054000100b41f0015eb));
+            let part8:Bytes=byte_concat(part7,bytes(0xc80000547302008bb50200cbf4ffff17000080d202000014));
+            let part9:Bytes=byte_concat(part8,bytes(0xa00f80d2300080d2011000d4000020d4));
+            part9
         }
     }
 }

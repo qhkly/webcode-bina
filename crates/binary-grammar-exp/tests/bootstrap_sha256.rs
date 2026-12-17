@@ -396,12 +396,63 @@ fn sha256_self_hosted_native_execution() {
     fs::remove_file(&output_image).unwrap();
     fs::remove_file(&output_package).unwrap();
     fs::remove_file(&output_source).unwrap();
+    let filter_source = root.join("filter.bina");
+    let filter_package = root.join("filter.bpk");
+    let filter_image = root.join("filter.image");
+    let filter_native = root.join("filter.native");
+    fs::write(
+        &filter_source,
+        "pub fn filter(input:Bytes)->Bytes { input } fn main()->Int {0}",
+    )
+    .unwrap();
+    invoke(&[
+        Path::new("bootstrap-native-compile"),
+        &seed,
+        &emitter,
+        &root,
+        &filter_source,
+        &filter_package,
+    ]);
+    invoke(&[
+        Path::new("bootstrap-native-app-image"),
+        &emitter,
+        &root,
+        &filter_package,
+        Path::new("filter"),
+        &filter_image,
+    ]);
+    invoke(&[
+        Path::new("bootstrap-native-app-executable-full-native"),
+        Path::new("--trust-native"),
+        &filter_image,
+        &filter_native,
+        &image,
+        &header,
+        &signature,
+    ]);
+    let filter_reference = root.join("filter-reference");
+    invoke(&[
+        Path::new("bootstrap-native-app-executable"),
+        Path::new("--trust-native"),
+        &filter_image,
+        &filter_reference,
+    ]);
+    assert_eq!(
+        fs::read(&filter_native).unwrap(),
+        fs::read(&filter_reference).unwrap()
+    );
+    fs::remove_file(&filter_reference).unwrap();
+    fs::remove_file(&filter_image).unwrap();
+    fs::remove_file(&filter_package).unwrap();
+    fs::remove_file(&filter_source).unwrap();
     fs::remove_file(&header).unwrap();
     fs::remove_file(&signature).unwrap();
     let isolated = root.join("isolated");
     fs::create_dir(&isolated).unwrap();
     let relocated = isolated.join("app");
     fs::rename(&full_native, &relocated).unwrap();
+    let relocated_filter = isolated.join("filter");
+    fs::rename(&filter_native, &relocated_filter).unwrap();
     let relocated_output = isolated.join("output");
     fs::rename(&output_native, &relocated_output).unwrap();
     fs::remove_file(&app_image).unwrap();
@@ -414,6 +465,34 @@ fn sha256_self_hosted_native_execution() {
         .unwrap();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(output.stdout, [0, 0x42, 0xff, 0x0a]);
+    for len in [0usize, 1, 4097, 65536, 65537] {
+        let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+        let mut child = Command::new(&relocated_filter)
+            .env_clear()
+            .env("PATH", &empty_path)
+            .current_dir(&isolated)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let sent = data.clone();
+        let writer = std::thread::spawn(move || std::io::Write::write_all(&mut input, &sent));
+        let result = child.wait_with_output().unwrap();
+        writer.join().unwrap().unwrap();
+        if len <= 65536 {
+            assert_eq!(
+                result.status.code(),
+                Some(0),
+                "input length {len}: {result:?}"
+            );
+            assert_eq!(result.stdout, data, "input length {len}");
+        } else {
+            assert_eq!(result.status.code(), Some(125));
+            assert!(result.stdout.is_empty());
+        }
+    }
 
     assert_eq!(
         Command::new(&relocated)

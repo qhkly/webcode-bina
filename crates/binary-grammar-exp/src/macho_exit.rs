@@ -248,7 +248,9 @@ fn from_image_with(
         "executable_text_size"
         | "executable_prefix"
         | "executable_stdout_text_size"
-        | "executable_stdout_prefix" => layout.call_export(name, args),
+        | "executable_stdout_prefix"
+        | "executable_filter_text_size"
+        | "executable_filter_prefix" => layout.call_export(name, args),
         _ => policy.call_export(name, args),
     })
 }
@@ -260,17 +262,26 @@ fn from_image_with_policy(
 ) -> Result<Vec<u8>, String> {
     let entries = native_image::decode(image)?;
     let [Entry {
-        arity: 0,
+        arity,
+        types,
         result,
         code,
         ..
     }] = entries.as_slice()
     else {
-        return Err("executable requires exactly one zero-argument export".into());
+        return Err("executable requires exactly one supported export".into());
     };
     use crate::compiler::{Bytes, Val};
     let code_len = Val::Int(code.len() as i64);
-    let (size_export, prefix_export, stub_len) = if *result == 2 {
+    let (size_export, prefix_export, stub_len) = if *arity == 1 && types[0] == 2 && *result == 2 {
+        (
+            "executable_filter_text_size",
+            "executable_filter_prefix",
+            232,
+        )
+    } else if *arity != 0 {
+        return Err("executable requires a zero-argument export or Bytes -> Bytes filter".into());
+    } else if *result == 2 {
         (
             "executable_stdout_text_size",
             "executable_stdout_prefix",

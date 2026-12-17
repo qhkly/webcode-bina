@@ -1666,5 +1666,32 @@ ABI dispatch, byte-buffer assembly, padding the executable layout, and
 file publication. The original paths remain available. The end-to-end
 regression verifies byte equality, rejects swapped policy images, removes
 the source images, relocates the executable and checks exit status 42.
-The header policy now includes four exports (scalar and stdout size/prefix); rebuild older two-entry header images. The stdout regression compares the native and reference executable bytes, then runs the relocated output program without the source or images and verifies exact binary stdout.
+The header policy now includes six exports (scalar, stdout and stdin/stdout filter size/prefix); rebuild older two- or four-entry header images. The stdout regression compares the native and reference executable bytes, then runs the relocated output program without the source or images and verifies exact binary stdout.
 This does not yet constitute a standalone self-hosted compiler.
+
+### Standalone binary filters
+
+An exported `Bytes -> Bytes` function can run as a standalone macOS ARM64
+program: it reads raw stdin until EOF, invokes the native Bina function
+with that byte sequence and writes the returned bytes to stdout.
+
+```bina
+pub fn filter(input:Bytes)->Bytes { input }
+fn main()->Int { 0 }
+```
+
+Compile the checked package, emit the `filter` entry and package its image
+using either standalone executable command above. The optional full-native
+packaging path requires the six-entry header image. Input and output are
+each bounded to 65536 bytes; an extra input byte is detected and rejected
+with exit status 125 before invoking the application. Read/write errors or
+native failure also exit with 125. The trampoline performs macOS read,
+write and exit system calls directly; no Bina runner or interpreter is
+required at runtime. The assembly reference for the embedded trampoline
+is `examples/bootstrap/macho_filter_arm64.s` (not needed at runtime).
+
+The end-to-end test compares the full-native and reference executable
+bytes, deletes the source and images, relocates the executable, and checks
+binary round trips for 0, 1, 4097 and 65536 bytes plus rejection of 65537
+bytes. This is a bounded input/output primitive, not yet a standalone
+compiler or general filesystem API.

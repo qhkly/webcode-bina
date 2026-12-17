@@ -63,21 +63,27 @@ fn signature_size(policy: &crate::compiler::Program, text_size: usize) -> Result
         _ => Err("invalid Bina signature size".into()),
     }
 }
+#[cfg(test)]
 fn signature(policy: &crate::compiler::Program, code: &[u8]) -> Result<Vec<u8>, String> {
+    signature_with(policy, code, |page| Ok(Sha256::digest(page).into()))
+}
+fn signature_with(
+    policy: &crate::compiler::Program,
+    code: &[u8],
+    mut hash: impl FnMut(&[u8]) -> Result<[u8; 32], String>,
+) -> Result<Vec<u8>, String> {
     use crate::compiler::{Bytes, Val};
-    let hashes: Vec<u8> = code
-        .chunks(4096)
-        .flat_map(|page| Sha256::digest(page))
-        .collect();
+    let mut hashes = Vec::new();
+    for page in code.chunks(4096) {
+        hashes.extend_from_slice(&hash(page)?);
+    }
+    let size = code.len();
     let result = policy.call_export(
         "signature_finish",
-        &[
-            Val::Int(code.len() as i64),
-            Val::Bytes(Bytes::new(&hashes)?),
-        ],
+        &[Val::Int(size as i64), Val::Bytes(Bytes::new(&hashes)?)],
     )?;
     match result {
-        Val::Bytes(bytes) if bytes.as_slice().len() == signature_size(policy, code.len())? => {
+        Val::Bytes(bytes) if bytes.as_slice().len() == signature_size(policy, size)? => {
             Ok(bytes.as_slice().to_vec())
         }
         _ => Err("invalid Bina signature structure".into()),
@@ -226,6 +232,12 @@ fn reference_header(code_len: usize, text_size: usize, sig_size: usize) -> Vec<u
 }
 
 pub fn from_image(image: &[u8]) -> Result<Vec<u8>, String> {
+    from_image_with(image, |page| Ok(Sha256::digest(page).into()))
+}
+fn from_image_with(
+    image: &[u8],
+    hash: impl FnMut(&[u8]) -> Result<[u8; 32], String>,
+) -> Result<Vec<u8>, String> {
     let entries = native_image::decode(image)?;
     let [Entry {
         arity: 0,
@@ -259,12 +271,21 @@ pub fn from_image(image: &[u8]) -> Result<Vec<u8>, String> {
     }
     b.extend(code);
     b.resize(text_size, 0);
-    b.extend(signature(&policy, &b)?);
+    b.extend(signature_with(&policy, &b, hash)?);
     Ok(b)
 }
 
 /// Publish a trusted native image as an executable without overwriting files.
 pub fn write_executable(input: &std::path::Path, output: &std::path::Path) -> Result<(), String> {
+    write_executable_with(input, output, None)
+}
+
+/// Use a caller-trusted SHA-256 native image rather than the Rust hash.
+pub fn write_executable_with(
+    input: &std::path::Path,
+    output: &std::path::Path,
+    sha256_image: Option<&std::path::Path>,
+) -> Result<(), String> {
     #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     {
         use std::{fs::File, io::Read};
@@ -279,12 +300,18 @@ pub fn write_executable(input: &std::path::Path, output: &std::path::Path) -> Re
         if image.len() > native_image::MAX_IMAGE {
             return Err("native image size limit".into());
         }
-        crate::packages::write_new_executable(output, &from_image(&image)?)
-            .map_err(|e| e.to_string())
+        let executable = if let Some(path) = sha256_image {
+            let mut hasher =
+                crate::native_compiler::NativeSha256::open(path, &std::env::temp_dir())?;
+            from_image_with(&image, |page| hasher.page(page))?
+        } else {
+            from_image(&image)?
+        };
+        crate::packages::write_new_executable(output, &executable).map_err(|e| e.to_string())
     }
     #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
     {
-        let _ = (input, output);
+        let _ = (input, output, sha256_image);
         Err("executable generation currently requires ARM64 macOS".into())
     }
 }

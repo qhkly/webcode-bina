@@ -88,13 +88,16 @@ fn cli() -> R<()> {
         return Ok(());
     }
     if a[0] == "bootstrap-native-app-executable" {
-        let [_, trust, input, output] = a.as_slice() else {
-            return Err("usage: bina bootstrap-native-app-executable --trust-native <input.image> <new-executable>".into());
+        let (trust, input, output, sha256_image) = match a.as_slice() {
+            [_, trust, input, output] => (trust, input, output, None),
+            [_, trust, input, output, flag, image] if flag == "--sha256-image" =>
+                (trust, input, output, Some(Path::new(image))),
+            _ => return Err("usage: bina bootstrap-native-app-executable --trust-native <input.image> <new-executable> [--sha256-image <trusted-sha256.image>]".into()),
         };
         if trust != "--trust-native" {
             return Err("executable requires --trust-native; only use trusted local images".into());
         }
-        binary_grammar_exp::macho_exit::write_executable(Path::new(input), Path::new(output))?;
+        binary_grammar_exp::macho_exit::write_executable_with(Path::new(input), Path::new(output), sha256_image)?;
         println!("built macOS ARM64 executable {output}");
         return Ok(());
     }

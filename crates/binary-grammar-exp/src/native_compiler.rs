@@ -251,6 +251,116 @@ impl HostImports for NativeLeaves {
     }
 }
 
+/// Trusted SHA-256 machine code, with a fixed entry order and checked ABI.
+/// The caller explicitly authorizes execution of the local image.
+pub struct NativeSha256 {
+    leaves: NativeLeaves,
+}
+
+impl NativeSha256 {
+    pub fn open(image: &Path, scratch_parent: &Path) -> R<Self> {
+        let data = read_prepared(image, native_image::MAX_IMAGE as u64)?;
+        let entries = native_image::decode(&data)?;
+        let signatures = [
+            ("schedule_chunk", vec![Ty::Bytes]),
+            ("rounds_chunk", vec![Ty::Bytes, Ty::Bytes, Ty::Int]),
+            ("finish", vec![Ty::Bytes, Ty::Bytes]),
+        ];
+        if entries.len() != signatures.len() {
+            return Err("invalid SHA256 image entry count".into());
+        }
+        let mut bindings = BTreeMap::new();
+        for (i, ((name, parameters), entry)) in signatures.into_iter().zip(&entries).enumerate() {
+            if entry.arity as usize != parameters.len()
+                || entry.result != ty_tag(Ty::Bytes)
+                || parameters
+                    .iter()
+                    .enumerate()
+                    .any(|(j, t)| entry.types[j] != ty_tag(*t))
+            {
+                return Err("invalid SHA256 image ABI".into());
+            }
+            let import = Import {
+                alias: "sha256".into(),
+                name: name.into(),
+                parameters,
+                returns: Ty::Bytes,
+            };
+            bindings.insert(
+                (import.alias.clone(), import.name.clone()),
+                Binding {
+                    import,
+                    index: i as u64,
+                },
+            );
+        }
+        let scratch = Scratch::new(scratch_parent)?;
+        fs::write(scratch.0.join("runner.image"), data).map_err(|e| e.to_string())?;
+        fs::copy(installed_runner()?, scratch.0.join("leaves.native"))
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            leaves: NativeLeaves::spawn(scratch, bindings)?,
+        })
+    }
+
+    fn call(&mut self, name: &str, args: &[Val], expected: usize) -> R<Vec<u8>> {
+        let import = self
+            .leaves
+            .bindings
+            .get(&("sha256".into(), name.into()))
+            .ok_or("missing SHA256 entry")?
+            .import
+            .clone();
+        match self.leaves.invoke(&import, args)? {
+            Val::Bytes(b) if b.as_slice().len() == expected => Ok(b.as_slice().to_vec()),
+            _ => Err("invalid SHA256 native result size".into()),
+        }
+    }
+
+    /// Hash one Mach-O signing page (including SHA-256 padding).
+    pub fn page(&mut self, page: &[u8]) -> R<[u8; 32]> {
+        if page.len() != 4096 {
+            return Err("expected a complete signing page".into());
+        }
+        let initial = [
+            0x6a09e667u32,
+            0xbb67ae85,
+            0x3c6ef372,
+            0xa54ff53a,
+            0x510e527f,
+            0x9b05688c,
+            0x1f83d9ab,
+            0x5be0cd19,
+        ];
+        let mut state: Vec<u8> = initial.iter().flat_map(|x| x.to_be_bytes()).collect();
+        let mut padding = [0u8; 64];
+        padding[0] = 128;
+        padding[56..].copy_from_slice(&(4096u64 * 8).to_be_bytes());
+        let bytes = |data: &[u8]| Bytes::new(data).map(Val::Bytes);
+        for block in page
+            .chunks_exact(64)
+            .chain(std::iter::once(padding.as_slice()))
+        {
+            let mut schedule = block.to_vec();
+            for n in 3..=8 {
+                schedule = self.call("schedule_chunk", &[bytes(&schedule)?], n * 32)?;
+            }
+            let mut work = state.clone();
+            for start in (0..64).step_by(8) {
+                work = self.call(
+                    "rounds_chunk",
+                    &[bytes(&work)?, bytes(&schedule)?, Val::Int(start)],
+                    32,
+                )?;
+            }
+            state = self.call("finish", &[bytes(&state)?, bytes(&work)?], 32)?;
+        }
+        state
+            .try_into()
+            .map_err(|_| "invalid SHA256 digest length".into())
+    }
+}
+
 // An explicitly trusted prepared executable is not a sandbox or a signature.
 // Bind the runner to its checked compiler lock, protocol and host platform.
 const MAX_PREPARED_BYTES: u64 = 64 * 1024 * 1024;

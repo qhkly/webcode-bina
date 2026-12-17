@@ -139,7 +139,7 @@ fn sha256_self_hosted_native_execution() {
     .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_bina-native-runner"))
         .arg("--trusted-image")
-        .arg(image)
+        .arg(&image)
         .env("PATH", &empty_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -202,4 +202,91 @@ fn sha256_self_hosted_native_execution() {
     drop(call);
     drop(input);
     assert!(child.wait().unwrap().success());
+    let app_source = root.join("app.bina");
+    let app_package = root.join("app.bpk");
+    let app_image = root.join("app.image");
+    let executable = root.join("app.native");
+    fs::write(
+        &app_source,
+        "pub fn answer()->Int { 42 } fn main()->Int { 0 }",
+    )
+    .unwrap();
+    invoke(&[
+        Path::new("bootstrap-native-compile"),
+        &seed,
+        &emitter,
+        &root,
+        &app_source,
+        &app_package,
+    ]);
+    invoke(&[
+        Path::new("bootstrap-native-app-image"),
+        &emitter,
+        &root,
+        &app_package,
+        Path::new("answer"),
+        &app_image,
+    ]);
+    invoke(&[
+        Path::new("bootstrap-native-app-executable"),
+        Path::new("--trust-native"),
+        &app_image,
+        &executable,
+        Path::new("--sha256-image"),
+        &image,
+    ]);
+    assert_eq!(
+        fs::read(&executable).unwrap(),
+        binary_grammar_exp::macho_exit::from_image(&fs::read(&app_image).unwrap()).unwrap()
+    );
+    let bad_image = root.join("bad-hash.image");
+    fs::write(&bad_image, fs::read(&app_image).unwrap()).unwrap();
+    let rejected = root.join("rejected.native");
+    let result = Command::new(env!("CARGO_BIN_EXE_bina"))
+        .args([
+            Path::new("bootstrap-native-app-executable"),
+            Path::new("--trust-native"),
+            &app_image,
+            &rejected,
+            Path::new("--sha256-image"),
+            &bad_image,
+        ])
+        .env("PATH", &empty_path)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(!rejected.exists());
+    let result = Command::new(env!("CARGO_BIN_EXE_bina"))
+        .args([
+            Path::new("bootstrap-native-app-executable"),
+            Path::new("--trust-native"),
+            &app_image,
+            &executable,
+            Path::new("--sha256-image"),
+            &image,
+        ])
+        .env("PATH", &empty_path)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert_eq!(
+        fs::read(&executable).unwrap(),
+        binary_grammar_exp::macho_exit::from_image(&fs::read(&app_image).unwrap()).unwrap()
+    );
+    let isolated = root.join("isolated");
+    fs::create_dir(&isolated).unwrap();
+    let relocated = isolated.join("app");
+    fs::rename(&executable, &relocated).unwrap();
+    fs::remove_file(&app_image).unwrap();
+    fs::remove_file(&image).unwrap();
+    assert_eq!(
+        Command::new(&relocated)
+            .env_clear()
+            .env("PATH", &empty_path)
+            .current_dir(&isolated)
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
 }

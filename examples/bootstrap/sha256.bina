@@ -1,0 +1,132 @@
+
+fn wrap(n:Int)->Int { if n>=4294967296 { n-4294967296 } else { n } }
+
+fn quotient(n:Int,p:Int)->Int {
+    let q32:Int=0;
+    let q31:Int=if n>=(q32+2147483648)*p { q32+2147483648 } else { q32 };
+    let q30:Int=if n>=(q31+1073741824)*p { q31+1073741824 } else { q31 };
+    let q29:Int=if n>=(q30+536870912)*p { q30+536870912 } else { q30 };
+    let q28:Int=if n>=(q29+268435456)*p { q29+268435456 } else { q29 };
+    let q27:Int=if n>=(q28+134217728)*p { q28+134217728 } else { q28 };
+    let q26:Int=if n>=(q27+67108864)*p { q27+67108864 } else { q27 };
+    let q25:Int=if n>=(q26+33554432)*p { q26+33554432 } else { q26 };
+    let q24:Int=if n>=(q25+16777216)*p { q25+16777216 } else { q25 };
+    let q23:Int=if n>=(q24+8388608)*p { q24+8388608 } else { q24 };
+    let q22:Int=if n>=(q23+4194304)*p { q23+4194304 } else { q23 };
+    let q21:Int=if n>=(q22+2097152)*p { q22+2097152 } else { q22 };
+    let q20:Int=if n>=(q21+1048576)*p { q21+1048576 } else { q21 };
+    let q19:Int=if n>=(q20+524288)*p { q20+524288 } else { q20 };
+    let q18:Int=if n>=(q19+262144)*p { q19+262144 } else { q19 };
+    let q17:Int=if n>=(q18+131072)*p { q18+131072 } else { q18 };
+    let q16:Int=if n>=(q17+65536)*p { q17+65536 } else { q17 };
+    let q15:Int=if n>=(q16+32768)*p { q16+32768 } else { q16 };
+    let q14:Int=if n>=(q15+16384)*p { q15+16384 } else { q15 };
+    let q13:Int=if n>=(q14+8192)*p { q14+8192 } else { q14 };
+    let q12:Int=if n>=(q13+4096)*p { q13+4096 } else { q13 };
+    let q11:Int=if n>=(q12+2048)*p { q12+2048 } else { q12 };
+    let q10:Int=if n>=(q11+1024)*p { q11+1024 } else { q11 };
+    let q9:Int=if n>=(q10+512)*p { q10+512 } else { q10 };
+    let q8:Int=if n>=(q9+256)*p { q9+256 } else { q9 };
+    let q7:Int=if n>=(q8+128)*p { q8+128 } else { q8 };
+    let q6:Int=if n>=(q7+64)*p { q7+64 } else { q7 };
+    let q5:Int=if n>=(q6+32)*p { q6+32 } else { q6 };
+    let q4:Int=if n>=(q5+16)*p { q5+16 } else { q5 };
+    let q3:Int=if n>=(q4+8)*p { q4+8 } else { q4 };
+    let q2:Int=if n>=(q3+4)*p { q3+4 } else { q3 };
+    let q1:Int=if n>=(q2+2)*p { q2+2 } else { q2 };
+    let q0:Int=if n>=(q1+1)*p { q1+1 } else { q1 };
+    q0
+}
+
+fn rotate(n:Int,p:Int,m:Int)->Int { let q:Int=quotient(n,p); q+(n-q*p)*m }
+
+fn bit_mix(x:Bool,y:Bool,z:Bool,mode:Int)->Bool {
+    if mode==0 { (x != y) != z } else { if mode==1 { if x { y } else { z } } else { (x && y) || (x && z) || (y && z) } }
+}
+fn mix8(a:Int,b:Int,c:Int,mode:Int)->Int {
+    let a8:Int=a; let b8:Int=b; let c8:Int=c; let r8:Int=0;
+    let x7:Bool=a8>=128; let y7:Bool=b8>=128; let z7:Bool=c8>=128;
+    let a7:Int=if x7 { a8-128 } else { a8 }; let b7:Int=if y7 { b8-128 } else { b8 }; let c7:Int=if z7 { c8-128 } else { c8 };
+    let r7:Int=if bit_mix(x7,y7,z7,mode) { r8+128 } else { r8 };
+    let x6:Bool=a7>=64; let y6:Bool=b7>=64; let z6:Bool=c7>=64;
+    let a6:Int=if x6 { a7-64 } else { a7 }; let b6:Int=if y6 { b7-64 } else { b7 }; let c6:Int=if z6 { c7-64 } else { c7 };
+    let r6:Int=if bit_mix(x6,y6,z6,mode) { r7+64 } else { r7 };
+    let x5:Bool=a6>=32; let y5:Bool=b6>=32; let z5:Bool=c6>=32;
+    let a5:Int=if x5 { a6-32 } else { a6 }; let b5:Int=if y5 { b6-32 } else { b6 }; let c5:Int=if z5 { c6-32 } else { c6 };
+    let r5:Int=if bit_mix(x5,y5,z5,mode) { r6+32 } else { r6 };
+    let x4:Bool=a5>=16; let y4:Bool=b5>=16; let z4:Bool=c5>=16;
+    let a4:Int=if x4 { a5-16 } else { a5 }; let b4:Int=if y4 { b5-16 } else { b5 }; let c4:Int=if z4 { c5-16 } else { c5 };
+    let r4:Int=if bit_mix(x4,y4,z4,mode) { r5+16 } else { r5 };
+    let x3:Bool=a4>=8; let y3:Bool=b4>=8; let z3:Bool=c4>=8;
+    let a3:Int=if x3 { a4-8 } else { a4 }; let b3:Int=if y3 { b4-8 } else { b4 }; let c3:Int=if z3 { c4-8 } else { c4 };
+    let r3:Int=if bit_mix(x3,y3,z3,mode) { r4+8 } else { r4 };
+    let x2:Bool=a3>=4; let y2:Bool=b3>=4; let z2:Bool=c3>=4;
+    let a2:Int=if x2 { a3-4 } else { a3 }; let b2:Int=if y2 { b3-4 } else { b3 }; let c2:Int=if z2 { c3-4 } else { c3 };
+    let r2:Int=if bit_mix(x2,y2,z2,mode) { r3+4 } else { r3 };
+    let x1:Bool=a2>=2; let y1:Bool=b2>=2; let z1:Bool=c2>=2;
+    let a1:Int=if x1 { a2-2 } else { a2 }; let b1:Int=if y1 { b2-2 } else { b2 }; let c1:Int=if z1 { c2-2 } else { c2 };
+    let r1:Int=if bit_mix(x1,y1,z1,mode) { r2+2 } else { r2 };
+    let x0:Bool=a1>=1; let y0:Bool=b1>=1; let z0:Bool=c1>=1;
+    let r0:Int=if bit_mix(x0,y0,z0,mode) { r1+1 } else { r1 };
+    r0
+}
+fn mix(a:Int,b:Int,c:Int,mode:Int)->Int {
+    let x:Bytes=be32(a); let y:Bytes=be32(b); let z:Bytes=be32(c);
+    mix8(byte_at(x,0),byte_at(y,0),byte_at(z,0),mode)*16777216+
+    mix8(byte_at(x,1),byte_at(y,1),byte_at(z,1),mode)*65536+
+    mix8(byte_at(x,2),byte_at(y,2),byte_at(z,2),mode)*256+
+    mix8(byte_at(x,3),byte_at(y,3),byte_at(z,3),mode)
+}
+fn xor3(a:Int,b:Int,c:Int)->Int { mix(a,b,c,0) }
+fn choose(a:Int,b:Int,c:Int)->Int { mix(a,b,c,1) }
+fn majority(a:Int,b:Int,c:Int)->Int { mix(a,b,c,2) }
+fn big0(n:Int)->Int { xor3(rotate(n,4,1073741824),rotate(n,8192,524288),rotate(n,4194304,1024)) }
+fn big1(n:Int)->Int { xor3(rotate(n,64,67108864),rotate(n,2048,2097152),rotate(n,33554432,128)) }
+fn small0(n:Int)->Int { xor3(rotate(n,128,33554432),rotate(n,262144,16384),quotient(n,8)) }
+fn small1(n:Int)->Int { xor3(rotate(n,131072,32768),rotate(n,524288,8192),quotient(n,1024)) }
+fn word(data:Bytes,i:Int)->Int { byte_at(data,i)*16777216+byte_at(data,i+1)*65536+byte_at(data,i+2)*256+byte_at(data,i+3) }
+fn be32(n:Int)->Bytes {
+    let a:Int=quotient(n,16777216);
+    let b:Int=quotient(n,65536);
+    let c:Int=quotient(n,256);
+    byte_push(byte_push(byte_push(byte_push(bytes(0x),a),b-a*256),c-b*256),n-c*256)
+}
+fn add(a:Int,b:Int)->Int { wrap(a+b) }
+fn extend(w:Bytes,i:Int)->Bytes {
+    let v:Int=add(add(word(w,i-64),small0(word(w,i-60))),add(word(w,i-28),small1(word(w,i-8))));
+    byte_concat(w,be32(v))
+}
+fn constants()->Bytes { byte_concat(byte_concat(byte_concat(byte_concat(bytes(0x428a2f9871374491b5c0fbcfe9b5dba53956c25b59f111f1),bytes(0x923f82a4ab1c5ed5d807aa9812835b01243185be550c7dc3)),byte_concat(bytes(0x72be5d7480deb1fe9bdc06a7c19bf174e49b69c1efbe4786),bytes(0x0fc19dc6240ca1cc2de92c6f4a7484aa5cb0a9dc76f988da))),byte_concat(byte_concat(bytes(0x983e5152a831c66db00327c8bf597fc7c6e00bf3d5a79147),bytes(0x06ca63511429296727b70a852e1b21384d2c6dfc53380d13)),byte_concat(bytes(0x650a7354766a0abb81c2c92e92722c85a2bfe8a1a81a664b),bytes(0xc24b8b70c76c51a3d192e819d6990624f40e3585106aa070)))),byte_concat(byte_concat(bytes(0x19a4c1161e376c082748774c34b0bcb5391c0cb34ed8aa4a),bytes(0x5b9cca4f682e6ff3748f82ee78a5636f84c878148cc70208)),bytes(0x90befffaa4506cebbef9a3f7c67178f2))) }
+
+fn round(state:Bytes,w:Int,k:Int)->Bytes {
+    let a:Int=word(state,0); let b:Int=word(state,4); let c:Int=word(state,8); let d:Int=word(state,12);
+    let e:Int=word(state,16); let f:Int=word(state,20); let g:Int=word(state,24); let h:Int=word(state,28);
+    let t1:Int=add(add(add(h,big1(e)),choose(e,f,g)),add(k,w));
+    let t2:Int=add(big0(a),majority(a,b,c));
+    byte_concat(be32(add(t1,t2)),byte_concat(byte_slice(state,0,12),byte_concat(be32(add(d,t1)),byte_slice(state,16,28))))
+}
+pub fn schedule_chunk(schedule:Bytes)->Bytes {
+    let n:Int=byte_len(schedule);
+    if n>=64 && n<=224 && quotient(n,32)*32==n {
+        while w:Bytes=schedule;byte_len(w)<n+32{extend(w,byte_len(w))}
+    } else { bytes(0x) }
+}
+pub fn rounds_chunk(state:Bytes,schedule:Bytes,start:Int)->Bytes {
+    if byte_len(state)==32 && byte_len(schedule)==256 && start>=0 && start<64 && quotient(start,8)*8==start {
+        let k:Bytes=constants();
+        let work:Bytes=while s:Bytes=byte_concat(state,byte_push(bytes(0x),start));byte_at(s,32)<start+8{
+            let i:Int=byte_at(s,32);
+            byte_push(round(byte_slice(s,0,32),word(schedule,i*4),word(k,i*4)),i+1)
+        };
+        byte_slice(work,0,32)
+    } else { bytes(0x) }
+}
+pub fn finish(state:Bytes,work:Bytes)->Bytes {
+    if byte_len(state)==32 && byte_len(work)==32 {
+        while result:Bytes=bytes(0x);byte_len(result)<32{
+            let i:Int=byte_len(result);
+            byte_concat(result,be32(add(word(state,i),word(work,i))))
+        }
+    } else { bytes(0x) }
+}
+fn main()->Int { 0 }

@@ -1578,8 +1578,7 @@ OS process returns exit status 42. The header policy is compared byte for
 byte with the former Rust implementation across six code sizes, including
 page boundaries and the maximum supported unit. The self-hosted compiler
 also compiles the policy and its native ARM64 execution produces identical
-header bytes. Wiring native header and signature structure execution into the packager,
-remaining host logic, file I/O, full application entry points and other
+header bytes. Remaining host logic, file I/O, full application entry points and other
 platforms remain separate acceptance gates.
 
 Format references: Apple's Mach-O loader definitions
@@ -1610,3 +1609,25 @@ it does not compute the SHA-256 algorithm on this path. Omitting
 all padding residues across two block lengths, the upper length boundary,
 native hashes, and the generated executable bytes against the reference.
 The signed executable runs after relocation with its input images removed.
+
+### Native Mach-O construction policies
+
+The optional full-native construction path executes the Bina-generated
+header, signature structure and SHA-256 machine code instead of invoking
+the checked interpreter or Rust SHA-256. Starting with the compiler and
+emitter distributions and the SHA-256 image described above:
+
+```sh
+bina bootstrap-native-compile <compiler-dir> <emitter-dir> <scratch-dir> examples/bootstrap/macho_header.bina header.bpk
+bina bootstrap-native-macho-policy-image <emitter-dir> <scratch-dir> header.bpk header header.image
+bina bootstrap-native-compile <compiler-dir> <emitter-dir> <scratch-dir> examples/bootstrap/macho_signature.bina signature.bpk
+bina bootstrap-native-macho-policy-image <emitter-dir> <scratch-dir> signature.bpk signature signature.image
+bina bootstrap-native-app-executable-full-native --trust-native app.image app sha256.image header.image signature.image
+```
+
+All images must be trusted local compiler output. The host still handles
+ABI dispatch, byte-buffer assembly, padding the executable layout, and
+file publication. The original paths remain available. The end-to-end
+regression verifies byte equality, rejects swapped policy images, removes
+the source images, relocates the executable and checks exit status 42.
+This does not yet constitute a standalone self-hosted compiler.

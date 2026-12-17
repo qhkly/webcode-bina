@@ -294,10 +294,66 @@ fn sha256_self_hosted_native_execution() {
         fs::read(&executable).unwrap(),
         binary_grammar_exp::macho_exit::from_image(&fs::read(&app_image).unwrap()).unwrap()
     );
+    let header = root.join("header.image");
+    let signature = root.join("signature.image");
+    for (kind, source, dest) in [
+        ("header", "macho_header.bina", &header),
+        ("signature", "macho_signature.bina", &signature),
+    ] {
+        let package = root.join(format!("{kind}.bpk"));
+        invoke(&[
+            Path::new("bootstrap-native-compile"),
+            &seed,
+            &emitter,
+            &root,
+            &sources.join(source),
+            &package,
+        ]);
+        invoke(&[
+            Path::new("bootstrap-native-macho-policy-image"),
+            &emitter,
+            &root,
+            &package,
+            Path::new(kind),
+            dest,
+        ]);
+    }
+    let full_native = root.join("full.native");
+    invoke(&[
+        Path::new("bootstrap-native-app-executable-full-native"),
+        Path::new("--trust-native"),
+        &app_image,
+        &full_native,
+        &image,
+        &header,
+        &signature,
+    ]);
+    assert_eq!(
+        fs::read(&full_native).unwrap(),
+        fs::read(&executable).unwrap()
+    );
+    let rejected_policy = root.join("rejected-policy.native");
+    let result = Command::new(env!("CARGO_BIN_EXE_bina"))
+        .args([
+            Path::new("bootstrap-native-app-executable-full-native"),
+            Path::new("--trust-native"),
+            &app_image,
+            &rejected_policy,
+            &image,
+            &signature,
+            &header,
+        ])
+        .env("PATH", &empty_path)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(!rejected_policy.exists());
+    fs::remove_file(&header).unwrap();
+    fs::remove_file(&signature).unwrap();
     let isolated = root.join("isolated");
     fs::create_dir(&isolated).unwrap();
     let relocated = isolated.join("app");
-    fs::rename(&executable, &relocated).unwrap();
+    fs::rename(&full_native, &relocated).unwrap();
     fs::remove_file(&app_image).unwrap();
     fs::remove_file(&image).unwrap();
     assert_eq!(

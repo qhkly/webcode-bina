@@ -101,6 +101,21 @@ fn cli() -> R<()> {
         println!("built macOS ARM64 executable {output}");
         return Ok(());
     }
+    if a[0] == "bootstrap-native-macho-policy-image" {
+        let [_, emitter, scratch, input, kind, output] = a.as_slice() else {
+            return Err("usage: bina bootstrap-native-macho-policy-image <emitter-dir> <scratch-dir> <policy.bpk> <header|signature> <new.image>".into());
+        };
+        binary_grammar_exp::bootstrap::build_native_macho_policy_image(Path::new(emitter), Path::new(scratch), Path::new(input), kind, Path::new(output))?;
+        return Ok(());
+    }
+    if a[0] == "bootstrap-native-app-executable-full-native" {
+        let [_, trust, input, output, sha, header, signature] = a.as_slice() else {
+            return Err("usage: bina bootstrap-native-app-executable-full-native --trust-native <input.image> <new-executable> <sha256.image> <header.image> <signature.image>".into());
+        };
+        if trust != "--trust-native" { return Err("only trusted local images may be executed".into()); }
+        binary_grammar_exp::macho_exit::write_executable_with_policies(Path::new(input), Path::new(output), Some(Path::new(sha)), Some((Path::new(header), Path::new(signature))))?;
+        return Ok(());
+    }
     if a[0] == "bootstrap-native-sha256-image" {
         let [_, emitter, scratch, input, output] = a.as_slice() else {
             return Err("usage: bina bootstrap-native-sha256-image <emitter-dir> <scratch-dir> <sha256.bpk> <new.image>".into());

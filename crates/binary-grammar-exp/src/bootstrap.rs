@@ -225,6 +225,18 @@ pub fn build_native_sha256_image(
         &["schedule_chunk", "rounds_chunk", "finish", "setup"], output)
 }
 
+/// Emit Mach-O header or signature policy exports in fixed ABI order.
+pub fn build_native_macho_policy_image(
+    emitter: &Path, scratch: &Path, input: &Path, kind: &str, output: &Path,
+) -> R<()> {
+    let exports: &[&str] = match kind {
+        "header" => &["executable_text_size", "executable_prefix"],
+        "signature" => &["signature_size", "signature_finish"],
+        _ => return Err("expected header or signature policy".into()),
+    };
+    build_native_application_images(emitter, scratch, input, exports, output)
+}
+
 fn build_native_application_images(
     emitter_dir: &Path, scratch: &Path, input: &Path, exports: &[&str], output: &Path,
 ) -> R<()> {

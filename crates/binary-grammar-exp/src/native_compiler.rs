@@ -251,41 +251,35 @@ impl HostImports for NativeLeaves {
     }
 }
 
-/// Trusted SHA-256 machine code, with a fixed entry order and checked ABI.
-/// The caller explicitly authorizes execution of the local image.
-pub struct NativeSha256 {
-    leaves: NativeLeaves,
-}
-
-impl NativeSha256 {
-    pub fn open(image: &Path, scratch_parent: &Path) -> R<Self> {
+impl NativeLeaves {
+    fn open_policy(
+        image: &Path,
+        scratch_parent: &Path,
+        alias: &str,
+        signatures: &[(&str, Vec<Ty>, Ty)],
+    ) -> R<Self> {
         let data = read_prepared(image, native_image::MAX_IMAGE as u64)?;
         let entries = native_image::decode(&data)?;
-        let signatures = [
-            ("schedule_chunk", vec![Ty::Bytes]),
-            ("rounds_chunk", vec![Ty::Bytes, Ty::Bytes, Ty::Int]),
-            ("finish", vec![Ty::Bytes, Ty::Bytes]),
-            ("setup", vec![Ty::Int]),
-        ];
         if entries.len() != signatures.len() {
-            return Err("invalid SHA256 image entry count".into());
+            return Err("invalid native policy image entry count".into());
         }
         let mut bindings = BTreeMap::new();
-        for (i, ((name, parameters), entry)) in signatures.into_iter().zip(&entries).enumerate() {
+        for (i, ((name, parameters, returns), entry)) in signatures.iter().zip(&entries).enumerate()
+        {
             if entry.arity as usize != parameters.len()
-                || entry.result != ty_tag(Ty::Bytes)
+                || entry.result != ty_tag(*returns)
                 || parameters
                     .iter()
                     .enumerate()
                     .any(|(j, t)| entry.types[j] != ty_tag(*t))
             {
-                return Err("invalid SHA256 image ABI".into());
+                return Err("invalid native policy image ABI".into());
             }
             let import = Import {
-                alias: "sha256".into(),
-                name: name.into(),
-                parameters,
-                returns: Ty::Bytes,
+                alias: alias.into(),
+                name: (*name).into(),
+                parameters: parameters.clone(),
+                returns: *returns,
             };
             bindings.insert(
                 (import.alias.clone(), import.name.clone()),
@@ -299,20 +293,85 @@ impl NativeSha256 {
         fs::write(scratch.0.join("runner.image"), data).map_err(|e| e.to_string())?;
         fs::copy(installed_runner()?, scratch.0.join("leaves.native"))
             .map_err(|e| e.to_string())?;
+        Self::spawn(scratch, bindings)
+    }
+    fn call_policy(&mut self, alias: &str, name: &str, args: &[Val]) -> R<Val> {
+        let import = self
+            .bindings
+            .get(&(alias.into(), name.into()))
+            .ok_or("missing native policy entry")?
+            .import
+            .clone();
+        self.invoke(&import, args)
+    }
+}
+
+/// Locally generated Mach-O policy machine code, in fixed export order.
+pub(crate) struct NativeMachO {
+    header: NativeLeaves,
+    signature: NativeLeaves,
+}
+impl NativeMachO {
+    pub(crate) fn open(header: &Path, signature: &Path, scratch: &Path) -> R<Self> {
         Ok(Self {
-            leaves: NativeLeaves::spawn(scratch, bindings)?,
+            header: NativeLeaves::open_policy(
+                header,
+                scratch,
+                "header",
+                &[
+                    ("executable_text_size", vec![Ty::Int], Ty::Int),
+                    ("executable_prefix", vec![Ty::Int, Ty::Int], Ty::Bytes),
+                ],
+            )?,
+            signature: NativeLeaves::open_policy(
+                signature,
+                scratch,
+                "signature",
+                &[
+                    ("signature_size", vec![Ty::Int], Ty::Int),
+                    ("signature_finish", vec![Ty::Int, Ty::Bytes], Ty::Bytes),
+                ],
+            )?,
+        })
+    }
+    pub(crate) fn call(&mut self, name: &str, args: &[Val]) -> R<Val> {
+        match name {
+            "executable_text_size" | "executable_prefix" => {
+                self.header.call_policy("header", name, args)
+            }
+            "signature_size" | "signature_finish" => {
+                self.signature.call_policy("signature", name, args)
+            }
+            _ => Err("unknown Mach-O policy export".into()),
+        }
+    }
+}
+
+/// Trusted SHA-256 machine code, with a fixed entry order and checked ABI.
+/// The caller explicitly authorizes execution of the local image.
+pub struct NativeSha256 {
+    leaves: NativeLeaves,
+}
+
+impl NativeSha256 {
+    pub fn open(image: &Path, scratch_parent: &Path) -> R<Self> {
+        let signatures = [
+            ("schedule_chunk", vec![Ty::Bytes], Ty::Bytes),
+            (
+                "rounds_chunk",
+                vec![Ty::Bytes, Ty::Bytes, Ty::Int],
+                Ty::Bytes,
+            ),
+            ("finish", vec![Ty::Bytes, Ty::Bytes], Ty::Bytes),
+            ("setup", vec![Ty::Int], Ty::Bytes),
+        ];
+        Ok(Self {
+            leaves: NativeLeaves::open_policy(image, scratch_parent, "sha256", &signatures)?,
         })
     }
 
     fn call(&mut self, name: &str, args: &[Val], expected: usize) -> R<Vec<u8>> {
-        let import = self
-            .leaves
-            .bindings
-            .get(&("sha256".into(), name.into()))
-            .ok_or("missing SHA256 entry")?
-            .import
-            .clone();
-        match self.leaves.invoke(&import, args)? {
+        match self.leaves.call_policy("sha256", name, args)? {
             Val::Bytes(b) if b.as_slice().len() == expected => Ok(b.as_slice().to_vec()),
             _ => Err("invalid SHA256 native result size".into()),
         }

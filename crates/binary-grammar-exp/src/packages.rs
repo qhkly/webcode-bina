@@ -383,7 +383,7 @@ impl PackageStore {
             loaded: HashMap::new(),
         })
     }
-    fn path(&self, digest: &str, compiled: bool) -> R<PathBuf> {
+    pub(crate) fn path(&self, digest: &str, compiled: bool) -> R<PathBuf> {
         if !valid_digest(digest) {
             return Err("invalid content hash".into());
         }

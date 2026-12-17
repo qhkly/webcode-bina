@@ -1260,11 +1260,11 @@ or effects ABI.
 Bina prepares the checked module, scans and lowers each function in
 resumable batches of at most sixteen prefix records, then assembles the
 selected export entry and function table. The host validates the export
-signature and schedules at most 128 functions, each with at most 32
+signature and schedules at most 254 functions, each with at most 32
 scan batches and 32 lowering batches, without a Rust code-generation
 fallback. Each batch retains the ordinary interpreter fuel limit.
 Offset division uses fixed binary digit decisions rather than repeated
-subtraction. Export mode accepts up to 65534 input bytes, 128 functions, 512 KiB
+subtraction. Export mode accepts up to 65534 input bytes, 254 functions, 512 KiB
 of total machine code, and 512 prefix records per body, with a
 16384-byte per-body lowering-state bound. Each Bina lowering call
 returns one machine-code fragment and its checked next cursor.
@@ -1720,3 +1720,28 @@ orchestration and final checked package validation; it is not a standalone
 self-hosted compiler. The image must be trusted local output with the
 seven entries in the documented direct-stage order. This path does not
 authenticate or sandbox machine code.
+
+### Independent source-to-BPK compiler
+
+```sh
+bina bootstrap-native-pipeline compiler-dir emitter-dir scratch-dir examples/bootstrap/compile_pipeline.bina compiler.native
+./compiler.native < source.bina > source.bpk
+bina bootstrap-native-pipeline-rebuild --trust-native examples/bootstrap ./compiler.native scratch-dir compiler-next.native
+```
+
+The compiler controller, lexical analysis, parsing, type checking, lowering and
+package assembly run in one ARM64 macOS executable. No Rust runtime, checked
+interpreter or helper executable is needed for source-to-BPK compilation.
+An empty result denotes rejected source; callers must check it before publishing.
+The native emitter accepts at most 254 functions (the one-byte table branch
+requires n+1 <= 255). The compiler-arena variant uses a bounded 1,048,576-call
+fuel budget; normal applications retain 4096 calls. The per-continuation
+limits and 65536-byte value bounds remain enforced.
+
+The two-generation regression deletes the seed compiler/emitter distributions,
+rebuilds twice using the preceding executable for every source module, compares
+the three executables byte-for-byte, relocates the last executable and checks
+its output against the reference checked packages. Rebuild still uses the
+Rust host for package linking, preparation of the emitter and Mach-O
+publication; autonomous native executable regeneration without that host
+is the remaining self-hosting gate.

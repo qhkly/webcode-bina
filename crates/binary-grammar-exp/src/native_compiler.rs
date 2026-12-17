@@ -22,9 +22,9 @@ use sha2::{Digest, Sha256};
 type R<T> = Result<T, String>;
 const MAX_NATIVE_CALLS: u64 = 1_000_000;
 
-struct Scratch(PathBuf);
+pub(crate) struct Scratch(pub(crate) PathBuf);
 impl Scratch {
-    fn new(parent: &Path) -> R<Self> {
+    pub(crate) fn new(parent: &Path) -> R<Self> {
         let n = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|e| e.to_string())?

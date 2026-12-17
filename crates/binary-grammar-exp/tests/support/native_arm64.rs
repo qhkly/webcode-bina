@@ -784,11 +784,20 @@ pub fn verify_native_compiler_exports(
         &[Val::Int(21)],
         0,
     )?;
-    let extra = (0..105)
-        .map(|i| format!("fn extra{i}()->Int{{0}} "))
+    let mut widest = (1..=253)
+        .map(|i| format!("fn f{i}(x:Int)->Int{{x+{i}}} "))
         .collect::<String>();
-    let over = compile(&format!("{extra}{chain}"))?;
-    assert!(compiler::emit_arm64_export(policy, &over, "top").is_err());
+    widest.push_str("pub fn edge(x:Int)->Int{f1(x)+f128(x)+f129(x)+f253(x)} fn main()->Int{0}");
+    let widest_pkg = compile(&widest)?;
+    let widest_checked = compiler::load_compiled_package(&widest_pkg)?;
+    append_native_export(
+        &mut asm, &mut c, policy, &widest_pkg, "edge", "two_hundred_fifty_four_functions",
+    )?;
+    abi_case(
+        &mut checks, &widest_checked, "edge", "two_hundred_fifty_four_functions", &[Val::Int(21)], 0,
+    )?;
+    let over = compile(&format!("fn extra()->Int{{0}} {widest}"))?;
+    assert!(compiler::emit_arm64_export(policy, &over, "edge").is_err());
 
     checks.push_str("{uint64_t out=777;if(no_args(&out,8,0)!=0||out!=1)return 6; if(no_args(0,8,0)!=1)return 7;}\n");
     if cfg!(all(

@@ -73,6 +73,21 @@ fn cli() -> R<()> {
         println!("prepared native compiler {output}");
         return Ok(());
     }
+    if a[0] == "bootstrap-native-pipeline-rebuild" {
+        let [_, trust, sources, previous, scratch, output] = a.as_slice() else {
+            return Err("usage: bina bootstrap-native-pipeline-rebuild --trust-native <sources-dir> <previous-executable> <scratch-dir> <new-executable>".into());
+        };
+        if trust != "--trust-native" {return Err("only trusted local compiler executables may be run".into());}
+        binary_grammar_exp::bootstrap::rebuild_native_pipeline(Path::new(sources), Path::new(previous), Path::new(scratch), Path::new(output))?;
+        return Ok(());
+    }
+    if a[0] == "bootstrap-native-pipeline" {
+        let [_, compiler, emitter, scratch, source, output] = a.as_slice() else {
+            return Err("usage: bina bootstrap-native-pipeline <compiler-dir> <emitter-dir> <scratch-dir> <pipeline.bina> <new-executable>".into());
+        };
+        binary_grammar_exp::bootstrap::build_native_pipeline(Path::new(compiler), Path::new(emitter), Path::new(scratch), Path::new(source), Path::new(output))?;
+        return Ok(());
+    }
     if a[0] == "bootstrap-native-compile-stages" {
         let [_, trust, image, scratch, input, output] = a.as_slice() else {
             return Err("usage: bina bootstrap-native-compile-stages --trust-native <compiler.image> <scratch-dir> <source.bina> <new.bpk>".into());

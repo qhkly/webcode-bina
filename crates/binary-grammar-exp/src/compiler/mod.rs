@@ -494,7 +494,7 @@ pub(crate) fn emit_arm64_export_dispatch(package:&[u8],name:&str,general:bool,co
     let input=Val::Bytes(Bytes::new(package)?);
     let header=invoke("emit_export_begin",&[input.clone(),Val::Int(id)])?;
     let Val::Bytes(h)=&header else {return Err("invalid ARM64 export header".into())};
-    if h.as_slice().len()!=program.0.functions.len()+2 || program.0.functions.len()>128{
+    if h.as_slice().len()!=program.0.functions.len()+2 || program.0.functions.len()>254{
         return Err("unsupported ARM64 export header".into());
     }
     let mut state=Val::Bytes(Bytes::new(&[])?);

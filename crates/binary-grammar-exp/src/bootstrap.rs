@@ -492,3 +492,117 @@ pub fn compile_standalone_stages_file(image: &Path, scratch: &Path, input: &Path
         Err("standalone compiler stages require macOS ARM64".into())
     }
 }
+
+/// Experimental single-unit compiler pipeline. The controller is compiled
+/// by the existing self-hosted compiler, then linked to its seven stages.
+pub fn build_native_pipeline(compiler_dir: &Path, emitter_dir: &Path, scratch: &Path, pipeline_source: &Path, output: &Path) -> R<()> {
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    {
+        use crate::native_compiler::{NativeCompiler, NativeEmitter};
+        if output.symlink_metadata().is_ok() {return Err("output already exists".into());}
+        let lock=PackageLock::read(&compiler_dir.join("bina.lock"))?;
+        let mut store=PackageStore::open(&compiler_dir.join("cache"))?;
+        let emitter_lock=PackageLock::read(&emitter_dir.join("bina.lock"))?;
+        let mut emitter_store=PackageStore::open(&emitter_dir.join("cache"))?;
+        let emitter_policy=emitter_store.link(&emitter_lock,None,"app")?;
+        let mut emitter=NativeEmitter::build(&emitter_policy,scratch)?;
+        let instances=lock.packages.keys().cloned().collect();
+        let mut compiler=NativeCompiler::build_with_native_emitter(&mut emitter,&mut store,&lock,"app",&instances,scratch)?;
+        let code=compiler.compile(&source(pipeline_source)?)?;
+        drop(compiler);
+        package_native_pipeline(&mut emitter, &store, lock, scratch, &code, output)
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+    {
+        let _=(compiler_dir,emitter_dir,scratch,pipeline_source,output);
+        Err("native pipeline requires ARM64 macOS".into())
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn package_native_pipeline(
+    emitter: &mut crate::native_compiler::NativeEmitter,
+    store: &PackageStore,
+    mut lock: PackageLock,
+    scratch: &Path,
+    code: &[u8],
+    output: &Path,
+) -> R<()> {
+    use crate::{native_image::{self, Entry}, packages::LockedPackage};
+    if lock.packages.contains_key("pipeline") {return Err("pipeline package already exists".into());}
+    // Do not change the input compiler distribution. Publish the new
+        // controller and copy verified dependencies into a private cache.
+        let temp=crate::native_compiler::Scratch::new(scratch)?;
+        let mut linked_store=PackageStore::open(&temp.0.join("cache"))?;
+        for pkg in lock.packages.values() {
+            let path=store.path(&pkg.sha256,true)?;
+            if linked_store.publish(&path)?!=pkg.sha256 {return Err("compiler dependency mismatch".into());}
+        }
+        let artifact=temp.0.join("pipeline.bpk");
+        packages::write_new(&artifact,code).map_err(|e|e.to_string())?;
+        let hash=linked_store.publish(&artifact)?;
+        let driver=lock.roots.insert("app".into(),"pipeline".into()).ok_or("missing compiler root")?;
+        lock.packages.insert("pipeline".into(),LockedPackage{name:"pipeline".into(),version:"1.0.0".into(),sha256:hash,dependencies:[("driver".into(),driver)].into_iter().collect()});
+        let linked=linked_store.link(&lock,None,"app")?;
+        let unit=compiler::native_export_unit(linked,"compile_pipeline")?;
+        let machine=emitter.emit(&unit,"compile_pipeline",true)?;
+        let image=native_image::encode(&[Entry{arity:1,types:[2,0,0,0,0,0,0,0],result:2,code:machine}])?;
+        let executable=crate::macho_exit::from_image(&image)?;
+        packages::write_new_executable(output,&executable).map_err(|e|e.to_string())
+
+}
+
+/// Recompile all compiler and emitter modules with the previous independent
+/// compiler, then emit the next independent compiler. The current host still
+/// links checked modules, prepares the native emitter and publishes Mach-O.
+pub fn rebuild_native_pipeline(sources: &Path, previous: &Path, scratch: &Path, output: &Path) -> R<()> {
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    {
+        use std::process::{Command, Stdio};
+        if output.symlink_metadata().is_ok() {return Err("output already exists".into());}
+        let previous = fs::canonicalize(previous).map_err(|e|e.to_string())?;
+        let temp = crate::native_compiler::Scratch::new(scratch)?;
+        let compile = |code: &str| -> R<Vec<u8>> {
+            let input = temp.0.join("source.bina");
+            fs::write(&input, code).map_err(|e|e.to_string())?;
+            let mut child = Command::new(&previous).env_clear().current_dir(&temp.0)
+                .stdin(fs::File::open(&input).map_err(|e|e.to_string())?)
+                .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e|e.to_string())?;
+            let mut bytes = Vec::new();
+            let read = child.stdout.take().ok_or("missing compiler stdout")?.take(65537).read_to_end(&mut bytes);
+            if read.is_err() || bytes.len()>65536 {
+                let _=child.kill(); let _=child.wait();
+                return Err("invalid compiler output".into());
+            }
+            if !child.wait().map_err(|e|e.to_string())?.success() || bytes.is_empty() {
+                return Err("standalone compiler rejected source".into());
+            }
+            compiler::load_compiled_package(&bytes)?;
+            Ok(bytes)
+        };
+        let distribution = |name: &str, modules: Vec<(&str,String)>, deps: &str| -> R<(PackageLock,PackageStore)> {
+            let store = PackageStore::open(&temp.0.join(name))?;
+            let mut spec = String::from("BINA-LOCK 1\n");
+            for (module,source) in modules {
+                let bytes=compile(&source).map_err(|e|format!("{module}: {e}"))?;
+                let file=temp.0.join("module.bpk");
+                fs::write(&file,bytes).map_err(|e|e.to_string())?;
+                let digest=store.publish(&file)?;
+                spec.push_str(&format!("package {module} {module} 1.0.0 {digest}\n"));
+            }
+            spec.push_str(deps);
+            Ok((PackageLock::parse(&spec)?,store))
+        };
+        let (lock,store)=distribution("compiler",compiler_sources(sources)?,COMPILER_DEPS)?;
+        let (emitter_lock,mut emitter_store)=distribution("emitter",emitter_sources(sources)?,EMITTER_DEPS)?;
+        let policy=emitter_store.link(&emitter_lock,None,"app")?;
+        let mut emitter=crate::native_compiler::NativeEmitter::build(&policy,scratch)?;
+        let controller=compile(&source(&sources.join("compile_pipeline.bina"))?)?;
+        package_native_pipeline(&mut emitter,&store,lock,scratch,&controller,output)
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+    {
+        let _=(sources,previous,scratch,output);
+        Err("native pipeline requires ARM64 macOS".into())
+    }
+}

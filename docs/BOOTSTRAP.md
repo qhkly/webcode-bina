@@ -1666,7 +1666,7 @@ ABI dispatch, byte-buffer assembly, padding the executable layout, and
 file publication. The original paths remain available. The end-to-end
 regression verifies byte equality, rejects swapped policy images, removes
 the source images, relocates the executable and checks exit status 42.
-The header policy now includes six exports (scalar, stdout and stdin/stdout filter size/prefix); rebuild older two- or four-entry header images. The stdout regression compares the native and reference executable bytes, then runs the relocated output program without the source or images and verifies exact binary stdout.
+The header policy now includes eight exports (scalar, stdout, stdin/stdout filter, and framed multi-argument stage size/prefix); rebuild earlier header images. The stdout regression compares the native and reference executable bytes, then runs the relocated output program without the source or images and verifies exact binary stdout.
 This does not yet constitute a standalone self-hosted compiler.
 
 ### Standalone binary filters
@@ -1682,7 +1682,7 @@ fn main()->Int { 0 }
 
 Compile the checked package, emit the `filter` entry and package its image
 using either standalone executable command above. The optional full-native
-packaging path requires the six-entry header image. Input and output are
+packaging path requires the eight-entry header image. Input and output are
 each bounded to 65536 bytes; an extra input byte is detected and rejected
 with exit status 125 before invoking the application. Read/write errors or
 native failure also exit with 125. The trampoline performs macOS read,
@@ -1695,3 +1695,28 @@ bytes, deletes the source and images, relocates the executable, and checks
 binary round trips for 0, 1, 4097 and 65536 bytes plus rejection of 65537
 bytes. This is a bounded input/output primitive, not yet a standalone
 compiler or general filesystem API.
+
+### Standalone native compiler stages
+
+The seven direct compiler stages can now run as individual macOS ARM64
+executables. Starting with the trusted compiler image created by
+`bootstrap-native-prepare`:
+
+```sh
+bina bootstrap-native-compile-stages --trust-native prepared/runner.image scratch-dir source.bina output.bpk
+```
+
+The transitional Rust driver packages each entry into a standalone Mach-O
+executable and sends each call as a frame: for every Bytes argument, an
+eight-byte little-endian length followed by exactly that many bytes.
+An executable supports two through eight such arguments, each bounded
+to 65536 bytes, followed by EOF. Its returned Bytes are raw stdout.
+Truncated, oversized or trailing input exits with status 125.
+The assembly reference is `examples/bootstrap/macho_stage_arm64.s`.
+
+The direct compiler stages run without a Rust native runner or checked
+interpreter. The current driver still performs packaging, compiler-stage
+orchestration and final checked package validation; it is not a standalone
+self-hosted compiler. The image must be trusted local output with the
+seven entries in the documented direct-stage order. This path does not
+authenticate or sandbox machine code.

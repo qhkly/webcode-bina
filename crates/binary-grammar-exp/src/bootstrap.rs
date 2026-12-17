@@ -246,7 +246,7 @@ pub fn build_native_macho_policy_image(
     emitter: &Path, scratch: &Path, input: &Path, kind: &str, output: &Path,
 ) -> R<()> {
     let exports: &[&str] = match kind {
-        "header" => &["executable_text_size", "executable_prefix", "executable_stdout_text_size", "executable_stdout_prefix", "executable_filter_text_size", "executable_filter_prefix"],
+        "header" => &["executable_text_size", "executable_prefix", "executable_stdout_text_size", "executable_stdout_prefix", "executable_filter_text_size", "executable_filter_prefix", "executable_stage_text_size", "executable_stage_prefix"],
         "signature" => &["signature_size", "signature_finish"],
         _ => return Err("expected header or signature policy".into()),
     };
@@ -474,5 +474,21 @@ pub fn compile_prepared_file(
     {
         let _ = (compiler_dir, bundle, scratch, input, output);
         Err("native compiler requires ARM64 macOS or Linux".into())
+    }
+}
+
+/// Compile using a trusted seven-entry compiler image, with each stage
+/// launched as a standalone macOS executable.
+pub fn compile_standalone_stages_file(image: &Path, scratch: &Path, input: &Path, output: &Path) -> R<()> {
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    {
+        if output.symlink_metadata().is_ok() { return Err("output already exists".into()); }
+        let bytes = crate::native_compiler::compile_standalone_stages(image, scratch, &source(input)?)?;
+        packages::write_new(output, &bytes).map_err(|e| e.to_string())
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+    {
+        let _ = (image, scratch, input, output);
+        Err("standalone compiler stages require macOS ARM64".into())
     }
 }

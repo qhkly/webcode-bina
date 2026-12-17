@@ -333,6 +333,12 @@ impl NativeMachO {
                         vec![Ty::Int, Ty::Int],
                         Ty::Bytes,
                     ),
+                    ("executable_stage_text_size", vec![Ty::Int], Ty::Int),
+                    (
+                        "executable_stage_prefix",
+                        vec![Ty::Int, Ty::Int, Ty::Int],
+                        Ty::Bytes,
+                    ),
                 ],
             )?,
             signature: NativeLeaves::open_policy(
@@ -353,7 +359,9 @@ impl NativeMachO {
             | "executable_stdout_text_size"
             | "executable_stdout_prefix"
             | "executable_filter_text_size"
-            | "executable_filter_prefix" => self.header.call_policy("header", name, args),
+            | "executable_filter_prefix"
+            | "executable_stage_text_size"
+            | "executable_stage_prefix" => self.header.call_policy("header", name, args),
             "signature_size" | "signature_finish" => {
                 self.signature.call_policy("signature", name, args)
             }
@@ -679,6 +687,72 @@ impl NativeCompiler {
     pub fn calls(&self) -> &BTreeMap<(String, String), u64> {
         &self.leaves.calls
     }
+}
+
+/// Transitional compiler driver: each trusted compiler stage is a standalone
+/// OS executable. No native runner or checked interpreter executes stages.
+#[cfg(target_os = "macos")]
+pub(crate) fn compile_standalone_stages(
+    image: &Path,
+    scratch_parent: &Path,
+    source: &str,
+) -> R<Vec<u8>> {
+    let entries = native_image::decode(&read_prepared(image, native_image::MAX_IMAGE as u64)?)?;
+    if entries.len() != compiler::DIRECT_STAGES.len() {
+        return Err("invalid compiler stage count".into());
+    }
+    let scratch = Scratch::new(scratch_parent)?;
+    let mut stages = BTreeMap::new();
+    for (entry, &(name, arity)) in entries.into_iter().zip(compiler::DIRECT_STAGES) {
+        if entry.arity as usize != arity
+            || entry.result != 2
+            || entry.types[..arity].iter().any(|&t| t != 2)
+        {
+            return Err("invalid compiler stage ABI".into());
+        }
+        let executable = crate::macho_exit::from_image(&native_image::encode(&[entry])?)?;
+        let path = scratch.0.join(name);
+        crate::packages::write_new_executable(&path, &executable).map_err(|e| e.to_string())?;
+        stages.insert(name, path);
+    }
+    compiler::compile_source_with_dispatch(source, &mut |name, args| {
+        let stage = stages.get(name).ok_or("unknown compiler stage")?;
+        let mut frame = Vec::new();
+        for arg in args {
+            let Val::Bytes(bytes) = arg else {
+                return Err("expected Bytes stage argument".into());
+            };
+            frame.extend_from_slice(&(bytes.as_slice().len() as u64).to_le_bytes());
+            frame.extend_from_slice(bytes.as_slice());
+        }
+        // File-backed stdin avoids a pipe deadlock when a stage rejects input.
+        let input = scratch.0.join("input");
+        fs::write(&input, frame).map_err(|e| e.to_string())?;
+        let mut child = Command::new(stage)
+            .env_clear()
+            .current_dir(&scratch.0)
+            .stdin(fs::File::open(&input).map_err(|e| e.to_string())?)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let mut result = Vec::new();
+        let read = child
+            .stdout
+            .take()
+            .ok_or("missing stage stdout")?
+            .take(65537)
+            .read_to_end(&mut result);
+        if read.is_err() || result.len() > 65536 {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("invalid standalone stage output".into());
+        }
+        if !child.wait().map_err(|e| e.to_string())?.success() {
+            return Err(format!("standalone stage {name} failed"));
+        }
+        Ok(Val::Bytes(Bytes::new(&result)?))
+    })
 }
 
 // The five bounded Bina machine-code generation stages. Their exact

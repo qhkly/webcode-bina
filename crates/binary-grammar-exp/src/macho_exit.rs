@@ -250,7 +250,9 @@ fn from_image_with(
         | "executable_stdout_text_size"
         | "executable_stdout_prefix"
         | "executable_filter_text_size"
-        | "executable_filter_prefix" => layout.call_export(name, args),
+        | "executable_filter_prefix"
+        | "executable_stage_text_size"
+        | "executable_stage_prefix" => layout.call_export(name, args),
         _ => policy.call_export(name, args),
     })
 }
@@ -279,6 +281,8 @@ fn from_image_with_policy(
             "executable_filter_prefix",
             232,
         )
+    } else if *arity >= 2 && *result == 2 && types[..*arity as usize].iter().all(|&t| t == 2) {
+        ("executable_stage_text_size", "executable_stage_prefix", 320)
     } else if *arity != 0 {
         return Err("executable requires a zero-argument export or Bytes -> Bytes filter".into());
     } else if *result == 2 {
@@ -298,7 +302,11 @@ fn from_image_with_policy(
         Val::Int(n) if n > 0 && n <= 16384 => n as usize,
         _ => return Err("invalid Bina signature size".into()),
     };
-    let mut b = match call(prefix_export, &[code_len, Val::Int(sig_size as i64)])? {
+    let mut prefix_args = vec![code_len, Val::Int(sig_size as i64)];
+    if *arity >= 2 {
+        prefix_args.push(Val::Int(*arity as i64));
+    }
+    let mut b = match call(prefix_export, &prefix_args)? {
         Val::Bytes(bytes) if bytes.as_slice().len() == ENTRY_OFFSET + stub_len => {
             bytes.as_slice().to_vec()
         }

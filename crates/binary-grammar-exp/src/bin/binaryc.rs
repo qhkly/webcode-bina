@@ -73,6 +73,14 @@ fn cli() -> R<()> {
         println!("prepared native compiler {output}");
         return Ok(());
     }
+    if a[0] == "bootstrap-native-compile-stages" {
+        let [_, trust, image, scratch, input, output] = a.as_slice() else {
+            return Err("usage: bina bootstrap-native-compile-stages --trust-native <compiler.image> <scratch-dir> <source.bina> <new.bpk>".into());
+        };
+        if trust != "--trust-native" { return Err("only trusted local compiler images may be executed".into()); }
+        binary_grammar_exp::bootstrap::compile_standalone_stages_file(Path::new(image), Path::new(scratch), Path::new(input), Path::new(output))?;
+        return Ok(());
+    }
     if a[0] == "bootstrap-native-compile-prepared" {
         let [_, trust, compiler, bundle, scratch, input, output] = a.as_slice() else {
             return Err("usage: bina bootstrap-native-compile-prepared --trust-native <compiler-dir> <bundle-dir> <scratch-dir> <source.bina> <new.bpk>".into());

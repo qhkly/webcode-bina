@@ -105,6 +105,31 @@ fn native_call_protocol_self_hosted() {
         &sources.join("native_call_protocol.bina"),
         &package,
     ]);
+    let protocol = root.join("protocol.image");
+    invoke(&[
+        Path::new("bootstrap-native-protocol-image"),
+        &emitter,
+        &root,
+        &package,
+        &protocol,
+    ]);
+    let metadata_package = root.join("metadata.bpk");
+    let metadata = root.join("metadata.image");
+    invoke(&[
+        Path::new("bootstrap-native-compile"),
+        &seed,
+        &emitter,
+        &root,
+        &sources.join("native_image_format.bina"),
+        &metadata_package,
+    ]);
+    invoke(&[
+        Path::new("bootstrap-native-metadata-image"),
+        &emitter,
+        &root,
+        &metadata_package,
+        &metadata,
+    ]);
     for name in ["entry_index", "value_valid"] {
         let image = root.join(name);
         invoke(&[
@@ -118,6 +143,10 @@ fn native_call_protocol_self_hosted() {
         let mut child = Command::new(env!("CARGO_BIN_EXE_bina-native-runner"))
             .arg("--trusted-image")
             .arg(&image)
+            .arg("--protocol-image")
+            .arg(&protocol)
+            .arg("--metadata-image")
+            .arg(&metadata)
             .env("PATH", &empty)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -149,4 +178,39 @@ fn native_call_protocol_self_hosted() {
         drop(input);
         assert!(child.wait().unwrap().success());
     }
+    // The runner itself must reject malformed wire inputs before invoking the target.
+    let target = root.join("entry_index");
+    for words in [vec![1u64], vec![0, 1, 65537], vec![0, 1, u64::MAX]] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_bina-native-runner"))
+            .arg("--trusted-image")
+            .arg(&target)
+            .arg("--protocol-image")
+            .arg(&protocol)
+            .arg("--metadata-image")
+            .arg(&metadata)
+            .env("PATH", &empty)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        for word in words {
+            input.write_all(&word.to_le_bytes()).unwrap();
+        }
+        drop(input);
+        let result = child.wait_with_output().unwrap();
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+    }
+    let result = Command::new(env!("CARGO_BIN_EXE_bina-native-runner"))
+        .arg("--trusted-image")
+        .arg(&target)
+        .arg("--protocol-image")
+        .arg(&metadata)
+        .env("PATH", &empty)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
 }

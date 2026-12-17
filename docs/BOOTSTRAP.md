@@ -1606,6 +1606,24 @@ physical bounds and safe ABI limits, and performs OS memory mapping and
 dispatch. This is an incremental migration, not a security sandbox or an
 independent compiler.
 
+### Native call protocol validation
+
+The optional call protocol policy is generated from
+`examples/bootstrap/native_call_protocol.bina`:
+
+```sh
+bina bootstrap-native-compile <compiler-dir> <emitter-dir> <scratch-dir> examples/bootstrap/native_call_protocol.bina protocol.bpk
+bina bootstrap-native-protocol-image <emitter-dir> <scratch-dir> protocol.bpk protocol.image
+bina-native-runner --trusted-image app.image --metadata-image metadata.image --protocol-image protocol.image
+```
+
+The Bina machine code validates entry indexes, argument words and result
+words. The loader retains its physical memory bounds and OS I/O. Both
+optional policy images are explicitly trusted, and the legacy runner
+invocation remains available. The tests cover malformed entry indexes,
+oversized byte lengths and mismatched policy ABIs with both policies
+enabled simultaneously.
+
 ### Native SHA-256 signing
 
 The SHA-256 initial state, message padding, schedule, compression rounds and

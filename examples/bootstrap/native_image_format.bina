@@ -1,0 +1,19 @@
+fn aligned(n:Int)->Bool { (while x:Int=n;x>=4{x-4})==0 }
+fn read32(b:Bytes,i:Int)->Int {
+    byte_at(b,i)+byte_at(b,i+1)*256+byte_at(b,i+2)*65536+byte_at(b,i+3)*16777216
+}
+pub fn image_count(header:Bytes)->Int {
+    if byte_len(header)==12 {
+        let count:Int=read32(header,8);
+        if byte_slice(header,0,8)==bytes(0x424e494d47303031) && count>0 && count<=4096 {count} else {-1}
+    } else {-1}
+}
+pub fn entry_size(header:Bytes)->Int {
+    if byte_len(header)==14 {
+        let arity:Int=byte_at(header,0);
+        let size:Int=read32(header,10);
+        let valid:Int=while i:Int=1;i<=8 && byte_at(header,i)<=2 && (i<=arity || byte_at(header,i)==0){i+1};
+        if arity<=8 && byte_at(header,9)<=2 && valid==9 && size>0 && size<=524288 && aligned(byte_at(header,10)) {size} else {-1}
+    } else {-1}
+}
+fn main()->Int {0}

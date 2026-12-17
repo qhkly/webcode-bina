@@ -214,6 +214,20 @@ pub fn build_native_application_image(
     export: &str,
     output: &Path,
 ) -> R<()> {
+    build_native_application_images(emitter_dir, scratch, input, &[export], output)
+}
+
+/// Emit the four SHA-256 exports in the fixed signing-runner ABI order.
+pub fn build_native_sha256_image(
+    emitter_dir: &Path, scratch: &Path, input: &Path, output: &Path,
+) -> R<()> {
+    build_native_application_images(emitter_dir, scratch, input,
+        &["schedule_chunk", "rounds_chunk", "finish", "setup"], output)
+}
+
+fn build_native_application_images(
+    emitter_dir: &Path, scratch: &Path, input: &Path, exports: &[&str], output: &Path,
+) -> R<()> {
     #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
     {
         use crate::{native_compiler::NativeEmitter, native_image::{self, Entry}};
@@ -230,37 +244,41 @@ pub fn build_native_application_image(
             return Err("ARM64 export input budget".into());
         }
         let program = compiler::load_compiled_package(&package)?;
-        let signature = program.exports().into_iter()
-            .find(|signature| signature.name == export)
-            .ok_or("unknown ARM64 export")?;
-        if signature.parameters.len() > 8 {
-            return Err("unsupported ARM64 export signature".into());
-        }
+        let signatures = program.exports();
         let lock = PackageLock::read(&emitter_dir.join("bina.lock"))?;
         let mut store = PackageStore::open(&emitter_dir.join("cache"))?;
         let policy = store.link(&lock, None, "app")?;
         let mut emitter = NativeEmitter::build(&policy, scratch)?;
-        let code = emitter.emit(&package, export, false)?;
         let tag = |t| match t {
             compiler::Ty::Int => 0,
             compiler::Ty::Bool => 1,
             compiler::Ty::Bytes => 2,
         };
-        let mut types = [0; 8];
-        for (slot, ty) in types.iter_mut().zip(&signature.parameters) {
-            *slot = tag(*ty);
+        let mut entries = Vec::new();
+        for &export in exports {
+            let signature = signatures.iter().find(|signature| signature.name == export)
+                .ok_or("unknown ARM64 export")?;
+            if signature.parameters.len() > 8 {
+                return Err("unsupported ARM64 export signature".into());
+            }
+            let code = emitter.emit(&package, export, false)?;
+            let mut types = [0; 8];
+            for (slot, ty) in types.iter_mut().zip(&signature.parameters) {
+                *slot = tag(*ty);
+            }
+            entries.push(Entry {
+                arity: signature.parameters.len() as u8,
+                types,
+                result: tag(signature.returns),
+                code,
+            });
         }
-        let image = native_image::encode(&[Entry {
-            arity: signature.parameters.len() as u8,
-            types,
-            result: tag(signature.returns),
-            code,
-        }])?;
+        let image = native_image::encode(&entries)?;
         packages::write_new(output, &image).map_err(|e| e.to_string())
     }
     #[cfg(not(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))))]
     {
-        let _ = (emitter_dir, scratch, input, export, output);
+        let _ = (emitter_dir, scratch, input, exports, output);
         Err("native application image requires ARM64 macOS or Linux".into())
     }
 }

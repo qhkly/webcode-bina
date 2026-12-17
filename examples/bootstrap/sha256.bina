@@ -129,4 +129,13 @@ pub fn finish(state:Bytes,work:Bytes)->Bytes {
         }
     } else { bytes(0x) }
 }
+pub fn setup(n:Int)->Bytes {
+    if n>=0 && n<=65536 {
+        let remainder:Int=n-quotient(n,64)*64;
+        let width:Int=if remainder<56 {64-remainder} else {128-remainder};
+        let pad:Bytes=while b:Bytes=bytes(0x80);byte_len(b)<width-8{byte_push(b,0)};
+        let initial:Bytes=byte_concat(bytes(0x6a09e667bb67ae853c6ef372a54ff53a),bytes(0x510e527f9b05688c1f83d9ab5be0cd19));
+        byte_concat(initial,byte_concat(pad,byte_concat(bytes(0x00000000),be32(n*8))))
+    } else {bytes(0x)}
+}
 fn main()->Int { 0 }

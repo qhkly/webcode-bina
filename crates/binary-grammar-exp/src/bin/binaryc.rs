@@ -101,6 +101,16 @@ fn cli() -> R<()> {
         println!("built macOS ARM64 executable {output}");
         return Ok(());
     }
+    if a[0] == "bootstrap-native-sha256-image" {
+        let [_, emitter, scratch, input, output] = a.as_slice() else {
+            return Err("usage: bina bootstrap-native-sha256-image <emitter-dir> <scratch-dir> <sha256.bpk> <new.image>".into());
+        };
+        binary_grammar_exp::bootstrap::build_native_sha256_image(
+            Path::new(emitter), Path::new(scratch), Path::new(input), Path::new(output),
+        )?;
+        println!("built trusted native SHA-256 image {output}");
+        return Ok(());
+    }
     if a[0] == "bootstrap-native-app-image" {
         let [_, emitter, scratch, input, export, output] = a.as_slice() else {
             return Err("usage: bina bootstrap-native-app-image <emitter-dir> <scratch-dir> <input.bpk> <export> <new.image>".into());

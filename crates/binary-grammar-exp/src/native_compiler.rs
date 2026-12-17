@@ -265,6 +265,7 @@ impl NativeSha256 {
             ("schedule_chunk", vec![Ty::Bytes]),
             ("rounds_chunk", vec![Ty::Bytes, Ty::Bytes, Ty::Int]),
             ("finish", vec![Ty::Bytes, Ty::Bytes]),
+            ("setup", vec![Ty::Int]),
         ];
         if entries.len() != signatures.len() {
             return Err("invalid SHA256 image entry count".into());
@@ -322,25 +323,11 @@ impl NativeSha256 {
         if page.len() != 4096 {
             return Err("expected a complete signing page".into());
         }
-        let initial = [
-            0x6a09e667u32,
-            0xbb67ae85,
-            0x3c6ef372,
-            0xa54ff53a,
-            0x510e527f,
-            0x9b05688c,
-            0x1f83d9ab,
-            0x5be0cd19,
-        ];
-        let mut state: Vec<u8> = initial.iter().flat_map(|x| x.to_be_bytes()).collect();
-        let mut padding = [0u8; 64];
-        padding[0] = 128;
-        padding[56..].copy_from_slice(&(4096u64 * 8).to_be_bytes());
+        let setup = self.call("setup", &[Val::Int(page.len() as i64)], 96)?;
+        let mut state = setup[..32].to_vec();
+        let padding = &setup[32..];
         let bytes = |data: &[u8]| Bytes::new(data).map(Val::Bytes);
-        for block in page
-            .chunks_exact(64)
-            .chain(std::iter::once(padding.as_slice()))
-        {
+        for block in page.chunks_exact(64).chain(std::iter::once(padding)) {
             let mut schedule = block.to_vec();
             for n in 3..=8 {
                 schedule = self.call("schedule_chunk", &[bytes(&schedule)?], n * 32)?;

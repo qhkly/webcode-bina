@@ -69,6 +69,40 @@ fn rejects_invalid_chunk_boundaries() {
     );
 }
 
+#[test]
+fn setup_matches_padding_at_every_block_boundary() {
+    let program = check_source(include_str!("../../../examples/bootstrap/sha256.bina")).unwrap();
+    let initial = [
+        0x6a09e667u32,
+        0xbb67ae85,
+        0x3c6ef372,
+        0xa54ff53a,
+        0x510e527f,
+        0x9b05688c,
+        0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    for len in (0..128).chain([4096, 65535, 65536]) {
+        let Val::Bytes(setup) = program.call_export("setup", &[Val::Int(len)]).unwrap() else {
+            panic!("expected bytes")
+        };
+        let mut expected: Vec<u8> = initial.iter().flat_map(|x| x.to_be_bytes()).collect();
+        let mut padding = vec![128];
+        while (len as usize + padding.len()) % 64 != 56 {
+            padding.push(0);
+        }
+        padding.extend_from_slice(&((len as u64) * 8).to_be_bytes());
+        expected.extend(padding);
+        assert_eq!(setup.as_slice(), expected, "length {len}");
+    }
+    for len in [-1, 65537] {
+        assert_eq!(
+            program.call_export("setup", &[Val::Int(len)]).unwrap(),
+            Val::Bytes(Bytes::new(&[]).unwrap())
+        );
+    }
+}
+
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 #[test]
 fn sha256_self_hosted_native_execution() {
@@ -115,28 +149,20 @@ fn sha256_self_hosted_native_execution() {
         &sources.join("sha256.bina"),
         &package,
     ]);
-    let mut entries = Vec::new();
-    for name in ["schedule_chunk", "rounds_chunk", "finish"] {
-        let image = root.join(name);
-        invoke(&[
-            Path::new("bootstrap-native-app-image"),
-            &emitter,
-            &root,
-            &package,
-            Path::new(name),
-            &image,
-        ]);
-        let mut decoded =
-            binary_grammar_exp::native_image::decode(&fs::read(image).unwrap()).unwrap();
-        assert_eq!(decoded.len(), 1);
-        entries.append(&mut decoded);
-    }
     let image = root.join("sha256.image");
-    fs::write(
+    invoke(&[
+        Path::new("bootstrap-native-sha256-image"),
+        &emitter,
+        &root,
+        &package,
         &image,
-        binary_grammar_exp::native_image::encode(&entries).unwrap(),
-    )
-    .unwrap();
+    ]);
+    assert_eq!(
+        binary_grammar_exp::native_image::decode(&fs::read(&image).unwrap())
+            .unwrap()
+            .len(),
+        4
+    );
     let mut child = Command::new(env!("CARGO_BIN_EXE_bina-native-runner"))
         .arg("--trusted-image")
         .arg(&image)
@@ -172,20 +198,15 @@ fn sha256_self_hosted_native_execution() {
         output.read_exact(&mut result).unwrap();
         result
     };
-    let initial: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
     let bytes = |data: &[u8]| Val::Bytes(Bytes::new(data).unwrap());
     for len in [0usize, 3, 56, 129, 4096] {
         let data: Vec<u8> = (0..len).map(|i| (i * 137) as u8).collect();
+        let setup = call(3, &[Val::Int(len as i64)]);
+        assert!(setup.len() >= 41);
+        let mut state = setup[..32].to_vec();
         let mut padded = data.clone();
-        padded.push(128);
-        while padded.len() % 64 != 56 {
-            padded.push(0);
-        }
-        padded.extend_from_slice(&((len as u64) * 8).to_be_bytes());
-        let mut state: Vec<u8> = initial.iter().flat_map(|x| x.to_be_bytes()).collect();
+        padded.extend_from_slice(&setup[32..]);
+        assert_eq!(padded.len() % 64, 0);
         for block in padded.chunks_exact(64) {
             let mut schedule = block.to_vec();
             for _ in 0..6 {

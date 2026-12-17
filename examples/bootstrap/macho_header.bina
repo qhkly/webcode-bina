@@ -50,7 +50,7 @@ fn other(text_size:Int,sig_size:Int)->Bytes {
     byte_concat(byte_concat(dyld,version),byte_concat(entry,sig))
 }
 pub fn macho_header(code_len:Int,text_size:Int,sig_size:Int)->Bytes {
-    if code_len<48 || code_len>524336 || text_size<16384 || text_size>540672 || sig_size<1 || sig_size>16384 {
+    if code_len<48 || code_len>524412 || text_size<16384 || text_size>540672 || sig_size<1 || sig_size>16384 {
         bytes(0x)
     } else {
         let commands:Bytes=byte_concat(pagezero(),byte_concat(text_segment(code_len,text_size),byte_concat(linkedit(text_size,sig_size),other(text_size,sig_size))));
@@ -71,6 +71,27 @@ pub fn executable_prefix(code_len:Int,sig_size:Int)->Bytes {
         if byte_len(header)!=424 { bytes(0x) } else {
             let padded:Bytes=while b:Bytes=header;byte_len(b)<1024{byte_push(b,0)};
             byte_concat(padded,byte_concat(bytes(0xff8300d1e0030091010180d2e243009108000094a0000035),bytes(0xe00340f9300080d2011000d4000020d4a00f80d2fcffff17)))
+        }
+    }
+}
+pub fn executable_stdout_text_size(code_len:Int)->Int {
+    if code_len<4 || code_len>524288 {0} else {
+        let pages:Int=while q:Int=0;q*16384<1148+code_len{q+1};
+        pages*16384
+    }
+}
+pub fn executable_stdout_prefix(code_len:Int,sig_size:Int)->Bytes {
+    let n:Int=executable_stdout_text_size(code_len);
+    if n==0 {bytes(0x)} else {
+        let header:Bytes=macho_header(code_len+124,n,sig_size);
+        if byte_len(header)!=424 {bytes(0x)} else {
+            let padded:Bytes=while b:Bytes=header;byte_len(b)<1024{byte_push(b,0)};
+            let a:Bytes=bytes(0xff4340d1ff4300d1e0030091010180d22100a0f2e2030091);
+            let b:Bytes=bytes(0x1900009480020035f40340f99f4240f128020054f3230091);
+            let c:Bytes=bytes(0xb40100b4200080d2e10313aae20314aa900080d2011000d4);
+            let d:Bytes=bytes(0x22010054000100b41f0014ebc80000547302008b940200cb);
+            let e:Bytes=bytes(0xf4ffff17000080d202000014a00f80d2300080d2011000d4);
+            byte_concat(padded,byte_concat(a,byte_concat(b,byte_concat(c,byte_concat(d,byte_concat(e,bytes(0x000020d4)))))))
         }
     }
 }

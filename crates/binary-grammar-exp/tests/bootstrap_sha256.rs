@@ -348,14 +348,73 @@ fn sha256_self_hosted_native_execution() {
         .unwrap();
     assert!(!result.status.success());
     assert!(!rejected_policy.exists());
+    let output_source = root.join("output.bina");
+    let output_package = root.join("output.bpk");
+    let output_image = root.join("output.image");
+    let output_native = root.join("output.native");
+    fs::write(
+        &output_source,
+        "pub fn output()->Bytes { bytes(0x0042ff0a) } fn main()->Int {0}",
+    )
+    .unwrap();
+    invoke(&[
+        Path::new("bootstrap-native-compile"),
+        &seed,
+        &emitter,
+        &root,
+        &output_source,
+        &output_package,
+    ]);
+    invoke(&[
+        Path::new("bootstrap-native-app-image"),
+        &emitter,
+        &root,
+        &output_package,
+        Path::new("output"),
+        &output_image,
+    ]);
+    invoke(&[
+        Path::new("bootstrap-native-app-executable-full-native"),
+        Path::new("--trust-native"),
+        &output_image,
+        &output_native,
+        &image,
+        &header,
+        &signature,
+    ]);
+    let reference_output = root.join("output-reference");
+    invoke(&[
+        Path::new("bootstrap-native-app-executable"),
+        Path::new("--trust-native"),
+        &output_image,
+        &reference_output,
+    ]);
+    assert_eq!(
+        fs::read(&output_native).unwrap(),
+        fs::read(&reference_output).unwrap()
+    );
+    fs::remove_file(&output_image).unwrap();
+    fs::remove_file(&output_package).unwrap();
+    fs::remove_file(&output_source).unwrap();
     fs::remove_file(&header).unwrap();
     fs::remove_file(&signature).unwrap();
     let isolated = root.join("isolated");
     fs::create_dir(&isolated).unwrap();
     let relocated = isolated.join("app");
     fs::rename(&full_native, &relocated).unwrap();
+    let relocated_output = isolated.join("output");
+    fs::rename(&output_native, &relocated_output).unwrap();
     fs::remove_file(&app_image).unwrap();
     fs::remove_file(&image).unwrap();
+    let output = Command::new(&relocated_output)
+        .env_clear()
+        .env("PATH", &empty_path)
+        .current_dir(&isolated)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.stdout, [0, 0x42, 0xff, 0x0a]);
+
     assert_eq!(
         Command::new(&relocated)
             .env_clear()

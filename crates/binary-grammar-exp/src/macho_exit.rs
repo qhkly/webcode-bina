@@ -1,6 +1,6 @@
 //! Minimal ARM64 macOS executable for a trusted, closed scalar export.
 //! No linker, assembler, external signer, or Bina runner at execution time.
-//! The generated program returns the low eight bits through the OS exit status.
+//! Scalars return the low eight bits as exit status; Bytes are written to stdout.
 use crate::native_image::{self, Entry};
 use sha2::{Digest, Sha256};
 
@@ -245,7 +245,10 @@ fn from_image_with(
     ))?;
     let policy = signature_policy()?;
     from_image_with_policy(image, hash, |name, args| match name {
-        "executable_text_size" | "executable_prefix" => layout.call_export(name, args),
+        "executable_text_size"
+        | "executable_prefix"
+        | "executable_stdout_text_size"
+        | "executable_stdout_prefix" => layout.call_export(name, args),
         _ => policy.call_export(name, args),
     })
 }
@@ -258,16 +261,25 @@ fn from_image_with_policy(
     let entries = native_image::decode(image)?;
     let [Entry {
         arity: 0,
-        result: 0 | 1,
+        result,
         code,
         ..
     }] = entries.as_slice()
     else {
-        return Err("executable requires exactly one zero-argument Int or Bool export".into());
+        return Err("executable requires exactly one zero-argument export".into());
     };
     use crate::compiler::{Bytes, Val};
     let code_len = Val::Int(code.len() as i64);
-    let text_size = match call("executable_text_size", &[code_len.clone()])? {
+    let (size_export, prefix_export, stub_len) = if *result == 2 {
+        (
+            "executable_stdout_text_size",
+            "executable_stdout_prefix",
+            124,
+        )
+    } else {
+        ("executable_text_size", "executable_prefix", 48)
+    };
+    let text_size = match call(size_export, &[code_len.clone()])? {
         Val::Int(n) if n > 0 && n <= 540672 => n as usize,
         _ => return Err("invalid Bina executable text size".into()),
     };
@@ -275,8 +287,8 @@ fn from_image_with_policy(
         Val::Int(n) if n > 0 && n <= 16384 => n as usize,
         _ => return Err("invalid Bina signature size".into()),
     };
-    let mut b = match call("executable_prefix", &[code_len, Val::Int(sig_size as i64)])? {
-        Val::Bytes(bytes) if bytes.as_slice().len() == ENTRY_OFFSET + 48 => {
+    let mut b = match call(prefix_export, &[code_len, Val::Int(sig_size as i64)])? {
+        Val::Bytes(bytes) if bytes.as_slice().len() == ENTRY_OFFSET + stub_len => {
             bytes.as_slice().to_vec()
         }
         _ => return Err("invalid Bina executable prefix".into()),
@@ -422,8 +434,8 @@ mod tests {
         }
     }
     #[test]
-    fn rejects_non_scalar_or_nonzero_arity() {
-        for (arity, result) in [(1, 0), (0, 2)] {
+    fn rejects_nonzero_arity() {
+        for (arity, result) in [(1, 0), (1, 2)] {
             let image = native_image::encode(&[Entry {
                 arity,
                 result,

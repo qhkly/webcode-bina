@@ -321,6 +321,12 @@ impl NativeMachO {
                 &[
                     ("executable_text_size", vec![Ty::Int], Ty::Int),
                     ("executable_prefix", vec![Ty::Int, Ty::Int], Ty::Bytes),
+                    ("executable_stdout_text_size", vec![Ty::Int], Ty::Int),
+                    (
+                        "executable_stdout_prefix",
+                        vec![Ty::Int, Ty::Int],
+                        Ty::Bytes,
+                    ),
                 ],
             )?,
             signature: NativeLeaves::open_policy(
@@ -336,9 +342,10 @@ impl NativeMachO {
     }
     pub(crate) fn call(&mut self, name: &str, args: &[Val]) -> R<Val> {
         match name {
-            "executable_text_size" | "executable_prefix" => {
-                self.header.call_policy("header", name, args)
-            }
+            "executable_text_size"
+            | "executable_prefix"
+            | "executable_stdout_text_size"
+            | "executable_stdout_prefix" => self.header.call_policy("header", name, args),
             "signature_size" | "signature_finish" => {
                 self.signature.call_policy("signature", name, args)
             }

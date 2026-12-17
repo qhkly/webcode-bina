@@ -1546,7 +1546,7 @@ preparation, rebuild and execution, not from building the Rust host itself
 or from the separate legacy application-native linking path.
 ARM64 macOS is the tested platform; Linux still needs independent validation.
 
-### Standalone macOS ARM64 scalar applications (experimental)
+### Standalone macOS ARM64 applications (experimental)
 
 ```sh
 bina bootstrap-native-compile compiler-dir emitter-dir scratch-dir app.bina app.bpk
@@ -1565,7 +1565,7 @@ policies are invoked by the Rust host through the checked interpreter.
 The host provides file publication and dispatches the page hashes. No rustc, clang, ld or codesign is invoked.
 The resulting executable needs macOS and its system dynamic loader, not the
 Bina CLI, Rust runner, source, checked package or image. The OS exit status
-is the low eight bits of the scalar result (native failure uses 125).
+is the low eight bits of the scalar result (native failure uses 125). A zero-argument Bytes export instead writes its binary result directly to stdout using the macOS write syscall, then exits with status zero. The output trampoline handles partial writes, rejects lengths above 65536, and exits with 125 on native or write failure.
 This is not a general-purpose application ABI, an external distribution
 signature, a sandbox, or a fully self-hosted compiler. Only trusted local
 images may be packaged. Other export signatures and output replacement
@@ -1666,4 +1666,5 @@ ABI dispatch, byte-buffer assembly, padding the executable layout, and
 file publication. The original paths remain available. The end-to-end
 regression verifies byte equality, rejects swapped policy images, removes
 the source images, relocates the executable and checks exit status 42.
+The header policy now includes four exports (scalar and stdout size/prefix); rebuild older two-entry header images. The stdout regression compares the native and reference executable bytes, then runs the relocated output program without the source or images and verifies exact binary stdout.
 This does not yet constitute a standalone self-hosted compiler.

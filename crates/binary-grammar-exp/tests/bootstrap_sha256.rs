@@ -68,3 +68,138 @@ fn rejects_invalid_chunk_boundaries() {
         empty
     );
 }
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+#[test]
+fn sha256_self_hosted_native_execution() {
+    use std::{
+        fs,
+        io::{Read, Write},
+        path::Path,
+        process::{Command, Stdio},
+    };
+    let root = std::env::temp_dir().join(format!("bina-sha256-native-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/bootstrap");
+    let seed = root.join("compiler");
+    let emitter = root.join("emitter");
+    let package = root.join("sha256.bpk");
+    let empty_path = root.join("empty");
+    fs::create_dir(&empty_path).unwrap();
+    let invoke = |args: &[&Path]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_bina"))
+            .args(args)
+            .env("PATH", &empty_path)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    invoke(&[Path::new("bootstrap-seed"), &sources, &seed]);
+    invoke(&[Path::new("bootstrap-emitter"), &sources, &seed, &emitter]);
+    invoke(&[
+        Path::new("bootstrap-native-compile"),
+        &seed,
+        &emitter,
+        &root,
+        &sources.join("sha256.bina"),
+        &package,
+    ]);
+    let mut entries = Vec::new();
+    for name in ["schedule_chunk", "rounds_chunk", "finish"] {
+        let image = root.join(name);
+        invoke(&[
+            Path::new("bootstrap-native-app-image"),
+            &emitter,
+            &root,
+            &package,
+            Path::new(name),
+            &image,
+        ]);
+        let mut decoded =
+            binary_grammar_exp::native_image::decode(&fs::read(image).unwrap()).unwrap();
+        assert_eq!(decoded.len(), 1);
+        entries.append(&mut decoded);
+    }
+    let image = root.join("sha256.image");
+    fs::write(
+        &image,
+        binary_grammar_exp::native_image::encode(&entries).unwrap(),
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bina-native-runner"))
+        .arg("--trusted-image")
+        .arg(image)
+        .env("PATH", &empty_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = child.stdout.take().unwrap();
+    let mut call = |id: u64, args: &[Val]| {
+        input.write_all(&id.to_le_bytes()).unwrap();
+        for arg in args {
+            match arg {
+                Val::Int(n) => input.write_all(&n.to_le_bytes()).unwrap(),
+                Val::Bytes(b) => {
+                    input
+                        .write_all(&(b.as_slice().len() as u64).to_le_bytes())
+                        .unwrap();
+                    input.write_all(b.as_slice()).unwrap();
+                }
+                _ => panic!("unexpected argument"),
+            }
+        }
+        input.flush().unwrap();
+        let mut word = [0; 8];
+        output.read_exact(&mut word).unwrap();
+        assert_eq!(u64::from_le_bytes(word), 0, "native entry {id}");
+        output.read_exact(&mut word).unwrap();
+        let len = u64::from_le_bytes(word) as usize;
+        assert!(len <= 256);
+        let mut result = vec![0; len];
+        output.read_exact(&mut result).unwrap();
+        result
+    };
+    let initial: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bytes = |data: &[u8]| Val::Bytes(Bytes::new(data).unwrap());
+    for len in [0usize, 3, 56, 129, 4096] {
+        let data: Vec<u8> = (0..len).map(|i| (i * 137) as u8).collect();
+        let mut padded = data.clone();
+        padded.push(128);
+        while padded.len() % 64 != 56 {
+            padded.push(0);
+        }
+        padded.extend_from_slice(&((len as u64) * 8).to_be_bytes());
+        let mut state: Vec<u8> = initial.iter().flat_map(|x| x.to_be_bytes()).collect();
+        for block in padded.chunks_exact(64) {
+            let mut schedule = block.to_vec();
+            for _ in 0..6 {
+                schedule = call(0, &[bytes(&schedule)]);
+            }
+            let mut work = state.clone();
+            for start in (0..64).step_by(8) {
+                work = call(1, &[bytes(&work), bytes(&schedule), Val::Int(start)]);
+            }
+            state = call(2, &[bytes(&state), bytes(&work)]);
+        }
+        assert_eq!(state.as_slice(), &Sha256::digest(&data)[..], "length {len}");
+    }
+    drop(call);
+    drop(input);
+    assert!(child.wait().unwrap().success());
+}

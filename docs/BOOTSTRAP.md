@@ -1588,6 +1588,24 @@ macOS 26 minimal dyld/16 KiB layout observations
 The implementation was independently written and verified against a local
 Apple linker fixture and real process execution.
 
+### Native image metadata validation
+
+The optional native runner metadata policy is generated from
+`examples/bootstrap/native_image_format.bina`:
+
+```sh
+bina bootstrap-native-compile <compiler-dir> <emitter-dir> <scratch-dir> examples/bootstrap/native_image_format.bina metadata.bpk
+bina bootstrap-native-metadata-image <emitter-dir> <scratch-dir> metadata.bpk metadata.image
+bina-native-runner --trusted-image app.image --metadata-image metadata.image
+```
+
+Both images must be trusted local compiler output. The native policy checks
+the magic, entry count, type tags, arity and code size before mapping the
+target image. The Rust loader still reads the seed metadata image, enforces
+physical bounds and safe ABI limits, and performs OS memory mapping and
+dispatch. This is an incremental migration, not a security sandbox or an
+independent compiler.
+
 ### Native SHA-256 signing
 
 The SHA-256 initial state, message padding, schedule, compression rounds and

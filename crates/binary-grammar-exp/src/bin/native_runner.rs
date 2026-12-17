@@ -133,7 +133,7 @@ mod native {
             output.flush()?;
         }
     }
-    pub fn run(path: &Path) -> Result<(), String> {
+    fn read_image(path: &Path) -> Result<Vec<u8>, String> {
         let file = File::open(path).map_err(|e| e.to_string())?;
         let meta = file.metadata().map_err(|e| e.to_string())?;
         if !meta.is_file() || meta.len() > MAX_IMAGE as u64 {
@@ -143,7 +143,49 @@ mod native {
         file.take(MAX_IMAGE as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
-        let entries = native_image::decode(&bytes)?;
+        Ok(bytes)
+    }
+
+    fn metadata_value(code: &Executable, header: &[u8]) -> Result<i64, String> {
+        let mut input = [0u64; 3];
+        input[0] = header.len() as u64;
+        byte_buffer(&mut input[1..])[..header.len()].copy_from_slice(header);
+        let mut args = [0u64; 8];
+        args[0] = input.as_ptr() as u64;
+        let mut out = vec![0u64; 8193];
+        if code.call(&mut out, &args) != 0 {
+            return Err("native metadata policy trapped".into());
+        }
+        Ok(out[0] as i64)
+    }
+
+    pub fn run(path: &Path, metadata: Option<&Path>) -> Result<(), String> {
+        let bytes = read_image(path)?;
+        let entries = if let Some(policy_path) = metadata {
+            // The trusted seed policy itself is decoded by the minimal Rust loader.
+            let policy = native_image::decode(&read_image(policy_path)?)?;
+            if policy.len() != 2
+                || policy
+                    .iter()
+                    .any(|e| e.arity != 1 || e.types != [2, 0, 0, 0, 0, 0, 0, 0] || e.result != 0)
+            {
+                return Err("invalid metadata policy ABI".into());
+            }
+            let code = policy
+                .iter()
+                .map(|e| Executable::new(&e.code))
+                .collect::<io::Result<Vec<_>>>()
+                .map_err(|e| e.to_string())?;
+            native_image::decode_with_metadata(&bytes, |kind, header| {
+                let index = match kind {
+                    native_image::MetadataKind::Image => 0,
+                    native_image::MetadataKind::Entry => 1,
+                };
+                metadata_value(&code[index], header)
+            })?
+        } else {
+            native_image::decode(&bytes)?
+        };
         let code = entries
             .iter()
             .map(|e| Executable::new(&e.code))
@@ -156,16 +198,23 @@ fn main() -> std::process::ExitCode {
     #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
     {
         let args: Vec<_> = std::env::args_os().skip(1).collect();
-        if let [trust, path] = args.as_slice() {
-            if trust == "--trusted-image" {
-                return match native::run(std::path::Path::new(path)) {
-                    Ok(()) => std::process::ExitCode::SUCCESS,
-                    Err(e) => {
-                        eprintln!("native runner: {e}");
-                        std::process::ExitCode::FAILURE
-                    }
-                };
+        let invocation = match args.as_slice() {
+            [trust, path] if trust == "--trusted-image" => Some((path, None)),
+            [trust, path, flag, policy]
+                if trust == "--trusted-image" && flag == "--metadata-image" =>
+            {
+                Some((path, Some(std::path::Path::new(policy))))
             }
+            _ => None,
+        };
+        if let Some((path, metadata)) = invocation {
+            return match native::run(std::path::Path::new(path), metadata) {
+                Ok(()) => std::process::ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("native runner: {e}");
+                    std::process::ExitCode::FAILURE
+                }
+            };
         }
     }
     eprintln!("native runner requires trusted ARM64 image");

@@ -217,6 +217,14 @@ pub fn build_native_application_image(
     build_native_application_images(emitter_dir, scratch, input, &[export], output)
 }
 
+/// Emit the native image metadata policy in runner ABI order.
+pub fn build_native_metadata_image(
+    emitter_dir: &Path, scratch: &Path, input: &Path, output: &Path,
+) -> R<()> {
+    build_native_application_images(emitter_dir, scratch, input,
+        &["image_count", "entry_size"], output)
+}
+
 /// Emit the four SHA-256 exports in the fixed signing-runner ABI order.
 pub fn build_native_sha256_image(
     emitter_dir: &Path, scratch: &Path, input: &Path, output: &Path,

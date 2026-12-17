@@ -136,6 +136,13 @@ fn cli() -> R<()> {
         println!("built trusted native application image {output}");
         return Ok(());
     }
+    if a[0] == "bootstrap-native-metadata-image" {
+        let [_, emitter, scratch, input, output] = a.as_slice() else {
+            return Err("usage: bina bootstrap-native-metadata-image <emitter-dir> <scratch-dir> <policy.bpk> <new.image>".into());
+        };
+        binary_grammar_exp::bootstrap::build_native_metadata_image(Path::new(emitter), Path::new(scratch), Path::new(input), Path::new(output))?;
+        return Ok(());
+    }
     if a[0] == "bootstrap-native-compile" {
         let [_, compiler, emitter, scratch, input, output] = a.as_slice() else {
             return Err("usage: bina bootstrap-native-compile <compiler-dir> <emitter-dir> <scratch-dir> <source.bina> <new.bpk>".into());

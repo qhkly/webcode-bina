@@ -114,6 +114,14 @@ fn native_image_metadata_self_hosted() {
         &sources.join("native_image_format.bina"),
         &package,
     ]);
+    let metadata = root.join("metadata.image");
+    invoke(&[
+        Path::new("bootstrap-native-metadata-image"),
+        &emitter,
+        &root,
+        &package,
+        &metadata,
+    ]);
     for name in ["image_count", "entry_size"] {
         let image = root.join(name);
         invoke(&[
@@ -127,6 +135,8 @@ fn native_image_metadata_self_hosted() {
         let mut child = Command::new(env!("CARGO_BIN_EXE_bina-native-runner"))
             .arg("--trusted-image")
             .arg(&image)
+            .arg("--metadata-image")
+            .arg(&metadata)
             .env("PATH", &empty)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -147,5 +157,45 @@ fn native_image_metadata_self_hosted() {
         }
         drop(input);
         assert!(child.wait().unwrap().success());
+    }
+    let target = root.join("image_count");
+    let bytes = fs::read(&target).unwrap();
+    let mut bad = bytes.clone();
+    bad[0] ^= 1;
+    let malformed = root.join("malformed.image");
+    fs::write(&malformed, bad).unwrap();
+    let swapped = root.join("swapped.image");
+    let mut entries = native_image::decode(&fs::read(&metadata).unwrap()).unwrap();
+    entries.reverse();
+    fs::write(&swapped, native_image::encode(&entries).unwrap()).unwrap();
+    let truncated = root.join("truncated.image");
+    fs::write(&truncated, &bytes[..bytes.len() - 1]).unwrap();
+    let r = Command::new(env!("CARGO_BIN_EXE_bina-native-runner"))
+        .arg("--trusted-image")
+        .arg(&metadata)
+        .arg("--metadata-image")
+        .arg(&metadata)
+        .env("PATH", &empty)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    for (input, policy) in [
+        (&malformed, &metadata),
+        (&target, &target),
+        (&target, &swapped),
+        (&truncated, &metadata),
+    ] {
+        let r = Command::new(env!("CARGO_BIN_EXE_bina-native-runner"))
+            .arg("--trusted-image")
+            .arg(input)
+            .arg("--metadata-image")
+            .arg(policy)
+            .env("PATH", &empty)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!r.status.success());
+        assert!(r.stdout.is_empty());
     }
 }

@@ -7,4 +7,21 @@ pub fn matching_targets(expected:Bytes,types:Bytes)->Bytes {
         if byte_len(result)*8==byte_len(types){result}else{bytes(0x)}
     }
 }
+pub fn replacement_plan(rows:Bytes)->Bytes {
+    if byte_len(rows)>4096 {bytes(0xff)}else{
+        let count:Int=while n:Int=0;(n+1)*16<=byte_len(rows){n+1};
+        if count*16!=byte_len(rows){bytes(0xff)}else{
+            let state:Bytes=while state:Bytes=bytes(0x0000);byte_at(state,0)+byte_at(state,1)*256<count{
+                let index:Int=byte_at(state,0)+byte_at(state,1)*256;
+                let pos:Int=index*16;
+                let tail:Bytes=byte_slice(state,2,byte_len(state));
+                let patch:Bytes=if byte_slice(rows,pos,pos+8)==byte_slice(rows,pos+8,pos+16){tail}else{
+                    byte_concat(tail,byte_push(byte_push(byte_push(bytes(0x02),index),1),index))
+                };
+                byte_concat(byte_push(byte_push(bytes(0x),if index==255{0}else{index+1}),if index==255{1}else{0}),patch)
+            };
+            byte_slice(state,2,byte_len(state))
+        }
+    }
+}
 fn main()->Int{0}

@@ -392,3 +392,39 @@ policy calls. Native graph traversal, mutation staging, durable storage
 and the general reference-effect execution boundary remain to be
 migrated. The bounded projection is transient and is not a new persisted
 representation.
+
+## Bina-owned replacement plans
+
+The opt-in reference policy now has a second export,
+`replacement_plan(rows:Bytes)->Bytes`. Each input row is the initial
+and final 64-bit value identity of an already authorized field.
+For each changed row, Bina returns the ordered four-byte record
+`[2,row,1,row]` (disconnect old, connect new). Unchanged rows
+produce no operations. The policy is bounded to 256 rows per call;
+the adapter splits larger overlays into deterministic batches.
+
+The existing transaction adapter retains the mapping from rows to
+actual binding nodes. It validates every planned operation, including
+completeness, order, write authority, and the exact target contract,
+before committing the private builder. The policy cannot supply
+arbitrary edge or node identities. Missing, duplicate, malformed,
+or extra edits reject the entire invocation, including any staged
+construction and retention. Unretained temporary objects are excluded
+before planning. Restoring a field to its initial value is a no-op.
+
+Both selection and replacement now run through the same policy
+interface and the same native runner, without a second graph model.
+The native contract image contains two exports in fixed order;
+old one-export contract images must be regenerated. The original
+non-policy execution path remains available. No performance benefit
+over the simple host loop is claimed; this migration is for executable
+self-hosted graph semantics, with deterministic host verification at
+the authority boundary.
+
+Tests compare complete checkpoints for combined construction and
+mutation, check malformed plans and atomic rollback, and verify
+no-op and temporary release. Both the checked policy and the native
+policy process the full 256-row batch, including row index 255.
+Graph traversal, fact allocation, write-overlay execution and physical
+durability still use the host implementation. General native graph
+effects remain unfinished.

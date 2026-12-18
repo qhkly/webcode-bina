@@ -1219,20 +1219,14 @@ fn native_bina_contract_policy_executes_inside_graph_transaction() -> Result<(),
         std::fs::read(&package).unwrap(),
         compiler::compile_package(&compiler::check_source(CONTRACT_SOURCE)?)?
     );
-    bootstrap::build_native_application_image(
-        &emitter,
-        &root.0,
-        &package,
-        "matching_targets",
-        &image,
-    )?;
+    bootstrap::build_native_reference_contract_image(&emitter, &root.0, &package, &image)?;
     std::fs::remove_dir_all(seed).unwrap();
     std::fs::remove_dir_all(emitter).unwrap();
     std::fs::remove_file(package).unwrap();
     let mut policy = NativeReferenceContract::open(&image, &root.0)?;
     exercise_contract_policy(&mut policy)?;
     // One nominal type per invocation, shared between create and update.
-    assert_eq!(policy.calls(), 2);
+    assert_eq!(policy.calls(), 3);
     use binary_grammar_exp::typed_reference_io::TargetPolicy;
     let rows: Vec<u8> = (0..256)
         .flat_map(|i| (if i % 2 == 0 { u64::MAX } else { 1 }).to_le_bytes())
@@ -1244,6 +1238,146 @@ fn native_bina_contract_policy_executes_inside_graph_transaction() -> Result<(),
     assert_eq!(
         mask.as_slice(),
         (0..256).map(|i| u8::from(i % 2 == 0)).collect::<Vec<_>>()
+    );
+    let rows: Vec<u8> = (0..256u64)
+        .flat_map(|i| {
+            [
+                i.to_le_bytes(),
+                (if i % 2 == 0 { i } else { u64::MAX }).to_le_bytes(),
+            ]
+            .concat()
+        })
+        .collect();
+    let expected: Vec<u8> = (1..=255u8).step_by(2).flat_map(|i| [2, i, 1, i]).collect();
+    assert_eq!(
+        policy
+            .replacement_plan(compiler::Bytes::new(&rows)?)?
+            .as_slice(),
+        expected
+    );
+
+    Ok(())
+}
+
+#[test]
+fn replacement_plan_rejects_incomplete_or_extra_edits_atomically() -> Result<(), String> {
+    use binary_grammar_exp::typed_reference_io::{run_typed_creation_with_policy, TargetPolicy};
+    use compiler::Bytes;
+    struct Plan {
+        valid: compiler::Program,
+        output: Vec<u8>,
+    }
+    impl TargetPolicy for Plan {
+        fn matching_targets(&mut self, expected: Bytes, types: Bytes) -> Result<Bytes, String> {
+            self.valid.matching_targets(expected, types)
+        }
+        fn replacement_plan(&mut self, _rows: Bytes) -> Result<Bytes, String> {
+            Bytes::new(&self.output)
+        }
+    }
+    let mut f = fixture(None);
+    let root = durable_root(&mut f.store);
+    let rev = f.store.commits();
+    let before = f.store.export_checkpoint().unwrap();
+    let imports="import refs.named(name:Bytes)->Ref; import refs.create(field:Bytes,value:Ref)->Ref; import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool; import refs.retain(owner:Ref)->Bool;";
+    let p = compiler::check_source(&format!(
+        r#"{imports} fn main()->Ref{{let a:Ref=refs.named("order-one");let v:Ref=refs.named("200");let ok:Bool=refs.set(a,"amount",v);let b:Ref=refs.create("amount",v);let saved:Bool=refs.retain(b);b}}"#
+    ))?;
+    let grants = [FieldGrant {
+        owner: f.handles[0],
+        field: f.handles[1],
+        writable: true,
+    }];
+    for output in [
+        vec![],
+        vec![2, 0, 1],
+        vec![1, 0, 2, 0],
+        vec![2, 1, 1, 1],
+        vec![2, 0, 1, 0, 2, 0, 1, 0],
+        vec![2, 0, 1, 0, 2, 1, 1, 1],
+    ] {
+        let mut policy = Plan {
+            valid: compiler::check_source(CONTRACT_SOURCE)?,
+            output,
+        };
+        assert!(run_typed_creation_with_policy(
+            &p,
+            &mut f.store,
+            rev,
+            f.vocabulary,
+            &f.handles,
+            &grants,
+            Some(CreateGrant {
+                class: f.class,
+                root
+            }),
+            true,
+            2000,
+            6,
+            1,
+            &mut policy
+        )
+        .is_err());
+        assert_eq!(f.store.export_checkpoint().unwrap(), before);
+    }
+    Ok(())
+}
+
+#[test]
+fn bina_replacement_plan_eliminates_restored_values_and_discarded_temporary_changes(
+) -> Result<(), String> {
+    use binary_grammar_exp::typed_reference_io::{run_typed_creation_with_policy, TargetPolicy};
+    use compiler::Bytes;
+    let mut policy = compiler::check_source(CONTRACT_SOURCE)?;
+    let mut f = fixture(None);
+    let root = durable_root(&mut f.store);
+    let rev = f.store.commits();
+    let before = f.store.export_checkpoint().unwrap();
+    let p = compiler::check_source(
+        r#"import refs.create(fields:Bytes)->Int; import refs.set(owner:Int,field:Int,value:Int)->Bool; import refs.get(owner:Int,field:Int)->Int; fn main()->Int{let a:Int=refs.create(bytes(0x02000300));let x:Bool=refs.set(a,2,4);let y:Bool=refs.set(1,2,4);let z:Bool=refs.set(1,2,3);refs.get(a,2)}"#,
+    )?;
+    let grants = [FieldGrant {
+        owner: f.handles[0],
+        field: f.handles[1],
+        writable: true,
+    }];
+    let r = run_typed_creation_with_policy(
+        &p,
+        &mut f.store,
+        rev,
+        f.vocabulary,
+        &f.handles,
+        &grants,
+        Some(CreateGrant {
+            class: f.class,
+            root,
+        }),
+        true,
+        2000,
+        5,
+        3,
+        &mut policy,
+    )?;
+    assert_eq!(r.value, Val::Int(4));
+    assert!(r.commit.is_none());
+    assert_eq!(f.store.export_checkpoint().unwrap(), before);
+    let rows: Vec<u8> = (0..256u64)
+        .flat_map(|i| {
+            [
+                i.to_le_bytes(),
+                (if i % 2 == 0 { i } else { u64::MAX }).to_le_bytes(),
+            ]
+            .concat()
+        })
+        .collect();
+    let expected: Vec<u8> = (1..=255u8).step_by(2).flat_map(|i| [2, i, 1, i]).collect();
+    assert_eq!(
+        policy.replacement_plan(Bytes::new(&rows)?)?.as_slice(),
+        expected
+    );
+    assert_eq!(
+        policy.replacement_plan(Bytes::new(&[0; 17])?)?.as_slice(),
+        [255]
     );
     Ok(())
 }

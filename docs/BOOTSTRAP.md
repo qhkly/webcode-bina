@@ -1865,3 +1865,10 @@ eligible values for both object construction and field assignment, with
 identical durable checkpoints to the reference implementation.
 See [Bina-owned target contract selection](REFERENCES.md#bina-owned-target-contract-selection).
 Native execution of the entire graph transaction is not yet supported.
+
+The reference contract image now includes a second export,
+`replacement_plan`, compiled and emitted by the Bina toolchain.
+It generates bounded binary-relation replacement plans from the
+existing transaction overlay. The host validates the plan and commits
+it atomically. See [replacement plans](REFERENCES.md#bina-owned-replacement-plans).
+Regenerate older single-export policy images before using the new adapter.

@@ -330,6 +330,10 @@ pub fn run_typed_scoped_creation(
 /// The host still enforces visible identity, exact type, and write authority.
 pub trait TargetPolicy {
     fn matching_targets(&mut self, expected: Bytes, types: Bytes) -> R<Bytes>;
+    /// Produce ordered [disconnect, row, connect, row] records for changed rows.
+    fn replacement_plan(&mut self, _rows: Bytes) -> R<Bytes> {
+        Err("replacement plan unavailable".into())
+    }
 }
 
 impl TargetPolicy for Program {
@@ -340,6 +344,12 @@ impl TargetPolicy for Program {
         )? {
             Val::Bytes(result) => Ok(result),
             _ => Err("invalid target policy result type".into()),
+        }
+    }
+    fn replacement_plan(&mut self, rows: Bytes) -> R<Bytes> {
+        match self.call_export("replacement_plan", &[Val::Bytes(rows)])? {
+            Val::Bytes(result) => Ok(result),
+            _ => Err("invalid replacement plan type".into()),
         }
     }
 }
@@ -595,6 +605,8 @@ fn run_typed_creation_impl(
     } else {
         None
     };
+    let policy = selector.policy.take();
+    drop(selector);
     run_prepared_with_constructor(
         program,
         store,
@@ -605,6 +617,7 @@ fn run_typed_creation_impl(
         max_calls,
         max_writes,
         constructor,
+        policy,
     )
 }
 

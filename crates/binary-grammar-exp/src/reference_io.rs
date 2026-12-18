@@ -1,6 +1,7 @@
 //! Scoped node-reference operations. The graph owns identity and values;
 //! an invocation carries only local handles and a bounded write overlay.
-use crate::compiler::{HostImports, Import, Program, Ty, Val};
+use crate::compiler::{Bytes, HostImports, Import, Program, Ty, Val};
+use crate::typed_reference_io::TargetPolicy;
 use binary_core::NodeId;
 use binary_pattern::kernel::{MARKER_STATEMENT, ROLE_OBJECT, ROLE_PREDICATE, ROLE_SUBJECT};
 use binary_storage::{ChangeSetBuilder, CommitInfo, Store};
@@ -493,7 +494,7 @@ pub(crate) fn run_prepared(
     max_writes: usize,
 ) -> R<(Val, Option<CommitInfo>)> {
     let result = run_prepared_with_constructor(
-        program, store, handles, ids, slots, slot_ids, max_calls, max_writes, None,
+        program, store, handles, ids, slots, slot_ids, max_calls, max_writes, None, None,
     )?;
     Ok((result.value, result.commit))
 }
@@ -508,6 +509,7 @@ pub(crate) fn run_prepared_with_constructor(
     max_calls: usize,
     max_writes: usize,
     constructor: Option<Constructor>,
+    policy: Option<&mut dyn TargetPolicy>,
 ) -> R<ReferenceRun> {
     let names = if program.imports().iter().any(|i| {
         i.alias == "refs"
@@ -548,16 +550,13 @@ pub(crate) fn run_prepared_with_constructor(
     } else {
         effects.builder
     };
-    for ((owner, _), field) in effects.slots {
-        if Some(owner) == temporary {
-            continue;
-        }
-        if field.initial != field.current {
-            builder
-                .disconnect(field.binding, field.initial)
-                .connect(field.binding, field.current);
-        }
-    }
+    let fields: Vec<_> = effects
+        .slots
+        .into_iter()
+        .filter(|((owner, _), _)| Some(*owner) != temporary)
+        .map(|(_, field)| field)
+        .collect();
+    stage_replacements(&mut builder, &fields, policy)?;
     let commit = if builder.is_empty() {
         None
     } else {
@@ -568,4 +567,51 @@ pub(crate) fn run_prepared_with_constructor(
         commit,
         handles: effects.handles,
     })
+}
+
+// The policy sees only ordered initial/final value pairs. It cannot name
+// an edge, allocate a node, change permissions, or commit anything.
+fn stage_replacements(
+    builder: &mut ChangeSetBuilder,
+    fields: &[Slot],
+    policy: Option<&mut dyn TargetPolicy>,
+) -> R<()> {
+    if let Some(policy) = policy {
+        for chunk in fields.chunks(256) {
+            let rows: Vec<u8> = chunk
+                .iter()
+                .flat_map(|f| [f.initial.0.to_le_bytes(), f.current.0.to_le_bytes()].concat())
+                .collect();
+            let plan = policy.replacement_plan(Bytes::new(&rows)?)?;
+            let mut records = plan.as_slice().chunks_exact(4);
+            if !records.remainder().is_empty() {
+                return Err("malformed replacement plan".into());
+            }
+            for (index, field) in chunk.iter().enumerate() {
+                if field.initial != field.current {
+                    if records.next() != Some(&[2, index as u8, 1, index as u8][..])
+                        || !field.writable
+                        || !field.targets.contains(&field.current)
+                    {
+                        return Err("missing or unauthorized replacement plan operation".into());
+                    }
+                    builder
+                        .disconnect(field.binding, field.initial)
+                        .connect(field.binding, field.current);
+                }
+            }
+            if records.next().is_some() {
+                return Err("unexpected replacement plan operation".into());
+            }
+        }
+    } else {
+        for field in fields {
+            if field.initial != field.current {
+                builder
+                    .disconnect(field.binding, field.initial)
+                    .connect(field.binding, field.current);
+            }
+        }
+    }
+    Ok(())
 }

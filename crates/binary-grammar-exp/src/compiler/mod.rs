@@ -518,7 +518,11 @@ pub(crate) fn native_export_unit_with_policy(mut program:Program,name:&str,mut p
     program.0.exports.retain(|export,_|export==name);
     // The original sample main is not part of this external entry.
     program.0.main=ir::Expr::Lit(Val::Int(0));
-    let bytes=compile_package(&program)?;
+    let bytes=if let Some(policy)=policy {
+        compiled::encode_with_link_ids(&program.0,policy)?
+    }else{
+        compile_package(&program)?
+    };
     load_compiled_package(&bytes)?;
     Ok(bytes)
 }

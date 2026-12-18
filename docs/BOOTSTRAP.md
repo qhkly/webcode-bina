@@ -1905,3 +1905,14 @@ interface when present, flushes before larger records, and retains the
 single-record path for older policies and large byte literals. Structural
 package validation remains mandatory. This prepares a transport suitable
 for a native process boundary; the standalone linker does not yet use it.
+
+### Canonical identity allocation after native reachability
+
+The BEMIT4 linked export path now invokes the existing native allocation
+operation again after pruning unreachable functions. Its checked mapping
+assigns contiguous canonical IDs to the surviving functions rather than
+reallocating them in the Rust encoder. Missing, truncated, incorrect or
+duplicate mappings fail closed; legacy emitters retain the reference path.
+The encoder still normalizes lexical identities and serializes the IR in
+Rust. A regression test exercises the Bina allocator source, sparse
+function identities, byte-identical output and a callable result of 42.

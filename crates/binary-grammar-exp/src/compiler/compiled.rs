@@ -433,6 +433,33 @@ pub(super) fn encode_with_ids(p: &Executable, policy: Option<&super::Program>) -
     encode_with_policies(p,policy,None)
 }
 pub(super) fn encode_with_policies(p: &Executable, policy: Option<&super::Program>, writer: Option<&super::Program>) -> R<Vec<u8>> {
+    encode_inner(p, policy, writer, None)
+}
+
+pub(super) fn encode_with_link_ids(p: &Executable, policy: &mut super::LinkPolicy<'_>) -> R<Vec<u8>> {
+    let count = p.functions.len() + p.imports.len();
+    if count > 4096 {
+        return Err("native canonical identity budget".into());
+    }
+    let keys: Vec<_> = p.functions.keys().chain(p.imports.keys()).copied().collect();
+    let input: Vec<u8> = keys.iter().flat_map(|id| id.0.to_le_bytes()).collect();
+    let bytes = policy(8, &input, &1u32.to_le_bytes())?
+        .ok_or("missing native canonical identity allocation")?;
+    if bytes.len() != count * 16 {
+        return Err("invalid native canonical identity length".into());
+    }
+    let mut ids = BTreeMap::new();
+    for (index, (key, record)) in keys.iter().zip(bytes.chunks_exact(16)).enumerate() {
+        let old = u64::from_le_bytes(record[..8].try_into().unwrap());
+        let new = u64::from_le_bytes(record[8..].try_into().unwrap());
+        if old != key.0 || new != index as u64 + 1 || ids.insert(*key, NodeId(new)).is_some() {
+            return Err("invalid native canonical identity allocation".into());
+        }
+    }
+    encode_inner(p, None, None, Some(ids))
+}
+
+fn encode_inner(p: &Executable, policy: Option<&super::Program>, writer: Option<&super::Program>, native_ids: Option<BTreeMap<NodeId, NodeId>>) -> R<Vec<u8>> {
     if p.functions.len() + p.imports.len() > MAX_FUNCTIONS {
         return Err("IR function limit".into());
     }
@@ -444,10 +471,15 @@ pub(super) fn encode_with_policies(p: &Executable, policy: Option<&super::Progra
     let mut p = p.clone();
     let function_count = p.functions.len();
     let import_count = p.imports.len();
-    let mut globals = CanonicalIds::new(policy)?;
-    for id in p.functions.keys().chain(p.imports.keys()) {
-        globals.step(0,*id)?;
-    }
+    let mut globals = if let Some(ids) = native_ids {
+        CanonicalIds::Reference { ids, next: (function_count + import_count) as u64 + 1 }
+    } else {
+        let mut ids = CanonicalIds::new(policy)?;
+        for id in p.functions.keys().chain(p.imports.keys()) {
+            ids.step(0,*id)?;
+        }
+        ids
+    };
     normalize(&mut p.main, &mut globals, &mut CanonicalIds::new(policy)?)?;
     p.functions = std::mem::take(&mut p.functions)
         .into_iter()
@@ -804,4 +836,73 @@ pub(super) fn relocate_expression(
     let result=reader.expr(&mut params.iter().copied().collect(),sigs,0)?;
     if reader.pos!=bytes.len() || result.ty()!=expr.ty() {return Err("invalid relocated expression".into());}
     Ok(result)
+}
+
+#[cfg(test)]
+mod native_identity_tests {
+    use super::*;
+
+    #[test]
+    fn native_export_canonicalizes_sparse_function_ids() -> R<()> {
+        let program = super::super::check_source(
+            "fn unused()->Int{99} fn add(x:Int)->Int{x+2} pub fn answer()->Int{add(40)} fn main()->Int{0}",
+        )?;
+        let program = super::super::load_compiled_package(&super::super::compile_package(&program)?)?;
+        let expected = super::super::native_export_unit(program.clone(), "answer")?;
+        let source = include_str!("../../../../examples/bootstrap/native_emitter_dispatch.bina");
+        let le = source.split("fn le32(").nth(1).unwrap().split("fn be16(").next().unwrap();
+        let alloc = source.split("fn le_id(").nth(1).unwrap().split("fn mark(").next().unwrap();
+        let source = format!("fn le32({le}fn le_id({alloc} fn main()->Int{{0}}")
+            .replace("fn allocate(", "pub fn allocate(");
+        let allocator = super::super::check_source(&source)?;
+        let mut calls = 0;
+        let mut policy = |op, input: &[u8], arg: &[u8]| -> R<Option<Vec<u8>>> {
+            match op {
+                9 => {
+                    let count = u16::from_be_bytes(arg[..2].try_into().unwrap()) as usize;
+                    let root = u16::from_be_bytes(arg[2..].try_into().unwrap()) as usize;
+                    let mut flags = vec![0; count];
+                    flags[root-1] = 1;
+                    loop {
+                        let before = flags.clone();
+                        for edge in input.chunks_exact(4) {
+                            let from = u16::from_be_bytes(edge[..2].try_into().unwrap()) as usize;
+                            let to = u16::from_be_bytes(edge[2..].try_into().unwrap()) as usize;
+                            if flags[from-1] == 1 { flags[to-1] = 1; }
+                        }
+                        if before == flags { break; }
+                    }
+                    Ok(Some(flags))
+                }
+                8 => {
+                    calls += 1;
+                    assert_eq!(input.len(), 16);
+                    let Val::Bytes(bytes) = allocator.call_export("allocate", &[Val::Bytes(Bytes::new(input)?), Val::Bytes(Bytes::new(arg)?)])? else {
+                        return Err("allocator returned non-bytes".into());
+                    };
+                    Ok(Some(bytes.as_slice().to_vec()))
+                }
+                _ => Err("unexpected operation".into()),
+            }
+        };
+        let actual = super::super::native_export_unit_with_policy(program, "answer", Some(&mut policy))?;
+        assert_eq!(calls, 1);
+        assert_eq!(expected, actual);
+        assert_eq!(super::super::load_compiled_package(&actual)?.call_export("answer", &[])?, Val::Int(42));
+        Ok(())
+    }
+
+    #[test]
+    fn native_canonicalization_rejects_invalid_mapping() -> R<()> {
+        let p = super::super::check_source("pub fn answer()->Int{42} fn main()->Int{0}")?;
+        let mut missing = |_:u8,_:&[u8],_:&[u8]| Ok(None);
+        assert!(encode_with_link_ids(&p.0, &mut missing).is_err());
+        let mut short = |_:u8,_:&[u8],_:&[u8]| Ok(Some(vec![0; 1]));
+        assert!(encode_with_link_ids(&p.0, &mut short).is_err());
+        let mut wrong = |_:u8,input:&[u8],_:&[u8]| {
+            Ok(Some(input.chunks_exact(8).flat_map(|id| [id, &99u64.to_le_bytes()].concat()).collect()))
+        };
+        assert!(encode_with_link_ids(&p.0, &mut wrong).is_err());
+        Ok(())
+    }
 }

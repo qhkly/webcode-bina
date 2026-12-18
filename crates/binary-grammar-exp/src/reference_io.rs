@@ -113,6 +113,11 @@ impl ReferenceEffects {
             .ok_or("reference outside invocation authority".into())
     }
     fn named(&self, bytes: &[u8], owner: Option<NodeId>) -> R<NodeId> {
+        self.resolve_name(bytes, |id| {
+            owner.is_none_or(|n| self.slots.contains_key(&(n, id)))
+        })
+    }
+    fn resolve_name(&self, bytes: &[u8], allowed: impl Fn(NodeId) -> bool) -> R<NodeId> {
         if bytes.is_empty() || bytes.len() > MAX_NAME_BYTES {
             return Err("invalid semantic name length".into());
         }
@@ -127,7 +132,7 @@ impl ReferenceEffects {
             .into_iter()
             .flatten()
             .copied()
-            .filter(|id| owner.is_none_or(|n| self.slots.contains_key(&(n, *id))));
+            .filter(|id| allowed(*id));
         let first = candidates
             .next()
             .ok_or("unknown or ungranted semantic name")?;
@@ -139,15 +144,63 @@ impl ReferenceEffects {
     fn create(&mut self, bytes: &[u8]) -> R<Val> {
         let plan = self
             .constructor
+            .as_ref()
+            .ok_or("constructor absent or already used")?;
+        if bytes.len() != plan.fields.len() * 4 {
+            return Err("constructor requires every declared field exactly once".into());
+        }
+        let pairs = bytes
+            .chunks_exact(4)
+            .map(|pair| {
+                Ok((
+                    self.node(u16::from_le_bytes([pair[0], pair[1]]) as i64)?,
+                    self.node(u16::from_le_bytes([pair[2], pair[3]]) as i64)?,
+                ))
+            })
+            .collect::<R<Vec<_>>>()?;
+        self.create_pairs(pairs)
+    }
+    fn create_named(&mut self, args: &[Val]) -> R<Val> {
+        let plan = self
+            .constructor
+            .as_ref()
+            .ok_or("constructor absent or already used")?;
+        if args.len() != plan.fields.len() * 2 {
+            return Err("constructor requires every declared field exactly once".into());
+        }
+        let pairs = args
+            .chunks_exact(2)
+            .map(|pair| {
+                let field = match &pair[0] {
+                    Val::Bytes(name) => {
+                        self.resolve_name(name.as_slice(), |id| plan.fields.contains_key(&id))?
+                    }
+                    Val::Ref(id) => *id,
+                    _ => return Err("invalid constructor field selector".into()),
+                };
+                let Val::Ref(value) = pair[1] else {
+                    return Err("constructor requires reference values".into());
+                };
+                self.reference_index(field)?;
+                self.reference_index(value)?;
+                Ok((field, value))
+            })
+            .collect::<R<Vec<_>>>()?;
+        let Val::Int(index) = self.create_pairs(pairs)? else {
+            return Err("invalid constructor result".into());
+        };
+        Ok(Val::Ref(self.node(index)?))
+    }
+    fn create_pairs(&mut self, pairs: Vec<(NodeId, NodeId)>) -> R<Val> {
+        let plan = self
+            .constructor
             .take()
             .ok_or("constructor absent or already used")?;
-        if bytes.len() != plan.fields.len() * 4 || self.handles.len() >= MAX_HANDLES {
+        if pairs.len() != plan.fields.len() || self.handles.len() >= MAX_HANDLES {
             return Err("constructor requires every declared field exactly once".into());
         }
         let mut values = BTreeMap::new();
-        for pair in bytes.chunks_exact(4) {
-            let field = self.node(u16::from_le_bytes([pair[0], pair[1]]) as i64)?;
-            let value = self.node(u16::from_le_bytes([pair[2], pair[3]]) as i64)?;
+        for (field, value) in pairs {
             if !plan
                 .fields
                 .get(&field)
@@ -225,6 +278,13 @@ impl HostImports for ReferenceEffects {
         ) {
             ("input", [Ty::Int], Ty::Ref) | ("named", [Ty::Bytes], Ty::Ref) => true,
             ("create", [Ty::Bytes], Ty::Int | Ty::Ref) => self.constructor.is_some(),
+            ("create", parameters, Ty::Ref) => self.constructor.as_ref().is_some_and(|plan| {
+                parameters.len() == plan.fields.len() * 2
+                    && parameters.len() <= 32
+                    && parameters
+                        .chunks_exact(2)
+                        .all(|pair| matches!(pair[0], Ty::Bytes | Ty::Ref) && pair[1] == Ty::Ref)
+            }),
             ("retain", [Ty::Int | Ty::Ref], Ty::Bool) => self.allow_retain,
             ("get", [Ty::Int, Ty::Int], Ty::Int)
             | ("get", [Ty::Ref, Ty::Ref | Ty::Bytes], Ty::Ref) => true,
@@ -250,6 +310,9 @@ impl HostImports for ReferenceEffects {
                 return Err("invalid name selector".into());
             };
             return Ok(Val::Ref(self.named(name.as_slice(), None)?));
+        }
+        if import.name == "create" && import.parameters.len() > 1 {
+            return self.create_named(args);
         }
         // Resolve a field name only in the granted slots of this object.
         // Never turn a label into a write grant.
@@ -449,6 +512,9 @@ pub(crate) fn run_prepared_with_constructor(
     let names = if program.imports().iter().any(|i| {
         i.alias == "refs"
             && (i.name == "named"
+                || (i.name == "create"
+                    && i.parameters.len() > 1
+                    && i.parameters.contains(&Ty::Bytes))
                 || (matches!(i.name.as_str(), "get" | "set")
                     && i.parameters.get(1) == Some(&Ty::Bytes)))
     }) {

@@ -273,3 +273,29 @@ between quoted and hexadecimal Bytes literals.
 See `examples/order-system/reference-named.bina`. The constructor
 still uses the earlier field/value handle-pair ABI. Native execution
 and the self-hosted frontend still require corresponding support.
+
+## Semantic constructor arguments
+
+The existing `refs.create` operation also accepts alternating field
+selectors and typed reference values, for example
+`refs.create("amount", refs.named("200"))`. Its declared import
+signature determines arity: up to 16 pairs under the existing 32-argument
+limit. Field selectors may be Bytes names or opaque Ref identities.
+Names resolve only among the fields of the granted constructor class.
+
+Both the legacy byte-pair ABI and the typed argument form normalize
+to the same checked constructor. Every declared field must occur once,
+and each value must satisfy its graph-derived type contract. Argument
+order does not affect the resulting graph or durable identities.
+Construction remains limited to one object per invocation, and
+explicit retention and transaction rollback follow the existing rules.
+
+We chose ordinary typed function arguments over a new record syntax,
+argument container type or parallel schema. This removes manual
+encoding of numeric field and value handles with no new persistence
+format. The constructor class and durable root are still explicitly
+granted by the host. See `examples/order-system/reference-create-named.bina`.
+Tests compare the complete persisted checkpoint against legacy
+construction, test name ambiguity scoped to the constructor class,
+multi-field order independence, invalid types, permissions and rollback.
+The native and strict self-hosted paths still lack the reference effects ABI.

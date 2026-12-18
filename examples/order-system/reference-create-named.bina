@@ -1,0 +1,11 @@
+import refs.named(name:Bytes)->Ref;
+import refs.create(field:Bytes,value:Ref)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.retain(owner:Ref)->Bool;
+
+fn main()->Ref {
+    let order:Ref=refs.create("金额",refs.named("200"));
+    let amount:Ref=refs.get(order,"amount");
+    let saved:Bool=refs.retain(order);
+    order
+}

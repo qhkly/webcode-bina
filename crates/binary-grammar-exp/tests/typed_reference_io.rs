@@ -859,3 +859,186 @@ fn quoted_text_is_existing_bytes_not_another_type() -> Result<(), String> {
     }
     Ok(())
 }
+
+const NAMED_CREATE: &str = "import refs.named(name:Bytes)->Ref; import refs.create(field:Bytes,value:Ref)->Ref; import refs.retain(owner:Ref)->Bool;";
+
+#[test]
+fn semantic_constructor_matches_legacy_graph_and_package() -> Result<(), String> {
+    let mut f = fixture(Some("homonym"));
+    let root = durable_root(&mut f.store);
+    let rev = f.store.commits();
+    let before = f.store.export_checkpoint().unwrap();
+    let p = compiler::check_source(include_str!(
+        "../../../examples/order-system/reference-create-named.bina"
+    ))?;
+    let p = compiler::load_compiled_package(&compiler::compile_package(&p)?)?;
+    let r = run_typed_scoped_creation(
+        &p,
+        &mut f.store,
+        rev,
+        f.vocabulary,
+        &f.handles,
+        &[],
+        CreateGrant {
+            class: f.class,
+            root,
+        },
+        2000,
+        4,
+        0,
+    )?;
+    let owner = r.handles[5];
+    assert_eq!(r.value, Val::Ref(owner));
+    assert_eq!(
+        inspect_property(&f.store, rev + 1, f.vocabulary, owner, f.handles[1], 1000)?.value,
+        f.handles[3]
+    );
+    let after = f.store.export_checkpoint().unwrap();
+    f.store = Store::from_checkpoint(&before).unwrap();
+    let p=compiler::check_source(&format!("{TYPED} fn main()->Ref{{let a:Ref=refs.create(bytes(0x02000400));let ok:Bool=refs.retain(a);a}}"))?;
+    let r = run_typed_scoped_creation(
+        &p,
+        &mut f.store,
+        rev,
+        f.vocabulary,
+        &f.handles,
+        &[],
+        CreateGrant {
+            class: f.class,
+            root,
+        },
+        2000,
+        2,
+        0,
+    )?;
+    assert_eq!(r.value, Val::Ref(owner));
+    assert_eq!(f.store.export_checkpoint().unwrap(), after);
+    Ok(())
+}
+
+#[test]
+fn semantic_constructor_checks_permissions_and_rollback() -> Result<(), String> {
+    let mut f = fixture(None);
+    let root = durable_root(&mut f.store);
+    let rev = f.store.commits();
+    let before = f.store.export_checkpoint().unwrap();
+    for body in [
+        r#"refs.create("missing",refs.named("200"))"#,
+        r#"refs.create("amount",refs.named("invalid-text"))"#,
+        r#"refs.create("amount",refs.named("200"))"#,
+        r#"let a:Ref=refs.create("amount",refs.named("200"));let ok:Bool=refs.retain(a);refs.named("missing")"#,
+    ] {
+        let p = compiler::check_source(&format!("{NAMED_CREATE} fn main()->Ref{{{body}}}"))?;
+        assert!(
+            run_typed_scoped_creation(
+                &p,
+                &mut f.store,
+                rev,
+                f.vocabulary,
+                &f.handles,
+                &[],
+                CreateGrant {
+                    class: f.class,
+                    root
+                },
+                2000,
+                8,
+                0
+            )
+            .is_err(),
+            "{body}"
+        );
+        assert_eq!(f.store.export_checkpoint().unwrap(), before);
+    }
+    let p = compiler::check_source(&format!(
+        r#"{NAMED_CREATE} fn main()->Ref{{refs.create("amount",refs.named("200"))}}"#
+    ))?;
+    assert!(run_typed_references(
+        &p,
+        &mut f.store,
+        rev,
+        f.vocabulary,
+        &f.handles,
+        &[],
+        2000,
+        2,
+        0
+    )
+    .is_err());
+    assert_eq!(f.store.export_checkpoint().unwrap(), before);
+    assert!(compiler::check_source(&format!(
+        r#"{NAMED_CREATE} fn main()->Ref{{refs.create("amount",200)}}"#
+    ))
+    .is_err());
+    Ok(())
+}
+
+#[test]
+fn semantic_constructor_multiple_fields_are_order_independent() -> Result<(), String> {
+    let mut f = fixture(Some("second-field"));
+    let root = durable_root(&mut f.store);
+    let rev = f.store.commits();
+    let currency = f.store.symbols().resolve("currency").unwrap();
+    let mut handles = f.handles.to_vec();
+    handles.push(currency);
+    let before = f.store.export_checkpoint().unwrap();
+    let imports="import refs.named(name:Bytes)->Ref;import refs.create(first:Bytes,a:Ref,second:Bytes,b:Ref)->Ref;import refs.retain(owner:Ref)->Bool;";
+    for fields in [
+        r#""amount",refs.named("100"),"amount",refs.named("200")"#,
+        r#""currency",refs.named("200"),"amount",refs.named("100")"#,
+    ] {
+        let p=compiler::check_source(&format!("{imports} fn main()->Ref{{let a:Ref=refs.create({fields});let ok:Bool=refs.retain(a);a}}"))?;
+        assert!(run_typed_scoped_creation(
+            &p,
+            &mut f.store,
+            rev,
+            f.vocabulary,
+            &handles,
+            &[],
+            CreateGrant {
+                class: f.class,
+                root
+            },
+            3000,
+            4,
+            0
+        )
+        .is_err());
+        assert_eq!(f.store.export_checkpoint().unwrap(), before);
+    }
+    let mut result = None;
+    for fields in [
+        r#""currency",refs.named("invalid-text"),"amount",refs.named("200")"#,
+        r#""amount",refs.named("200"),"currency",refs.named("invalid-text")"#,
+    ] {
+        f.store = Store::from_checkpoint(&before).unwrap();
+        let p=compiler::check_source(&format!("{imports} fn main()->Ref{{let a:Ref=refs.create({fields});let ok:Bool=refs.retain(a);a}}"))?;
+        let r = run_typed_scoped_creation(
+            &p,
+            &mut f.store,
+            rev,
+            f.vocabulary,
+            &handles,
+            &[],
+            CreateGrant {
+                class: f.class,
+                root,
+            },
+            3000,
+            4,
+            0,
+        )?;
+        let owner = r.handles[6];
+        assert_eq!(r.value, Val::Ref(owner));
+        assert_eq!(
+            inspect_property(&f.store, rev + 1, f.vocabulary, owner, currency, 1000)?.value,
+            handles[4]
+        );
+        let after = f.store.export_checkpoint().unwrap();
+        if let Some(previous) = result.as_ref() {
+            assert_eq!(previous, &after);
+        }
+        result = Some(after);
+    }
+    Ok(())
+}

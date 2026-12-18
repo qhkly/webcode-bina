@@ -69,6 +69,12 @@ impl ReferenceEffects {
             .copied()
             .ok_or_else(|| "invalid reference handle".into())
     }
+    fn reference_index(&self, n: NodeId) -> R<i64> {
+        self.ids
+            .get(&n)
+            .copied()
+            .ok_or("reference outside invocation authority".into())
+    }
     fn create(&mut self, bytes: &[u8]) -> R<Val> {
         let plan = self
             .constructor
@@ -148,24 +154,22 @@ fn stage_plain_fact(
 
 impl HostImports for ReferenceEffects {
     fn supports(&self, import: &Import) -> bool {
-        import.alias == "refs"
-            && match import.name.as_str() {
-                "create" => {
-                    self.constructor.is_some()
-                        && import.parameters == [Ty::Bytes]
-                        && import.returns == Ty::Int
-                }
-                "retain" => {
-                    self.allow_retain
-                        && import.parameters == [Ty::Int]
-                        && import.returns == Ty::Bool
-                }
-                "get" => import.parameters == [Ty::Int, Ty::Int] && import.returns == Ty::Int,
-                "set" => {
-                    import.parameters == [Ty::Int, Ty::Int, Ty::Int] && import.returns == Ty::Bool
-                }
-                _ => false,
-            }
+        if import.alias != "refs" {
+            return false;
+        }
+        match (
+            import.name.as_str(),
+            import.parameters.as_slice(),
+            import.returns,
+        ) {
+            ("input", [Ty::Int], Ty::Ref) => true,
+            ("create", [Ty::Bytes], Ty::Int | Ty::Ref) => self.constructor.is_some(),
+            ("retain", [Ty::Int | Ty::Ref], Ty::Bool) => self.allow_retain,
+            ("get", [Ty::Int, Ty::Int], Ty::Int) | ("get", [Ty::Ref, Ty::Ref], Ty::Ref) => true,
+            ("set", [Ty::Int, Ty::Int, Ty::Int], Ty::Bool)
+            | ("set", [Ty::Ref, Ty::Ref, Ty::Ref], Ty::Bool) => true,
+            _ => false,
+        }
     }
 
     fn invoke(&mut self, import: &Import, args: &[Val]) -> R<Val> {
@@ -173,6 +177,35 @@ impl HostImports for ReferenceEffects {
             return Err("ungranted reference capability".into());
         }
         self.calls = self.calls.checked_sub(1).ok_or("reference call budget")?;
+        if import.name == "input" {
+            let [Val::Int(index)] = args else {
+                return Err("invalid input selector".into());
+            };
+            return Ok(Val::Ref(self.node(*index)?));
+        }
+        // Normalize opaque references to already authorized local selectors.
+        // The underlying capability/contract/transaction checks remain shared.
+        let normalized: Vec<Val> = args
+            .iter()
+            .map(|v| match v {
+                Val::Ref(n) => self.reference_index(*n).map(Val::Int),
+                v => Ok(v.clone()),
+            })
+            .collect::<R<_>>()?;
+        let result = self.invoke_checked(import, &normalized)?;
+        if import.returns == Ty::Ref {
+            let Val::Int(index) = result else {
+                return Err("invalid reference result".into());
+            };
+            Ok(Val::Ref(self.node(index)?))
+        } else {
+            Ok(result)
+        }
+    }
+}
+
+impl ReferenceEffects {
+    fn invoke_checked(&mut self, import: &Import, args: &[Val]) -> R<Val> {
         match (import.name.as_str(), args) {
             ("create", [Val::Bytes(fields)]) => self.create(fields.as_slice()),
             ("retain", [Val::Int(handle)]) => {
@@ -338,6 +371,9 @@ pub(crate) fn run_prepared_with_constructor(
     // Creation operations live in the private builder. A temporary object
     // that never escaped to the durable root has no committed identity.
     let temporary = effects.pending.map(|(owner, _)| owner);
+    if matches!(&value, Val::Ref(n) if Some(*n)==temporary) {
+        return Err("temporary reference cannot escape invocation; retain explicitly".into());
+    }
     let mut builder = if temporary.is_some() {
         effects.handles.pop();
         store.builder()

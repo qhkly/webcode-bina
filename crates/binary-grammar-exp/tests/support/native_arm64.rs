@@ -475,6 +475,7 @@ fn abi_case(
     let mut slots = Vec::new();
     for (i, arg) in args.iter().enumerate() {
         match arg {
+            Val::Ref(_) => return Err("native Ref unsupported".into()),
             Val::Int(n) => slots.push(format!("UINT64_C({})", *n as u64)),
             Val::Bool(b) => slots.push(u8::from(*b).to_string()),
             Val::Bytes(b) => {
@@ -489,6 +490,7 @@ fn abi_case(
         }
     }
     let expected = match program.call_export(name, args)? {
+        Val::Ref(_) => return Err("native Ref unsupported".into()),
         Val::Int(n) => n.to_le_bytes().to_vec(),
         Val::Bool(b) => u64::from(b).to_le_bytes().to_vec(),
         Val::Bytes(b) => [

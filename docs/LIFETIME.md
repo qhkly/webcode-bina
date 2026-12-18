@@ -89,3 +89,10 @@ facts, or trigger a collector; retained construction publishes its
 final state atomically. Internal function calls share the invocation
 scope. See [reference implementation and tests](REFERENCES.md#invocation-scoped-construction-and-explicit-retention)
 for evidence and the integer-handle ABI limitations.
+
+The checked interpreter now distinguishes `Ref` from `Int`. Internal
+function returns are permitted; returning an unretained temporary as a
+`Ref` to the host rejects the whole invocation before commit. See
+[opaque reference type](REFERENCES.md#first-class-opaque-reference-type).
+The legacy integer ABI and native implementation remain separate
+compatibility and implementation boundaries.

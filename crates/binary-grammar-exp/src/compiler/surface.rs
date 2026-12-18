@@ -170,6 +170,7 @@ impl Parser<'_> {
             "Int" => Ok("type_int".into()),
             "Bool" => Ok("type_bool".into()),
             "Bytes" => Ok("type_bytes".into()),
+            "Ref" => Ok("type_ref".into()),
             _ => Err("unknown type".into()),
         }
     }
@@ -240,7 +241,7 @@ impl Parser<'_> {
                 "pub" => b'P', "fn" => b'N',
                 "(" | ")" | ":" | "," => token.as_bytes()[0],
                 "->" => b'R',
-                "Int" | "Bool" | "Bytes" => b'Y',
+                "Int" | "Bool" | "Bytes" | "Ref" => b'Y',
                 t if t.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
                     && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
                     && !matches!(t, "let" | "if" | "else" | "true" | "false" | "import") => b'V',
@@ -272,6 +273,7 @@ impl Parser<'_> {
                 Some("Int") => Ok("type_int".into()),
                 Some("Bool") => Ok("type_bool".into()),
                 Some("Bytes") => Ok("type_bytes".into()),
+                Some("Ref") => Ok("type_ref".into()),
                 _ => Err("invalid signature AST type".into()),
             }
         };
@@ -472,7 +474,7 @@ impl Parser<'_> {
                 "while" if loop_grammar && declaration
                     && self.tokens.get(self.pos+offset+2).is_some_and(|t| t == ":") => b'J',
                 ":" | "=" | ";" if declaration => token.as_bytes()[0],
-                "Int" | "Bool" | "Bytes" if declaration
+                "Int" | "Bool" | "Bytes" | "Ref" if declaration
                     && offset > 0 && self.tokens[self.pos + offset - 1] == ":" => b'Y',
                 "}" | "{" | ";" | "," if depth == 0 && braces == 0 => break,
                 "(" => { depth += 1; b'(' }
@@ -586,7 +588,7 @@ impl Parser<'_> {
                 }
                 let name = self.tokens[self.pos + i + 1].clone();
                 let ty = match self.tokens[self.pos + i + 3].as_str() {
-                    "Int" => "type_int", "Bool" => "type_bool", "Bytes" => "type_bytes",
+                    "Int" => "type_int", "Bool" => "type_bool", "Bytes" => "type_bytes", "Ref" => "type_ref",
                     _ => return Err("unknown variable type".into()),
                 };
                 let init = stack.pop().ok_or("missing let AST initializer")?;
@@ -790,7 +792,7 @@ impl Parser<'_> {
                 let ty = match self.take()?.as_str() {
                     "Int" => "type_int",
                     "Bool" => "type_bool",
-                    "Bytes" => "type_bytes",
+                    "Bytes" => "type_bytes", "Ref" => "type_ref",
                     _ => return Err("unknown variable type".into()),
                 };
                 self.expect("=")?;
@@ -827,7 +829,7 @@ impl Parser<'_> {
                 let ty = match self.take()?.as_str() {
                     "Int" => "type_int",
                     "Bool" => "type_bool",
-                    "Bytes" => "type_bytes",
+                    "Bytes" => "type_bytes", "Ref" => "type_ref",
                     _ => return Err("unknown variable type".into()),
                 };
                 self.expect("=")?;
@@ -1124,6 +1126,7 @@ pub(super) fn graph_from_tokens_audited(
     for (id, label) in [
         ("whileop", "while"),
         ("type_bytes", "BytesType"),
+        ("type_ref", "RefType"),
         ("bytes_lit", "bytes"),
         ("byte_len_op", "byte_length"),
         ("byte_at_op", "byte_at"),

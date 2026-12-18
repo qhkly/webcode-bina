@@ -81,11 +81,12 @@ impl<'a> Lower<'a> {
     }
     fn encode_types(types: &[Ty]) -> R<super::Bytes> {
         super::Bytes::new(&types.iter().map(|t| match t {
-            Ty::Int => 0, Ty::Bool => 1, Ty::Bytes => 2,
+            Ty::Int => 0, Ty::Bool => 1, Ty::Bytes => 2, Ty::Ref => 3,
         }).collect::<Vec<_>>())
     }
     fn type_rule(&mut self, rule: i64, actual: &[Ty], expected: &[Ty], reference: impl FnOnce() -> bool) -> R<bool> {
         let Some(policy) = self.type_policy else { return Ok(reference()); };
+        if actual.contains(&Ty::Ref) || expected.contains(&Ty::Ref) { return Err("Bina type policy does not yet support Ref".into()); }
         match policy.call_export("type_rule", &[
             Val::Int(rule), Val::Bytes(Self::encode_types(actual)?), Val::Bytes(Self::encode_types(expected)?),
         ])? {
@@ -95,6 +96,7 @@ impl<'a> Lower<'a> {
     }
     fn typed(&mut self, expr: Expr, rule: i64, actual: &[Ty], expected: &[Ty]) -> R<TypedExpr> {
         let ty = if let Some(policy) = self.type_policy {
+            if actual.contains(&Ty::Ref) || expected.contains(&Ty::Ref) { return Err("Bina type policy does not yet support Ref".into()); }
             let result = policy.call_export("result_type", &[
                 Val::Int(rule), Val::Bytes(Self::encode_types(actual)?), Val::Bytes(Self::encode_types(expected)?),
             ])?;
@@ -174,6 +176,7 @@ impl<'a> Lower<'a> {
                 "IntType" => Ty::Int,
                 "BoolType" => Ty::Bool,
                 "BytesType" => Ty::Bytes,
+                "RefType" => Ty::Ref,
                 _ => return Err("unknown parameter type".into()),
             };
             if !seen.insert(param) {
@@ -185,6 +188,7 @@ impl<'a> Lower<'a> {
             "IntType" => Ty::Int,
             "BoolType" => Ty::Bool,
             "BytesType" => Ty::Bytes,
+            "RefType" => Ty::Ref,
             _ => return Err("unknown return type".into()),
         };
         Ok((params, ret))
@@ -259,6 +263,7 @@ impl<'a> Lower<'a> {
                     "IntType" => Ty::Int,
                     "BoolType" => Ty::Bool,
                     "BytesType" => Ty::Bytes,
+                    "RefType" => Ty::Ref,
                     _ => return Err("unknown binding type".into()),
                 };
                 let init = self.sub(n, "init", depth)?;
@@ -281,6 +286,7 @@ impl<'a> Lower<'a> {
                     "IntType" => Ty::Int,
                     "BoolType" => Ty::Bool,
                     "BytesType" => Ty::Bytes,
+                    "RefType" => Ty::Ref,
                     _ => return Err("unknown binding type".into()),
                 };
                 let init = self.sub(n, "init", depth)?;

@@ -589,3 +589,100 @@ fn invalid_retention_and_failure_after_promotion_roll_back() -> Result<(), Strin
     }
     Ok(())
 }
+
+const TYPED: &str = "import refs.input(index:Int)->Ref; import refs.create(fields:Bytes)->Ref; import refs.get(owner:Ref,field:Ref)->Ref; import refs.set(owner:Ref,field:Ref,value:Ref)->Bool; import refs.retain(owner:Ref)->Bool;";
+
+#[test]
+fn opaque_reference_survives_function_calls_and_package_roundtrip() -> Result<(), String> {
+    let mut f = fixture(None);
+    let root = durable_root(&mut f.store);
+    let rev = f.store.commits();
+    let p = compiler::check_source(include_str!(
+        "../../../examples/order-system/reference-typed.bina"
+    ))?;
+    assert_eq!(p.ty(), compiler::Ty::Ref);
+    let bpk = compiler::compile_package(&p)?;
+    let p = compiler::load_compiled_package(&bpk)?;
+    assert_eq!(compiler::compile_package(&p)?, bpk);
+    assert!(p.run().is_err());
+    let r = run_typed_scoped_creation(
+        &p,
+        &mut f.store,
+        rev,
+        f.vocabulary,
+        &f.handles,
+        &[],
+        CreateGrant {
+            class: f.class,
+            root,
+        },
+        2000,
+        6,
+        1,
+    )?;
+    let owner = r.handles[5];
+    assert_eq!(r.value, Val::Ref(owner));
+    assert!(f.store.graph().exists(root, owner));
+    assert_eq!(
+        inspect_property(&f.store, rev + 1, f.vocabulary, owner, f.handles[1], 1000)?.value,
+        f.handles[3]
+    );
+    Ok(())
+}
+
+#[test]
+fn typed_references_reject_scalar_conversion_and_arithmetic() {
+    for (ret, body) in [
+        ("Ref", "1"),
+        ("Int", "refs.input(1)"),
+        ("Int", "refs.input(1)+1"),
+        ("Bool", "refs.input(1)==1"),
+        ("Bool", "refs.input(1)<refs.input(2)"),
+        ("Ref", "refs.get(1,2)"),
+        ("Bool", "refs.set(refs.input(1),refs.input(2),4)"),
+        ("Ref", "let a:Ref=1;a"),
+        ("Ref", "if true {refs.input(1)}else{1}"),
+    ] {
+        assert!(
+            compiler::check_source(&format!("{TYPED} fn main()->{ret}{{{body}}}")).is_err(),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn typed_temporary_escape_is_rejected_and_ordinary_release_is_safe() -> Result<(), String> {
+    let mut f = fixture(None);
+    let root = durable_root(&mut f.store);
+    let rev = f.store.commits();
+    let before = f.store.export_checkpoint().unwrap();
+    for body in [
+        "refs.create(bytes(0x02000300))",
+        "refs.input(999)",
+        "let a:Ref=refs.create(bytes(0x02000300));let ok:Bool=refs.set(a,refs.input(2),refs.input(5));a",
+    ] {
+        let p=compiler::check_source(&format!("{TYPED} fn main()->Ref{{{body}}}"))?;
+        assert!(run_typed_scoped_creation(&p,&mut f.store,rev,f.vocabulary,&f.handles,&[],CreateGrant{class:f.class,root},2000,10,2).is_err(),"{body}");
+        assert_eq!(f.store.export_checkpoint().unwrap(),before);
+    }
+    let p=compiler::check_source(&format!("{TYPED} fn main()->Bool{{let a:Ref=refs.create(bytes(0x02000300));let b:Ref=a;refs.get(b,refs.input(2))==refs.input(3)}}"))?;
+    let r = run_typed_scoped_creation(
+        &p,
+        &mut f.store,
+        rev,
+        f.vocabulary,
+        &f.handles,
+        &[],
+        CreateGrant {
+            class: f.class,
+            root,
+        },
+        2000,
+        5,
+        0,
+    )?;
+    assert_eq!(r.value, Val::Bool(true));
+    assert!(r.commit.is_none());
+    assert_eq!(f.store.export_checkpoint().unwrap(), before);
+    Ok(())
+}

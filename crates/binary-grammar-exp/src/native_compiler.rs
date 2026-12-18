@@ -89,6 +89,7 @@ fn ty_tag(t: Ty) -> u8 {
         Ty::Int => 0,
         Ty::Bool => 1,
         Ty::Bytes => 2,
+        Ty::Ref => 3,
     }
 }
 fn write_word(w: &mut impl Write, v: u64) -> R<()> {
@@ -175,6 +176,9 @@ impl NativeLeaves {
         })
     }
     fn exchange(&mut self, index: u64, import: &Import, args: &[Val]) -> R<Val> {
+        if import.returns == Ty::Ref || import.parameters.contains(&Ty::Ref) {
+            return Err("native reference ABI not supported".into());
+        }
         // Build a complete bounded request before sending any bytes.
         let mut request = Vec::new();
         write_word(&mut request, index)?;
@@ -200,6 +204,7 @@ impl NativeLeaves {
         }
         let value = read_word(&mut self.output)?;
         match import.returns {
+            Ty::Ref => Err("native reference ABI not supported".into()),
             Ty::Int => Ok(Val::Int(value as i64)),
             Ty::Bool => match value {
                 0 => Ok(Val::Bool(false)),

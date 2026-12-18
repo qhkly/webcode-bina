@@ -23,6 +23,7 @@ fn ty(t: Ty) -> u8 {
         Ty::Int => 0,
         Ty::Bool => 1,
         Ty::Bytes => 2,
+        Ty::Ref => 3,
     }
 }
 fn op(o: Op) -> u8 {
@@ -88,6 +89,7 @@ impl Writer {
         *budget -= 1;
         match e {
             Expr::Located(..) => unreachable!("locations stripped before encoding"),
+            Expr::Lit(Val::Ref(_)) => return Err("reference literal forbidden".into()),
             Expr::Lit(Val::Int(n)) => {
                 self.u8(0);
                 self.0.extend(n.to_le_bytes());
@@ -193,6 +195,7 @@ impl BinaWriter<'_> {
         while let Expr::Located(_, inner) = e { e = inner; }
         Ok(match e {
             Expr::Located(..) => unreachable!(),
+            Expr::Lit(Val::Ref(_)) => return Err("reference literal forbidden".into()),
             Expr::Lit(Val::Int(n)) => { self.record(4,&n.to_be_bytes())?; vec![] }
             Expr::Lit(Val::Bool(v)) => { self.record(5,&[*v as u8])?; vec![] }
             Expr::Lit(Val::Bytes(v)) => {
@@ -508,6 +511,7 @@ impl<'a> Reader<'a> {
             0 => Ok(Ty::Int),
             1 => Ok(Ty::Bool),
             2 => Ok(Ty::Bytes),
+            3 => Ok(Ty::Ref),
             _ => Err("invalid IR type".into()),
         }
     }

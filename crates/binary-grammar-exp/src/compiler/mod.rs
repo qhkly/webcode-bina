@@ -309,7 +309,7 @@ pub(crate) fn link_relocated(
     link_impl(root,programs,edges,&std::collections::BTreeSet::new(),Some(relocate))
 }
 fn native_symbol_key(name:&str, params:impl Iterator<Item=Ty>, returns:Ty)->Vec<u8>{
-    let tag=|ty|match ty{Ty::Int=>0,Ty::Bool=>1,Ty::Bytes=>2};
+    let tag=|ty|match ty{Ty::Int=>0,Ty::Bool=>1,Ty::Bytes=>2,Ty::Ref=>3};
     let sig:Vec<u8>=params.chain(std::iter::once(returns)).map(tag).collect();
     let mut key=vec![name.len() as u8];
     key.extend_from_slice(name.as_bytes());
@@ -550,7 +550,7 @@ pub fn compile_package_with_bina_writer(program: &Program, ids: &Program, writer
 pub fn emit_arm64_subset(policy: &Program, package: &[u8]) -> R<Vec<u8>> {
     if package.len() > 2048 { return Err("ARM64 subset input budget".into()); }
     let program=load_compiled_package(package)?;
-    if program.ty()!=Ty::Int || !program.imports().is_empty() || program.0.functions.values().any(|f| f.params.len()>4) {
+    if program.ty()!=Ty::Int || program.0.contains_type(Ty::Ref) || !program.imports().is_empty() || program.0.functions.values().any(|f| f.params.len()>4) {
         return Err("ARM64 subset requires a closed Int-result expression".into());
     }
     match policy.call_export("emit_arm64", &[Val::Bytes(Bytes::new(package)?)])? {
@@ -589,13 +589,14 @@ pub(crate) fn arm64_export_request(package:&[u8],name:&str,general:bool)->R<(i64
     if package.len()>65534 {return Err("ARM64 export input budget".into());}
     let program=load_compiled_package(package)?;
     if !program.0.imports.is_empty(){return Err("ARM64 export requires a closed module".into());}
+    if program.0.contains_type(Ty::Ref) {return Err("Ref requires the checked host runtime".into());}
     let id=program.0.exports.get(name).ok_or("unknown ARM64 export")?;
     let f=&program.0.functions[id];
     let params:Vec<_>=f.params.iter().map(|(_,ty)|*ty).collect();
     if params.len()>8 || (!general && (params!=[Ty::Bytes,Ty::Int] || f.body.ty()!=Ty::Int)){
         return Err("unsupported ARM64 export signature".into());
     }
-    let tag=|t:Ty|match t{Ty::Int=>0,Ty::Bool=>1,Ty::Bytes=>2};
+    let tag=|t:Ty|match t{Ty::Int=>0,Ty::Bool=>1,Ty::Bytes=>2,Ty::Ref=>3};
     let signature:Vec<u8>=params.into_iter().chain(std::iter::once(f.body.ty())).map(tag).collect();
     let id=i64::try_from(id.0).map_err(|_| "ARM64 export ID overflow")?;
     if program.0.functions.len()>254 {return Err("unsupported ARM64 export header".into());}

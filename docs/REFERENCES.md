@@ -191,3 +191,39 @@ A discarded handle cannot be resolved after the invocation; explicitly
 retain an object before returning a durable reference to the host.
 First-class reference typing, richer escape semantics, and native
 effect parity remain open. No general GC is introduced.
+
+## First-class opaque reference type
+
+A checked program can now declare a parameter, local binding or result
+as `Ref` rather than `Int`. The value carries node identity and supports
+identity equality, function arguments and return values. Arithmetic,
+ordering, mixed scalar/reference equality and implicit integer-to-reference
+conversion are rejected during checking. There are no reference literals.
+The checked package stores type information, never live reference values.
+
+The existing capability adapter supports typed `refs.input`,
+`refs.create`, `refs.get`, `refs.set` and `refs.retain` signatures.
+Input indices select only nodes in the explicitly granted invocation
+table. The adapter reuses the same authorization, graph-derived field
+contracts, transaction and lifetime rules; a typed reference does not
+by itself grant permission to modify an object. Returning a discarded
+temporary as a `Ref` is an error before any commit. Retention preserves
+its identity. Legacy integer signatures remain available for earlier
+examples.
+
+This reuses the existing type checker and interpreter rather than adding
+a parallel reference language. The reference type is not a second object
+store and does not introduce GC. The checked package format adds type
+tag 3; previous type tags remain unchanged. The self-hosted strict type
+policy and native execution do not yet implement this type; unsupported
+native execution is rejected rather than treating references as integers.
+The constructor byte-pair ABI and explicit input selection are transitional;
+class-specific static reference types and ergonomic field/constructor
+syntax remain open. The host must respect the invocation authority and
+store identity boundary.
+
+The `examples/order-system/reference-typed.bina` checked-package test
+exercises construction, function calls, alias mutation and retention.
+Negative tests cover arithmetic, mixed types, invalid input selection,
+wrong field values, and unretained escape; a discarded object leaves the
+checkpoint unchanged.

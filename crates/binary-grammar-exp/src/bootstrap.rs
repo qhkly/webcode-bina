@@ -281,6 +281,7 @@ fn build_native_application_images(
             compiler::Ty::Int => 0,
             compiler::Ty::Bool => 1,
             compiler::Ty::Bytes => 2,
+            compiler::Ty::Ref => 3,
         };
         let mut entries = Vec::new();
         for &export in exports {
@@ -727,6 +728,7 @@ pub fn emit_with_standalone_emitter(
             compiler::Ty::Int => 0,
             compiler::Ty::Bool => 1,
             compiler::Ty::Bytes => 2,
+            compiler::Ty::Ref => 3,
         };
         if sig.parameters.len() > 8 {
             return Err("unsupported export arity".into());

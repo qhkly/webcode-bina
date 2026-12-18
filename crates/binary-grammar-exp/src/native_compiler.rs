@@ -802,7 +802,65 @@ impl StandaloneEmitter {
         })
     }
 
+    fn invoke(&self, op: [u8; 3], args: &[&[u8]]) -> R<Vec<u8>> {
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&3u64.to_le_bytes());
+        frame.extend_from_slice(&op);
+        for i in 0..4 {
+            let data = args.get(i).copied().unwrap_or(&[]);
+            frame.extend_from_slice(&(data.len() as u64).to_le_bytes());
+            frame.extend_from_slice(data);
+        }
+        call_standalone(&self.path, &self.scratch, &frame)
+    }
+
     pub(crate) fn emit(&mut self, package: &[u8], name: &str, compiler_arena: bool) -> R<Vec<u8>> {
+        let version = self.invoke([6, 0, 0], &[])?;
+        if version.is_empty() {
+            return self.emit_legacy(package, name, compiler_arena);
+        }
+        if version != b"BEMIT2" {
+            return Err("unsupported standalone emitter protocol".into());
+        }
+        let (id, signature, count) = compiler::arm64_export_request(package, name, true)?;
+        let id = u8::try_from(id).map_err(|_| "invalid export ID")?;
+        let mut state = Vec::new();
+        let mut fragments = Vec::new();
+        for i in 0..=count {
+            let r = self.invoke(
+                [5, id, u8::from(compiler_arena)],
+                &[package, &signature, &state],
+            )?;
+            if r.len() < 6 {
+                return Err("standalone emission rejected".into());
+            }
+            let n = u16::from_be_bytes([r[0], r[1]]) as usize;
+            if n > r.len() - 2 {
+                return Err("invalid emission frame".into());
+            }
+            let next = &r[2..2 + n];
+            let code = &r[2 + n..];
+            if code.is_empty() || code.len() % 4 != 0 || fragments.len() + code.len() > 512 * 1024 {
+                return Err("invalid native fragment size".into());
+            }
+            if n == 0 {
+                if i != count {
+                    return Err("premature emission completion".into());
+                }
+                let mut output = code.to_vec();
+                output.extend(fragments);
+                return Ok(output);
+            }
+            if i == count || n != 3 + 2 * (i + 1) || next[2] as usize != i + 1 {
+                return Err("invalid emission progress".into());
+            }
+            state = next.to_vec();
+            fragments.extend_from_slice(code);
+        }
+        Err("standalone emission incomplete".into())
+    }
+
+    fn emit_legacy(&mut self, package: &[u8], name: &str, compiler_arena: bool) -> R<Vec<u8>> {
         compiler::emit_arm64_export_dispatch(
             package,
             name,

@@ -478,7 +478,7 @@ pub(crate) fn emit_arm64_compiler_export(policy:&Program,package:&[u8],name:&str
 fn emit_arm64_export_impl(policy:&Program,package:&[u8],name:&str,general:bool,compiler_arena:bool)->R<Vec<u8>> {
     emit_arm64_export_dispatch(package,name,general,compiler_arena,&mut |stage,args|policy.call_export(stage,args))
 }
-pub(crate) fn emit_arm64_export_dispatch(package:&[u8],name:&str,general:bool,compiler_arena:bool,invoke:&mut dyn FnMut(&str,&[Val])->R<Val>)->R<Vec<u8>> {
+pub(crate) fn arm64_export_request(package:&[u8],name:&str,general:bool)->R<(i64,Vec<u8>,usize)> {
     if package.len()>65534 {return Err("ARM64 export input budget".into());}
     let program=load_compiled_package(package)?;
     if !program.0.imports.is_empty(){return Err("ARM64 export requires a closed module".into());}
@@ -491,10 +491,16 @@ pub(crate) fn emit_arm64_export_dispatch(package:&[u8],name:&str,general:bool,co
     let tag=|t:Ty|match t{Ty::Int=>0,Ty::Bool=>1,Ty::Bytes=>2};
     let signature:Vec<u8>=params.into_iter().chain(std::iter::once(f.body.ty())).map(tag).collect();
     let id=i64::try_from(id.0).map_err(|_| "ARM64 export ID overflow")?;
+    if program.0.functions.len()>254 {return Err("unsupported ARM64 export header".into());}
+    Ok((id,signature,program.0.functions.len()))
+}
+
+pub(crate) fn emit_arm64_export_dispatch(package:&[u8],name:&str,general:bool,compiler_arena:bool,invoke:&mut dyn FnMut(&str,&[Val])->R<Val>)->R<Vec<u8>> {
+    let (id,signature,function_count)=arm64_export_request(package,name,general)?;
     let input=Val::Bytes(Bytes::new(package)?);
     let header=invoke("emit_export_begin",&[input.clone(),Val::Int(id)])?;
     let Val::Bytes(h)=&header else {return Err("invalid ARM64 export header".into())};
-    if h.as_slice().len()!=program.0.functions.len()+2 || program.0.functions.len()>254{
+    if h.as_slice().len()!=function_count+2 || function_count>254{
         return Err("unsupported ARM64 export header".into());
     }
     let mut state=Val::Bytes(Bytes::new(&[])?);
@@ -504,7 +510,7 @@ pub(crate) fn emit_arm64_export_dispatch(package:&[u8],name:&str,general:bool,co
 
     // Each scan and lowering call advances at most sixteen records. The
     // scheduler has an independent total bound (512 records per body).
-    for k in 0..program.0.functions.len(){
+    for k in 0..function_count{
         let mut scan=Val::Bytes(Bytes::new(&[])?);
         let mut scan_done=false;
         for _ in 0..32 {

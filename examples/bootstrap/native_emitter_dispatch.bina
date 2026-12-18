@@ -4,12 +4,71 @@ import driver.emit_export_lower(p:Bytes,scan:Bytes,previous:Bytes)->Bytes;
 import driver.emit_export_fragment(h:Bytes,s:Bytes,scan:Bytes,lower:Bytes)->Bytes;
 import driver.emit_export_prefix(p:Bytes,s:Bytes,id:Int,sig:Bytes,compiler_arena:Bool)->Bytes;
 
+fn word(n:Int)->Bytes {
+    let hi:Int=while q:Int=0;(q+1)*256<=n{q+1};
+    byte_push(byte_push(bytes(0x),hi),n-hi*256)
+}
+fn frame(state:Bytes,code:Bytes)->Bytes {
+    byte_concat(word(byte_len(state)),byte_concat(state,code))
+}
+fn scan(p:Bytes,h:Bytes,s:Bytes)->Bytes {
+    let r:Bytes=while x:Bytes=bytes(0x00);byte_len(x)>0 && byte_at(x,0)<32 && (byte_len(x)==1 || byte_at(x,1)!=0){
+        let next:Bytes=driver.emit_export_scan(p,h,s,byte_slice(x,1,byte_len(x)));
+        if byte_len(next)<12 || byte_len(next)>4611 {bytes(0x)}
+        else{byte_concat(byte_push(bytes(0x),byte_at(x,0)+1),next)}
+    };
+    if byte_len(r)>=13 && byte_at(r,1)==0 {byte_slice(r,1,byte_len(r))}else{bytes(0x)}
+}
+fn lower(p:Bytes,sc:Bytes)->Bytes {
+    let r:Bytes=while x:Bytes=bytes(0x00);byte_len(x)>0 && byte_at(x,0)<32 && (byte_len(x)==1 || byte_at(x,1)!=0 || byte_at(x,2)!=0){
+        let next:Bytes=driver.emit_export_lower(p,sc,byte_slice(x,1,byte_len(x)));
+        if byte_len(next)<4 || byte_len(next)>16386 {bytes(0x)}
+        else{byte_concat(byte_push(bytes(0x),byte_at(x,0)+1),next)}
+    };
+    if byte_len(r)>=5 && byte_at(r,1)==0 && byte_at(r,2)==0 {byte_slice(r,1,byte_len(r))}else{bytes(0x)}
+}
+fn fragment(p:Bytes,h:Bytes,state:Bytes)->Bytes {
+    let cursor:Bytes=byte_slice(state,0,3);
+    let sc:Bytes=scan(p,h,cursor);
+    if byte_len(sc)==0 {bytes(0x)}else{
+        let lo:Bytes=lower(p,sc);
+        if byte_len(lo)==0 {bytes(0x)}else{
+            let f:Bytes=driver.emit_export_fragment(h,cursor,sc,lo);
+            if byte_len(f)<7 || byte_len(f)>16451 || byte_at(f,2)!=byte_at(state,2)+1 {bytes(0x)}
+            else{
+                let len:Int=byte_len(f)-3;
+                let aligned:Bool=(while n:Int=len;n>=4{n-4})==0;
+                if aligned==false {bytes(0x)}else{
+                    frame(byte_concat(byte_slice(f,0,3),byte_concat(byte_slice(state,3,byte_len(state)),word(len))),byte_slice(f,3,byte_len(f)))
+                }
+            }
+        }
+    }
+}
+fn emit_chunk(p:Bytes,id:Int,arena:Bool,sig:Bytes,previous:Bytes)->Bytes {
+    if byte_len(p)<20 || byte_len(sig)==0 || byte_len(sig)>9 {bytes(0x)}else{
+        let n:Int=byte_at(p,8);
+        let h:Bytes=driver.emit_export_begin(p,id);
+        if n==0 || n>254 || byte_len(h)!=n+2 {bytes(0x)}else{
+            let s:Bytes=if byte_len(previous)==0{byte_concat(byte_slice(h,0,2),bytes(0x00))}else{previous};
+            if byte_len(s)<3 || byte_at(s,2)>n || byte_len(s)!=3+2*byte_at(s,2) {bytes(0x)}else{
+                if byte_at(s,2)==n {
+                    let prefix:Bytes=driver.emit_export_prefix(p,s,id,sig,arena);
+                    if byte_len(prefix)==0 {bytes(0x)}else{frame(bytes(0x),prefix)}
+                }else{fragment(p,h,s)}
+            }
+        }
+    }
+}
+
 pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
     if byte_len(op)!=3 {bytes(0x)}else{
         let k:Int=byte_at(op,0);
         let id:Int=byte_at(op,1);
         let arena:Int=byte_at(op,2);
         if arena>1 {bytes(0x)}else{
+            if k==6 {bytes(0x42454d495432)}else{
+            if k==5 {emit_chunk(a,id,arena==1,b,c)}else{
             if k==0 {driver.emit_export_begin(a,id)}else{
                 if k==1 {driver.emit_export_scan(a,b,c,d)}else{
                     if k==2 {driver.emit_export_lower(a,b,c)}else{
@@ -20,6 +79,8 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
                 }
             }
         }
+    }
+    }
     }
 }
 fn main()->Int{0}

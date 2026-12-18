@@ -1774,3 +1774,18 @@ compares both binaries across three generations, then compiles and executes
 a standalone application. The current Rust host still links checked modules,
 schedules emitter calls, assembles the fragments and packages the Mach-O files.
 The paired rebuild is therefore not yet an autonomous native toolchain rebuild.
+
+### Emitter-owned continuation scheduling (BEMIT2)
+
+The independent emitter supports operation 6 for protocol identification
+(`BEMIT2`) and operation 5 for one complete machine-code fragment. Arguments
+are the checked package, export signature, and previous continuation;
+the fourth payload is empty. The emitter itself performs the bounded scan
+and lowering loops and records each fragment length in its continuation.
+The response is a two-byte big-endian continuation length, continuation
+bytes, and machine code. An empty continuation marks the final prefix;
+an empty response rejects the request. The host now only transfers frames,
+checks bounded progress, and concatenates the final prefix and fragments.
+Earlier emitters remain usable through the original stage protocol.
+The paired rebuild verifies that the new emitter regenerates both toolchain
+binaries byte-for-byte. Module linking and final packaging remain host work.

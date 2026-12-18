@@ -195,6 +195,31 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     );
     let bpk = root.join("sample.bpk");
     fs::write(&bpk, result.stdout).unwrap();
+    // Exercise the new protocol directly, independently of the host adapter.
+    let invoke = |op: [u8; 3], args: &[&[u8]]| {
+        let mut child = Command::new(&emitter)
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        for data in std::iter::once(op.as_slice())
+            .chain((0..4).map(|i| args.get(i).copied().unwrap_or(&[])))
+        {
+            input.write_all(&(data.len() as u64).to_le_bytes()).unwrap();
+            input.write_all(data).unwrap();
+        }
+        drop(input);
+        let r = child.wait_with_output().unwrap();
+        assert!(r.status.success());
+        r.stdout
+    };
+    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT2");
+    let pkg = fs::read(&bpk).unwrap();
+    assert!(invoke([5, 1, 0], &[&pkg, &[0], &[0, 0, 255]]).is_empty());
+    assert!(invoke([5, 1, 2], &[&pkg, &[0], &[]]).is_empty());
+    assert!(invoke([5, 1, 0], &[&[], &[0], &[]]).is_empty());
     let image = root.join("sample.image");
     bootstrap::emit_with_standalone_emitter(&emitter, &root, &bpk, "answer", &image)?;
     let app = root.join("sample.native");

@@ -355,3 +355,40 @@ rejected by the native exporter. Native images contain trusted machine
 code and are not a sandbox for adversarial machine instructions.
 The next effect boundary must reuse the same graph contract and
 transaction semantics, not give native code unrestricted graph access.
+
+## Bina-owned target contract selection
+
+The first native graph-contract policy is
+`examples/bootstrap/reference_contract.bina`. Given the expected nominal
+type and a bounded sequence of visible value types, it returns a selection
+mask. Both construction and property mutation use the same selection
+policy via `run_typed_creation_with_policy`. The host projects these
+types from the authoritative graph; the policy never sees a database
+copy or receives graph mutation authority. The same policy can execute
+as a checked package or through `NativeReferenceContract` as ARM64 code.
+
+The adapter excludes structural field identities before calling the
+policy, batches at most 256 type identities per call, enforces a
+65,536-row invocation budget, and reuses the result for fields with the
+same nominal type. Invalid masks, wrong-type selections, and policy
+failures reject the operation without a Rust-policy fallback. The
+existing graph shape, revision, permissions, type and transaction guards
+remain in force. A trusted but incomplete policy can restrict the
+allowed set; it cannot expand it beyond the exact graph type contract.
+
+We chose a small deterministic, bounded selection operation over a
+parallel graph runtime or a separate schema. The native test compiles
+the policy using Bina's native compiler stages, emits an image, removes
+the compiler and emitter distributions and package, and runs the image
+in the real order transaction path. The full checkpoint and object
+identities match the existing transaction path byte-for-byte. Incorrect
+value types roll back without publishing data. Tests also cover 600
+candidate rows split across three calls, shared selection caching,
+structural exclusions, invalid outputs and maximum-sized native batches.
+
+This is an opt-in migration slice. The default path remains the existing
+checked host, and no performance improvement is claimed for subprocess
+policy calls. Native graph traversal, mutation staging, durable storage
+and the general reference-effect execution boundary remain to be
+migrated. The bounded projection is transient and is not a new persisted
+representation.

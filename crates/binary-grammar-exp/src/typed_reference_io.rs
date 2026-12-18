@@ -1,6 +1,6 @@
 //! Graph-derived property contracts. Reuse the existing statement/role/binding
 //! grammar, not another persisted object or schema format.
-use crate::compiler::{Program, Val};
+use crate::compiler::{Bytes, Program, Val};
 use crate::grammar::{is_experiment_kernel, is_statement};
 use crate::reference_io::{
     run_prepared_with_constructor, Constructor, ReferenceRun, Slot, MAX_CALLS, MAX_HANDLES,
@@ -289,7 +289,7 @@ pub fn run_typed_creation(
 ) -> R<ReferenceRun> {
     run_typed_creation_impl(
         program, store, revision, vocabulary, handles, grants, create, false, max_edges, max_calls,
-        max_writes,
+        max_writes, None,
     )
 }
 
@@ -321,7 +321,118 @@ pub fn run_typed_scoped_creation(
         max_edges,
         max_calls,
         max_writes,
+        None,
     )
+}
+
+/// Trusted, deterministic selection policy. Each row is an eight-byte
+/// little-endian nominal type identity. Return one 0/1 byte per row.
+/// The host still enforces visible identity, exact type, and write authority.
+pub trait TargetPolicy {
+    fn matching_targets(&mut self, expected: Bytes, types: Bytes) -> R<Bytes>;
+}
+
+impl TargetPolicy for Program {
+    fn matching_targets(&mut self, expected: Bytes, types: Bytes) -> R<Bytes> {
+        match self.call_export(
+            "matching_targets",
+            &[Val::Bytes(expected), Val::Bytes(types)],
+        )? {
+            Val::Bytes(result) => Ok(result),
+            _ => Err("invalid target policy result type".into()),
+        }
+    }
+}
+
+/// Opt-in self-hosted contract selection. The ordinary graph reader and
+/// transaction adapter remain authoritative for storage and permissions.
+/// No fallback to Rust selection on a policy failure.
+pub fn run_typed_creation_with_policy(
+    program: &Program,
+    store: &mut Store,
+    revision: u64,
+    vocabulary: Vocabulary,
+    handles: &[NodeId],
+    grants: &[FieldGrant],
+    create: Option<CreateGrant>,
+    scoped: bool,
+    max_edges: usize,
+    max_calls: usize,
+    max_writes: usize,
+    policy: &mut dyn TargetPolicy,
+) -> R<ReferenceRun> {
+    run_typed_creation_impl(
+        program,
+        store,
+        revision,
+        vocabulary,
+        handles,
+        grants,
+        create,
+        scoped,
+        max_edges,
+        max_calls,
+        max_writes,
+        Some(policy),
+    )
+}
+
+const POLICY_CHUNK: usize = 256;
+const POLICY_ROWS: usize = 65_536;
+
+// The index is invocation-local and contains only graph-derived type facts.
+// Reuse one target set per nominal type rather than scanning for each field.
+struct Targets<'a, 'p> {
+    types: &'a BTreeMap<NodeId, NodeId>,
+    fields: &'a BTreeSet<NodeId>,
+    cache: BTreeMap<NodeId, BTreeSet<NodeId>>,
+    policy: Option<&'p mut dyn TargetPolicy>,
+    remaining_rows: usize,
+}
+impl Targets<'_, '_> {
+    fn select(&mut self, ty: NodeId) -> R<BTreeSet<NodeId>> {
+        if let Some(cached) = self.cache.get(&ty) {
+            return Ok(cached.clone());
+        }
+        let mut targets = BTreeSet::new();
+        if let Some(policy) = self.policy.as_deref_mut() {
+            let rows: Vec<_> = self
+                .types
+                .iter()
+                .filter(|(n, _)| !self.fields.contains(n))
+                .collect();
+            self.remaining_rows = self
+                .remaining_rows
+                .checked_sub(rows.len())
+                .ok_or("target policy row budget")?;
+            let expected = Bytes::new(&ty.0.to_le_bytes())?;
+            for chunk in rows.chunks(POLICY_CHUNK) {
+                let data: Vec<_> = chunk.iter().flat_map(|(_, t)| t.0.to_le_bytes()).collect();
+                let mask = policy.matching_targets(expected.clone(), Bytes::new(&data)?)?;
+                if mask.as_slice().len() != chunk.len() {
+                    return Err("invalid target policy mask length".into());
+                }
+                for ((node, actual), flag) in chunk.iter().zip(mask.as_slice()) {
+                    match flag {
+                        0 => {}
+                        1 if **actual == ty => {
+                            targets.insert(**node);
+                        }
+                        _ => return Err("invalid or unauthorized target policy selection".into()),
+                    }
+                }
+            }
+        } else {
+            targets.extend(
+                self.types
+                    .iter()
+                    .filter(|(n, t)| **t == ty && !self.fields.contains(n))
+                    .map(|(&n, _)| n),
+            );
+        }
+        self.cache.insert(ty, targets.clone());
+        Ok(targets)
+    }
 }
 
 fn run_typed_creation_impl(
@@ -336,6 +447,7 @@ fn run_typed_creation_impl(
     max_edges: usize,
     max_calls: usize,
     max_writes: usize,
+    policy: Option<&mut dyn TargetPolicy>,
 ) -> R<ReferenceRun> {
     if revision != store.commits()
         || handles.len() > MAX_HANDLES
@@ -420,6 +532,13 @@ fn run_typed_creation_impl(
         None
     };
     let mut remaining_targets = MAX_HANDLES * 4;
+    let mut selector = Targets {
+        types: &types,
+        fields: &field_ids,
+        cache: BTreeMap::new(),
+        policy,
+        remaining_rows: POLICY_ROWS,
+    };
     for g in grants {
         if !ids.contains_key(&g.owner)
             || !ids.contains_key(&g.field)
@@ -429,11 +548,7 @@ fn run_typed_creation_impl(
         }
         let (view, actual) = reader.property(vocabulary, g.owner, g.field)?;
         let ty = view.value_type;
-        let targets: BTreeSet<_> = types
-            .iter()
-            .filter(|(n, t)| **t == ty && !field_ids.contains(n))
-            .map(|(&n, _)| n)
-            .collect();
+        let targets = selector.select(ty)?;
         remaining_targets = remaining_targets
             .checked_sub(targets.len())
             .ok_or("typed target budget")?;
@@ -461,11 +576,7 @@ fn run_typed_creation_impl(
             reader.semantic_node(field)?;
             let ty = reader.required(field, vocabulary.value_type)?.value;
             reader.semantic_node(ty)?;
-            let targets: BTreeSet<_> = types
-                .iter()
-                .filter(|(n, t)| **t == ty && !field_ids.contains(n))
-                .map(|(&n, _)| n)
-                .collect();
+            let targets = selector.select(ty)?;
             remaining_targets = remaining_targets
                 .checked_sub(targets.len())
                 .ok_or("typed target budget")?;
@@ -495,4 +606,51 @@ fn run_typed_creation_impl(
         max_writes,
         constructor,
     )
+}
+
+#[cfg(test)]
+mod target_tests {
+    use super::*;
+
+    #[test]
+    fn policy_chunks_cache_and_excludes_structural_fields() -> R<()> {
+        struct Counted {
+            program: Program,
+            calls: usize,
+        }
+        impl TargetPolicy for Counted {
+            fn matching_targets(&mut self, expected: Bytes, types: Bytes) -> R<Bytes> {
+                self.calls += 1;
+                self.program.matching_targets(expected, types)
+            }
+        }
+        let ty = NodeId(u64::MAX);
+        let other = NodeId(42);
+        let types: BTreeMap<_, _> = (1..=600)
+            .map(|n| (NodeId(n), if n % 2 == 0 { ty } else { other }))
+            .collect();
+        let fields = [NodeId(2), NodeId(4)].into_iter().collect();
+        let mut policy = Counted {
+            program: crate::compiler::check_source(include_str!(
+                "../../../examples/bootstrap/reference_contract.bina"
+            ))?,
+            calls: 0,
+        };
+        {
+            let mut selector = Targets {
+                types: &types,
+                fields: &fields,
+                cache: BTreeMap::new(),
+                policy: Some(&mut policy),
+                remaining_rows: 598,
+            };
+            let expected: BTreeSet<_> = (6..=600).step_by(2).map(NodeId).collect();
+            assert_eq!(selector.select(ty)?, expected);
+            assert_eq!(selector.select(ty)?, expected);
+            assert_eq!(selector.remaining_rows, 0);
+            assert!(selector.select(other).is_err());
+        }
+        assert_eq!(policy.calls, 3);
+        Ok(())
+    }
 }

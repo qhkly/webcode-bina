@@ -1042,3 +1042,208 @@ fn semantic_constructor_multiple_fields_are_order_independent() -> Result<(), St
     }
     Ok(())
 }
+
+const CONTRACT_SOURCE: &str = include_str!("../../../examples/bootstrap/reference_contract.bina");
+
+fn exercise_contract_policy(
+    policy: &mut dyn binary_grammar_exp::typed_reference_io::TargetPolicy,
+) -> Result<(), String> {
+    use binary_grammar_exp::typed_reference_io::run_typed_creation_with_policy;
+    let mut f = fixture(None);
+    let root = durable_root(&mut f.store);
+    let rev = f.store.commits();
+    let before = f.store.export_checkpoint().unwrap();
+    let imports="import refs.named(name:Bytes)->Ref; import refs.create(field:Bytes,value:Ref)->Ref; import refs.get(owner:Ref,field:Bytes)->Ref; import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool; import refs.retain(owner:Ref)->Bool;";
+    let source = format!(
+        r#"{imports} fn main()->Ref{{let old:Ref=refs.named("order-one");let v:Ref=refs.named("200");let changed:Bool=refs.set(old,"amount",v);let new:Ref=refs.create("amount",v);let saved:Bool=refs.retain(new);new}}"#
+    );
+    let p = compiler::check_source(&source)?;
+    let grants = [FieldGrant {
+        owner: f.handles[0],
+        field: f.handles[1],
+        writable: true,
+    }];
+    let create = CreateGrant {
+        class: f.class,
+        root,
+    };
+    let a = run_typed_scoped_creation(
+        &p,
+        &mut f.store,
+        rev,
+        f.vocabulary,
+        &f.handles,
+        &grants,
+        create,
+        2000,
+        6,
+        1,
+    )?;
+    let after = f.store.export_checkpoint().unwrap();
+    f.store = Store::from_checkpoint(&before).unwrap();
+    let b = run_typed_creation_with_policy(
+        &p,
+        &mut f.store,
+        rev,
+        f.vocabulary,
+        &f.handles,
+        &grants,
+        Some(create),
+        true,
+        2000,
+        6,
+        1,
+        policy,
+    )?;
+    assert_eq!(a.value, b.value);
+    assert_eq!(a.handles, b.handles);
+    assert_eq!(f.store.export_checkpoint().unwrap(), after);
+    f.store = Store::from_checkpoint(&before).unwrap();
+    let wrong = compiler::check_source(&format!(
+        r#"{imports} fn main()->Ref{{let new:Ref=refs.create("amount",refs.named("invalid-text"));let saved:Bool=refs.retain(new);new}}"#
+    ))?;
+    assert!(run_typed_creation_with_policy(
+        &wrong,
+        &mut f.store,
+        rev,
+        f.vocabulary,
+        &f.handles,
+        &grants,
+        Some(create),
+        true,
+        2000,
+        6,
+        1,
+        policy
+    )
+    .is_err());
+    assert_eq!(f.store.export_checkpoint().unwrap(), before);
+    Ok(())
+}
+
+#[test]
+fn bina_contract_policy_matches_atomic_reference_execution() -> Result<(), String> {
+    let mut policy = compiler::check_source(CONTRACT_SOURCE)?;
+    exercise_contract_policy(&mut policy)
+}
+
+#[test]
+fn contract_policy_is_bounded_and_cannot_widen_authority() -> Result<(), String> {
+    use binary_grammar_exp::typed_reference_io::{run_typed_creation_with_policy, TargetPolicy};
+    use compiler::Bytes;
+    let mut policy = compiler::check_source(CONTRACT_SOURCE)?;
+    let mut input = Vec::new();
+    for i in 0..256 {
+        input.extend_from_slice(&(if i % 2 == 0 { u64::MAX } else { 1 }).to_le_bytes());
+    }
+    assert_eq!(
+        policy
+            .matching_targets(Bytes::new(&u64::MAX.to_le_bytes())?, Bytes::new(&input)?)?
+            .as_slice(),
+        (0..256).map(|i| u8::from(i % 2 == 0)).collect::<Vec<_>>()
+    );
+    for bad in [vec![0; 7], vec![0; 2049], vec![0; 2056]] {
+        assert!(policy
+            .matching_targets(Bytes::new(&1u64.to_le_bytes())?, Bytes::new(&bad)?)?
+            .as_slice()
+            .is_empty());
+    }
+    let mut f = fixture(None);
+    let rev = f.store.commits();
+    let before = f.store.export_checkpoint().unwrap();
+    let p = compiler::check_source(&format!("{IMPORTS} fn main()->Int{{refs.get(1,2)}}"))?;
+    let grants = [FieldGrant {
+        owner: f.handles[0],
+        field: f.handles[1],
+        writable: false,
+    }];
+    for source in [
+        "pub fn matching_targets(t:Bytes,rows:Bytes)->Bytes{bytes(0x01)} fn main()->Int{0}",
+        "pub fn matching_targets(t:Bytes,rows:Bytes)->Bytes{bytes(0x01010101)} fn main()->Int{0}",
+        "pub fn matching_targets(t:Bytes,rows:Bytes)->Bytes{bytes(0x00000000)} fn main()->Int{0}",
+        "pub fn matching_targets(t:Bytes,rows:Bytes)->Bytes{bytes(0x00020200)} fn main()->Int{0}",
+        "pub fn matching_targets(t:Bytes,rows:Bytes)->Int{0} fn main()->Int{0}",
+    ] {
+        let mut bad = compiler::check_source(source)?;
+        assert!(run_typed_creation_with_policy(
+            &p,
+            &mut f.store,
+            rev,
+            f.vocabulary,
+            &f.handles,
+            &grants,
+            None,
+            false,
+            2000,
+            1,
+            0,
+            &mut bad
+        )
+        .is_err());
+        assert_eq!(f.store.export_checkpoint().unwrap(), before);
+    }
+    Ok(())
+}
+
+#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+#[test]
+fn native_bina_contract_policy_executes_inside_graph_transaction() -> Result<(), String> {
+    use binary_grammar_exp::{
+        bootstrap::{self, BootstrapMode},
+        native_compiler::NativeReferenceContract,
+    };
+    use std::path::Path;
+    struct Temp(std::path::PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = Temp(std::env::temp_dir().join(format!("bina-contract-{}", std::process::id())));
+    std::fs::create_dir(&root.0).map_err(|e| e.to_string())?;
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/bootstrap");
+    let seed = root.0.join("compiler");
+    let emitter = root.0.join("emitter");
+    let package = root.0.join("contract.bpk");
+    let image = root.0.join("contract.image");
+    bootstrap::build_compiler(&sources, &seed, BootstrapMode::Seed)?;
+    bootstrap::build_emitter(&sources, &seed, &emitter)?;
+    bootstrap::compile_native_file(
+        &seed,
+        &emitter,
+        &root.0,
+        &sources.join("reference_contract.bina"),
+        &package,
+    )?;
+    assert_eq!(
+        std::fs::read(&package).unwrap(),
+        compiler::compile_package(&compiler::check_source(CONTRACT_SOURCE)?)?
+    );
+    bootstrap::build_native_application_image(
+        &emitter,
+        &root.0,
+        &package,
+        "matching_targets",
+        &image,
+    )?;
+    std::fs::remove_dir_all(seed).unwrap();
+    std::fs::remove_dir_all(emitter).unwrap();
+    std::fs::remove_file(package).unwrap();
+    let mut policy = NativeReferenceContract::open(&image, &root.0)?;
+    exercise_contract_policy(&mut policy)?;
+    // One nominal type per invocation, shared between create and update.
+    assert_eq!(policy.calls(), 2);
+    use binary_grammar_exp::typed_reference_io::TargetPolicy;
+    let rows: Vec<u8> = (0..256)
+        .flat_map(|i| (if i % 2 == 0 { u64::MAX } else { 1 }).to_le_bytes())
+        .collect();
+    let mask = policy.matching_targets(
+        compiler::Bytes::new(&u64::MAX.to_le_bytes())?,
+        compiler::Bytes::new(&rows)?,
+    )?;
+    assert_eq!(
+        mask.as_slice(),
+        (0..256).map(|i| u8::from(i % 2 == 0)).collect::<Vec<_>>()
+    );
+    Ok(())
+}

@@ -1,0 +1,10 @@
+pub fn matching_targets(expected:Bytes,types:Bytes)->Bytes {
+    if byte_len(expected)!=8 || byte_len(types)>2048 {bytes(0x)}else{
+        let result:Bytes=while out:Bytes=bytes(0x); byte_len(out)*8+8<=byte_len(types){
+            let offset:Int=byte_len(out)*8;
+            byte_push(out,if byte_slice(types,offset,offset+8)==expected{1}else{0})
+        };
+        if byte_len(result)*8==byte_len(types){result}else{bytes(0x)}
+    }
+}
+fn main()->Int{0}

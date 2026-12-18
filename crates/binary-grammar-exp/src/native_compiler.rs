@@ -320,6 +320,41 @@ impl NativeLeaves {
     }
 }
 
+/// Locally generated trusted contract-selection code. The store and
+/// transaction authority never leave the caller.
+pub struct NativeReferenceContract {
+    leaves: NativeLeaves,
+}
+
+impl NativeReferenceContract {
+    /// Open an image generated for the matching_targets export.
+    pub fn open(image: &Path, scratch: &Path) -> R<Self> {
+        Ok(Self {
+            leaves: NativeLeaves::open_policy(
+                image,
+                scratch,
+                "contract",
+                &[("matching_targets", vec![Ty::Bytes, Ty::Bytes], Ty::Bytes)],
+            )?,
+        })
+    }
+    pub fn calls(&self) -> u64 {
+        self.leaves.calls.values().sum()
+    }
+}
+impl crate::typed_reference_io::TargetPolicy for NativeReferenceContract {
+    fn matching_targets(&mut self, expected: Bytes, types: Bytes) -> R<Bytes> {
+        match self.leaves.call_policy(
+            "contract",
+            "matching_targets",
+            &[Val::Bytes(expected), Val::Bytes(types)],
+        )? {
+            Val::Bytes(result) => Ok(result),
+            _ => Err("invalid native target policy result".into()),
+        }
+    }
+}
+
 /// Locally generated Mach-O policy machine code, in fixed export order.
 pub(crate) struct NativeMachO {
     header: NativeLeaves,

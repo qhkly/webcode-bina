@@ -1856,3 +1856,12 @@ interpreter. The isolated runner rejects zero and Ref outputs not
 among its reference inputs. See
 [closed reference computation](REFERENCES.md#native-closed-reference-computation).
 Graph effects and their transaction host remain to be migrated.
+
+### Native graph contract policy
+
+The Bina compiler and emitter now build a native target-selection policy
+used by the real typed graph transaction adapter. The policy determines
+eligible values for both object construction and field assignment, with
+identical durable checkpoints to the reference implementation.
+See [Bina-owned target contract selection](REFERENCES.md#bina-owned-target-contract-selection).
+Native execution of the entire graph transaction is not yet supported.

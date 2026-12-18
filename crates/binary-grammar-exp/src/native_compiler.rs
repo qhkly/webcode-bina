@@ -176,15 +176,13 @@ impl NativeLeaves {
         })
     }
     fn exchange(&mut self, index: u64, import: &Import, args: &[Val]) -> R<Val> {
-        if import.returns == Ty::Ref || import.parameters.contains(&Ty::Ref) {
-            return Err("native reference ABI not supported".into());
-        }
         // Build a complete bounded request before sending any bytes.
         let mut request = Vec::new();
         write_word(&mut request, index)?;
         for (arg, ty) in args.iter().zip(&import.parameters) {
             match (arg, ty) {
                 (Val::Int(n), Ty::Int) => write_word(&mut request, *n as u64)?,
+                (Val::Ref(n), Ty::Ref) if n.0 != 0 => write_word(&mut request, n.0)?,
                 (Val::Bool(b), Ty::Bool) => write_word(&mut request, u64::from(*b))?,
                 (Val::Bytes(b), Ty::Bytes) => {
                     write_word(&mut request, b.as_slice().len() as u64)?;
@@ -204,7 +202,18 @@ impl NativeLeaves {
         }
         let value = read_word(&mut self.output)?;
         match import.returns {
-            Ty::Ref => Err("native reference ABI not supported".into()),
+            Ty::Ref => {
+                if value != 0
+                    && args
+                        .iter()
+                        .zip(&import.parameters)
+                        .any(|(v, t)| matches!((v,t),(Val::Ref(n),Ty::Ref) if n.0==value))
+                {
+                    Ok(Val::Ref(binary_core::NodeId(value)))
+                } else {
+                    Err("native reference result outside input authority".into())
+                }
+            }
             Ty::Int => Ok(Val::Int(value as i64)),
             Ty::Bool => match value {
                 0 => Ok(Val::Bool(false)),

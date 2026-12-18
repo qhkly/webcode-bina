@@ -15,8 +15,8 @@ import body.item(s: Bytes) -> Bytes;
 import body.rest(s: Bytes) -> Bytes;
 import body.compile_body(p: Bytes,i: Int) -> Bytes;
 fn params_ok(p: Bytes,i: Int,n: Int) -> Bool {
-    let end: Int=while k: Int=0; k<n && byte_at(p,i+k)<=2 && byte_at(p,i+n+1+k*8)==k+1 && byte_slice(p,i+n+2+k*8,i+n+9+k*8)==bytes(0x00000000000000) { k+1 };
-    end==n && byte_at(p,i+n)<=2
+    let end: Int=while k: Int=0; k<n && byte_at(p,i+k)<=3 && byte_at(p,i+n+1+k*8)==k+1 && byte_slice(p,i+n+2+k*8,i+n+9+k*8)==bytes(0x00000000000000) { k+1 };
+    end==n && byte_at(p,i+n)<=3
 }
 fn header(p: Bytes,s: Bytes) -> Bytes {
     let i: Int=body.read16(s,0);

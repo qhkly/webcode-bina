@@ -13,7 +13,7 @@ pub fn value_valid(tag:Int,word:Bytes)->Bool {
             else {
                 if tag==2 {
                     byte_slice(word,3,8)==bytes(0x0000000000) && byte_at(word,0)+byte_at(word,1)*256+byte_at(word,2)*65536<=65536
-                } else {false}
+                } else {tag==3 && word!=bytes(0x0000000000000000)}
             }
         }
     }

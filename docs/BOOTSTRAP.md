@@ -1846,3 +1846,13 @@ bytes as the seed; invalid scalar/reference combinations are rejected.
 See [reference semantics](REFERENCES.md#self-hosted-compiler-support-for-ref).
 Native execution of reference effects and standalone quoted-text
 lexing are separate remaining milestones.
+
+### Native opaque reference computation
+
+The ARM64 emitter, native image metadata and typed call protocol now
+carry Ref identities through closed native functions. Actual CPU tests
+compare selection, equality and loop/function forwarding with the
+interpreter. The isolated runner rejects zero and Ref outputs not
+among its reference inputs. See
+[closed reference computation](REFERENCES.md#native-closed-reference-computation).
+Graph effects and their transaction host remain to be migrated.

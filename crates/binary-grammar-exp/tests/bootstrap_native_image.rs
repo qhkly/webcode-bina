@@ -46,11 +46,15 @@ fn cases() -> Vec<(&'static str, Vec<u8>, i64)> {
         };
         cases.push(("entry_size", h, expected));
     }
-    for (offset, value) in [(0, 9), (1, 3), (3, 1), (9, 3)] {
+    for (offset, value) in [(0, 9), (1, 4), (3, 1), (9, 4)] {
         let mut h = image[12..26].to_vec();
         h[offset] = value;
         cases.push(("entry_size", h, -1));
     }
+    let mut h = image[12..26].to_vec();
+    h[1] = 3;
+    h[9] = 3;
+    cases.push(("entry_size", h, 4));
     cases
 }
 

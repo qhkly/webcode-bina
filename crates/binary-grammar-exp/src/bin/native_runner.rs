@@ -139,12 +139,13 @@ mod native {
                     }
                     0 => args[i] = val,
                     1 if val <= 1 => args[i] = val,
+                    3 if val != 0 => args[i] = val,
                     _ => return Err(io::Error::other("invalid argument")),
                 }
             }
             let status = code[id].call(&mut out, &args);
-            write_word(&mut output, status as i64 as u64)?;
             if status != 0 {
+                write_word(&mut output, status as i64 as u64)?;
                 output.flush()?;
                 return Err(io::Error::other("native failure"));
             }
@@ -154,9 +155,23 @@ mod native {
                     return Err(io::Error::other("invalid result protocol"));
                 }
             }
+            // A closed native export has no authority to mint a reference.
+            // Only a reference supplied as a typed argument may be returned.
+            if entry.result == 3
+                && (value == 0
+                    || !entry.types[..entry.arity as usize]
+                        .iter()
+                        .zip(&args)
+                        .any(|(&t, &arg)| t == 3 && arg == value))
+            {
+                return Err(io::Error::other(
+                    "native reference result outside input authority",
+                ));
+            }
             if entry.result == 2 && value > 65536 {
                 return Err(io::Error::other("native result exceeds limit"));
             }
+            write_word(&mut output, 0)?;
             write_word(&mut output, value)?;
             if entry.result == 2 {
                 output.write_all(&byte_buffer(&mut out[1..])[..value as usize])?;

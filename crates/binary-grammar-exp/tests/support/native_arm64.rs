@@ -475,7 +475,7 @@ fn abi_case(
     let mut slots = Vec::new();
     for (i, arg) in args.iter().enumerate() {
         match arg {
-            Val::Ref(_) => return Err("native Ref unsupported".into()),
+            Val::Ref(n) => slots.push(format!("UINT64_C({})", n.0)),
             Val::Int(n) => slots.push(format!("UINT64_C({})", *n as u64)),
             Val::Bool(b) => slots.push(u8::from(*b).to_string()),
             Val::Bytes(b) => {
@@ -490,7 +490,7 @@ fn abi_case(
         }
     }
     let expected = match program.call_export(name, args)? {
-        Val::Ref(_) => return Err("native Ref unsupported".into()),
+        Val::Ref(n) => n.0.to_le_bytes().to_vec(),
         Val::Int(n) => n.to_le_bytes().to_vec(),
         Val::Bool(b) => u64::from(b).to_le_bytes().to_vec(),
         Val::Bytes(b) => [
@@ -659,6 +659,54 @@ pub fn verify_native_compiler_exports(
         &(1..=8).map(Val::Int).collect::<Vec<_>>(),
         0,
     )?;
+    // Opaque identities use scalar slots, never machine pointers. A closed
+    // checked module can only return a reference it received from its caller.
+    let refs=compile("fn id(x:Ref)->Ref{let y:Ref=x;y} pub fn pick(a:Ref,b:Ref,choose:Bool)->Ref{if choose{id(a)}else{id(b)}} pub fn same(a:Ref,b:Ref)->Bool{id(a)==id(b)} pub fn keep(a:Ref)->Ref{while x:Ref=a;false{x}} fn main()->Int{0}")?;
+    let checked=compiler::load_compiled_package(&refs)?;
+    for (export,symbol) in [("pick","ref_pick"),("same","ref_same"),("keep","ref_keep")] {
+        append_native_export(&mut asm,&mut c,policy,&refs,export,symbol)?;
+    }
+    use binary_core::NodeId;
+    for (i,(a,b)) in [(1u64,1u64),(1,2),(u64::MAX,42),(1<<63,u64::MAX)].into_iter().enumerate(){
+        let a=Val::Ref(NodeId(a));let b=Val::Ref(NodeId(b));
+        for choose in [true,false]{
+            abi_case(&mut checks,&checked,"pick","ref_pick",&[a.clone(),b.clone(),Val::Bool(choose)],i*2+usize::from(choose))?;
+        }
+        abi_case(&mut checks,&checked,"same","ref_same",&[a.clone(),b],i)?;
+        abi_case(&mut checks,&checked,"keep","ref_keep",&[a],i)?;
+    }
+    // Exercise the isolated runner using actual emitted code and the
+    // persisted typed ABI. A scalar result must not mint an opaque identity.
+    use binary_grammar_exp::native_image::{self,Entry};
+    use std::io::Write;
+    use std::process::Stdio;
+    let image_path=dir.join("ref-abi.image");
+    let good=Entry{arity:3,types:[3,3,1,0,0,0,0,0],result:3,code:compiler::emit_arm64_export(policy,&refs,"pick")?};
+    let forged=compile("pub fn f(a:Ref,n:Int)->Int{n} fn main()->Int{0}")?;
+    let bad=Entry{arity:2,types:[3,0,0,0,0,0,0,0],result:3,code:compiler::emit_arm64_export(policy,&forged,"f")?};
+    std::fs::write(&image_path,native_image::encode(&[good,bad])?).map_err(|e|e.to_string())?;
+    for (words,expected) in [
+        (vec![0,u64::MAX,42,1],Some(u64::MAX)),
+        (vec![0,u64::MAX,42,0],Some(42)),
+        (vec![0,0,42,1],None),
+        (vec![1,42,43],None),
+    ] {
+        let mut child=std::process::Command::new(env!("CARGO_BIN_EXE_bina-native-runner"))
+            .arg("--trusted-image").arg(&image_path).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e|e.to_string())?;
+        {
+            let mut input=child.stdin.take().ok_or("runner stdin unavailable")?;
+            for word in words {input.write_all(&word.to_le_bytes()).map_err(|e|e.to_string())?;}
+        }
+        let result=child.wait_with_output().map_err(|e|e.to_string())?;
+        if let Some(value)=expected {
+            assert!(result.status.success(),"{:?}",result.stderr);
+            assert_eq!(result.stdout,[0u64.to_le_bytes(),value.to_le_bytes()].concat());
+        }else {
+            assert!(!result.status.success());
+            assert!(result.stdout.is_empty(),"invalid reference returned");
+        }
+    }
+    std::fs::remove_file(image_path).map_err(|e|e.to_string())?;
     let too_wide=compile("pub fn f(a:Int,b:Int,c:Int,d:Int,e:Int,f:Int,g:Int,h:Int,i:Int)->Int{a+i} fn main()->Int{0}")?;
     assert!(compiler::emit_arm64_export(policy, &too_wide, "f").is_err());
     // The branch encoding must carry into the third instruction byte

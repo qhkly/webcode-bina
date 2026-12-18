@@ -12,8 +12,8 @@ pub fn entry_size(header:Bytes)->Int {
     if byte_len(header)==14 {
         let arity:Int=byte_at(header,0);
         let size:Int=read32(header,10);
-        let valid:Int=while i:Int=1;i<=8 && byte_at(header,i)<=2 && (i<=arity || byte_at(header,i)==0){i+1};
-        if arity<=8 && byte_at(header,9)<=2 && valid==9 && size>0 && size<=524288 && aligned(byte_at(header,10)) {size} else {-1}
+        let valid:Int=while i:Int=1;i<=8 && byte_at(header,i)<=3 && (i<=arity || byte_at(header,i)==0){i+1};
+        if arity<=8 && byte_at(header,9)<=3 && valid==9 && size>0 && size<=524288 && aligned(byte_at(header,10)) {size} else {-1}
     } else {-1}
 }
 fn main()->Int {0}

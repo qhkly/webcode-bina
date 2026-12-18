@@ -274,6 +274,9 @@ fn from_image_with_policy(
         return Err("executable requires exactly one supported export".into());
     };
     use crate::compiler::{Bytes, Val};
+    if *result == 3 || types.contains(&3) {
+        return Err("standalone reference exports require a trusted typed caller".into());
+    }
     let code_len = Val::Int(code.len() as i64);
     let (size_export, prefix_export, stub_len) = if *arity == 1 && types[0] == 2 && *result == 2 {
         (

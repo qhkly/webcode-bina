@@ -216,7 +216,7 @@ a parallel reference language. The reference type is not a second object
 store and does not introduce GC. The checked package format adds type
 tag 3; previous type tags remain unchanged. The self-hosted strict type
 policy and package compiler now implement this type (see below); native
-reference execution is still rejected rather than treating references as integers.
+closed reference computation is now supported with a typed caller (see below); graph reference effects still require the checked host.
 The constructor byte-pair ABI and explicit input selection are transitional;
 class-specific static reference types and ergonomic field/constructor
 syntax remain open. The host must respect the invocation authority and
@@ -323,3 +323,35 @@ The standalone compiler still uses the existing hexadecimal Bytes
 literal spelling; quoted text and native reference-effect execution
 remain open. The hosted transaction/authority adapter is still required
 to execute graph mutations.
+
+## Native closed reference computation
+
+The Bina ARM64 emitter now accepts Ref type tag 3 in checked closed
+modules. A Ref is an opaque 64-bit node identity in a scalar ABI slot,
+never a machine pointer. Existing lexical bindings, function calls,
+branches, loops and equality instructions suffice; no new heap,
+ownership mechanism or GC is needed. The native image metadata and
+call protocol support Ref as a distinct type. The trusted caller
+must supply only references it already has authority to use. Zero
+is rejected, and a closed native export returning Ref must return
+one of its typed input references, not a scalar or a newly minted
+identity. Both the runner and host-side call adapter check this.
+The runner validates the result before publishing a success frame.
+Standalone process wrappers do not expose reference-valued exports.
+
+The ARM64 acceptance suite executes real machine code for reference
+selection, identity comparison, forwarding through a function and
+loop state. It covers high-bit and maximum 64-bit identities and
+compares native results with the checked interpreter. The isolated
+runner tests cover valid typed inputs, zero rejection and a deliberately
+mismatched trusted image that attempts to return an unrelated scalar
+as a reference. The existing self-hosted metadata and wire-protocol
+tests also cover the new type tag.
+
+This is native **computation over existing references**, not native
+allocation, field lookup, persistence or graph mutation. Those still
+require the transaction/authority adapter; unresolved imports remain
+rejected by the native exporter. Native images contain trusted machine
+code and are not a sandbox for adversarial machine instructions.
+The next effect boundary must reuse the same graph contract and
+transaction semantics, not give native code unrestricted graph access.

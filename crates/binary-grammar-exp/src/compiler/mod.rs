@@ -589,7 +589,6 @@ pub(crate) fn arm64_export_request(package:&[u8],name:&str,general:bool)->R<(i64
     if package.len()>65534 {return Err("ARM64 export input budget".into());}
     let program=load_compiled_package(package)?;
     if !program.0.imports.is_empty(){return Err("ARM64 export requires a closed module".into());}
-    if program.0.contains_type(Ty::Ref) {return Err("Ref requires the checked host runtime".into());}
     let id=program.0.exports.get(name).ok_or("unknown ARM64 export")?;
     let f=&program.0.functions[id];
     let params:Vec<_>=f.params.iter().map(|(_,ty)|*ty).collect();

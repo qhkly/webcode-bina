@@ -19,7 +19,7 @@ fn cases() -> Vec<(&'static str, i64, Vec<u8>, Val)> {
             ));
         }
     }
-    for tag in [-1, 0, 1, 2, 3] {
+    for tag in [-1, 0, 1, 2, 3, 4] {
         for word in [0u64, 1, 2, 255, 256, 65535, 65536, 65537, 1 << 63, u64::MAX] {
             cases.push((
                 "value_valid",
@@ -29,6 +29,7 @@ fn cases() -> Vec<(&'static str, i64, Vec<u8>, Val)> {
                     0 => true,
                     1 => word <= 1,
                     2 => word <= 65536,
+                    3 => word != 0,
                     _ => false,
                 }),
             ));

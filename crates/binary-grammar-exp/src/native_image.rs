@@ -14,8 +14,8 @@ pub struct Entry {
 impl Entry {
     fn validate(&self) -> Result<(), String> {
         if self.arity > 8
-            || self.result > 2
-            || self.types.iter().any(|&t| t > 2)
+            || self.result > 3
+            || self.types.iter().any(|&t| t > 3)
             || self.types[self.arity as usize..].iter().any(|&t| t != 0)
             || self.code.is_empty()
             || self.code.len() > MAX_UNIT

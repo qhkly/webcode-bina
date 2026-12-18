@@ -215,7 +215,20 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         assert!(r.status.success());
         r.stdout
     };
-    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT2");
+    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT3");
+    let old = 42u64.to_le_bytes();
+    let new = 253u64.to_le_bytes();
+    let mapping = [old, new].concat();
+    let mut body = vec![3];
+    body.extend_from_slice(&old);
+    body.extend_from_slice(&[0, 1, 0]);
+    body.extend_from_slice(&old);
+    let mut expected = body.clone();
+    expected[1..9].copy_from_slice(&new);
+    assert_eq!(invoke([7, 0, 0], &[&body, &mapping]), expected);
+    assert!(invoke([7, 0, 0], &[&body, &mapping[..15]]).is_empty());
+    assert!(invoke([7, 0, 0], &[&body[..body.len() - 1], &mapping]).is_empty());
+    assert!(invoke([7, 0, 0], &[&body, &[1; 16]]).is_empty());
     let pkg = fs::read(&bpk).unwrap();
     assert!(invoke([5, 1, 0], &[&pkg, &[0], &[0, 0, 255]]).is_empty());
     assert!(invoke([5, 1, 2], &[&pkg, &[0], &[]]).is_empty());

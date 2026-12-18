@@ -746,3 +746,28 @@ pub(super) fn decode(bytes: &[u8]) -> R<Executable> {
         imports,
     })
 }
+
+/// Relocate the encoded expression using the native linker policy, then
+/// decode against the target signatures and original lexical environment.
+pub(super) fn relocate_expression(
+    expr: &Expr,
+    params: &[(NodeId,Ty)],
+    mapping: &BTreeMap<NodeId,NodeId>,
+    sigs: &BTreeMap<NodeId,Sig>,
+    relocate: &mut dyn FnMut(&[u8], &[u8]) -> R<Vec<u8>>,
+) -> R<Expr> {
+    let mut writer=Writer(Vec::new());
+    let mut budget=MAX_EXPRS;
+    writer.expr(expr,0,&mut budget)?;
+    let mut map=Vec::new();
+    for (old,new) in mapping {
+        map.extend_from_slice(&old.0.to_le_bytes());
+        map.extend_from_slice(&new.0.to_le_bytes());
+    }
+    let bytes=relocate(&writer.0,&map)?;
+    if bytes.len()!=writer.0.len() {return Err("invalid relocated expression length".into());}
+    let mut reader=Reader{bytes:&bytes,pos:0,budget:MAX_EXPRS};
+    let result=reader.expr(&mut params.iter().copied().collect(),sigs,0)?;
+    if reader.pos!=bytes.len() || result.ty()!=expr.ty() {return Err("invalid relocated expression".into());}
+    Ok(result)
+}

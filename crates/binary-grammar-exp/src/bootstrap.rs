@@ -543,7 +543,7 @@ fn package_native_pipeline(
     code: &[u8],
     output: &Path,
 ) -> R<()> {
-    let unit = link_native_controller(store, lock, scratch, code, "compile_pipeline")?;
+    let unit = link_native_controller(store, lock, scratch, code, "compile_pipeline", None)?;
     use crate::native_image::{self, Entry};
     let machine = emitter.emit(&unit, "compile_pipeline", true)?;
     let image = native_image::encode(&[Entry {
@@ -571,7 +571,7 @@ pub fn rebuild_native_pipeline(
             return Err("output already exists".into());
         }
         let (compiler_unit, _emitter_unit, emitter_lock, mut emitter_store, _temp) =
-            rebuild_native_units(sources, previous, scratch, false)?;
+            rebuild_native_units(sources, previous, scratch, false, None)?;
         let policy = emitter_store.link(&emitter_lock, None, "app")?;
         let mut emitter = crate::native_compiler::NativeEmitter::build(&policy, scratch)?;
         let machine = emitter.emit(&compiler_unit, "compile_pipeline", true)?;
@@ -592,6 +592,7 @@ fn link_native_controller(
     scratch: &Path,
     code: &[u8],
     entry: &str,
+    relocator: Option<&crate::native_compiler::StandaloneEmitter>,
 ) -> R<Vec<u8>> {
     use crate::packages::LockedPackage;
     let controller = if entry == "compile_pipeline" {
@@ -628,7 +629,9 @@ fn link_native_controller(
             dependencies: [("driver".into(), driver)].into_iter().collect(),
         },
     );
-    let linked = linked_store.link(&lock, None, "app")?;
+    let linked = if let Some(policy)=relocator {
+        linked_store.link_relocated(&lock,None,"app",&mut |body,map|policy.relocate(body,map))?
+    }else{linked_store.link(&lock, None, "app")?};
     compiler::native_export_unit(linked, entry)
 }
 
@@ -659,7 +662,7 @@ pub fn build_standalone_emitter(
             source(controller_source)?.as_bytes(),
         )?;
         compiler::load_compiled_package(&code)?;
-        let unit = link_native_controller(&store, lock, scratch, &code, "emit_stage")?;
+        let unit = link_native_controller(&store, lock, scratch, &code, "emit_stage", None)?;
         let machine = emitter.emit(&unit, "emit_stage", true)?;
         let image = native_image::encode(&[Entry {
             arity: 5,
@@ -749,6 +752,7 @@ fn rebuild_native_units(
     previous: &Path,
     scratch: &Path,
     include_emitter_dispatch: bool,
+    relocator: Option<&crate::native_compiler::StandaloneEmitter>,
 ) -> R<(
     Vec<u8>,
     Option<Vec<u8>>,
@@ -787,7 +791,7 @@ fn rebuild_native_units(
         distribution("emitter", emitter_sources(sources)?, EMITTER_DEPS)?;
     let controller = compile(&source(&sources.join("compile_pipeline.bina"))?)?;
     let compiler_unit =
-        link_native_controller(&store, lock, scratch, &controller, "compile_pipeline")?;
+        link_native_controller(&store, lock, scratch, &controller, "compile_pipeline", relocator)?;
     let emitter_unit = if include_emitter_dispatch {
         let dispatch = compile(&source(&sources.join("native_emitter_dispatch.bina"))?)?;
         Some(link_native_controller(
@@ -796,6 +800,7 @@ fn rebuild_native_units(
             scratch,
             &dispatch,
             "emit_stage",
+            relocator,
         )?)
     } else {
         None
@@ -836,10 +841,11 @@ pub fn rebuild_standalone_toolchain(
         if output.symlink_metadata().is_ok() {
             return Err("output already exists".into());
         }
-        let (compiler_unit, emitter_unit, _lock, _store, _temp) =
-            rebuild_native_units(sources, previous_compiler, scratch, true)?;
         let mut emitter =
             crate::native_compiler::StandaloneEmitter::open(previous_emitter, scratch)?;
+        let relocator = if emitter.supports_relocation()? {Some(&emitter)}else{None};
+        let (compiler_unit, emitter_unit, _lock, _store, _temp) =
+            rebuild_native_units(sources, previous_compiler, scratch, true, relocator)?;
         let compiler =
             pipeline_executable(emitter.emit(&compiler_unit, "compile_pipeline", true)?, 1)?;
         let machine = pipeline_executable(

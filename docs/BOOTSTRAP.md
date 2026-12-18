@@ -1789,3 +1789,22 @@ checks bounded progress, and concatenates the final prefix and fragments.
 Earlier emitters remain usable through the original stage protocol.
 The paired rebuild verifies that the new emitter regenerates both toolchain
 binaries byte-for-byte. Module linking and final packaging remain host work.
+
+### Native call relocation (BEMIT3)
+
+Operation 7 relocates a single encoded BINAIR01 expression body. The
+second payload contains old/new eight-byte little-endian ID pairs.
+The Bina linker walks the prefix expression records, replaces call
+targets, preserves lexical IDs and literal payloads, and rejects missing
+targets, truncated records or incomplete expressions. The host provides
+the resolved mapping from the checked dependency graph and rechecks the
+returned expression against linked signatures and lexical types.
+
+The paired rebuild uses this operation for both compiler and emitter
+modules whenever the preceding emitter identifies itself as BEMIT3.
+BEMIT2 and older executables retain their original linking path.
+The three-generation test checks identical output binaries with this
+native relocation path enabled and directly checks malformed mappings,
+truncated input and literal preservation. Dependency resolution, global
+ID allocation, reachability pruning and final package encoding remain
+host work; this is not yet a complete standalone linker.

@@ -297,6 +297,23 @@ pub(crate) fn link_with_leaves(
     edges:&std::collections::BTreeMap<(String,String),String>,
     leaves:&std::collections::BTreeSet<String>,
 )->R<Program>{
+    link_impl(root,programs,edges,leaves,None)
+}
+pub(crate) fn link_relocated(
+    root:&str,
+    programs:std::collections::BTreeMap<String,Program>,
+    edges:&std::collections::BTreeMap<(String,String),String>,
+    relocate:&mut dyn FnMut(&[u8],&[u8])->R<Vec<u8>>,
+)->R<Program>{
+    link_impl(root,programs,edges,&std::collections::BTreeSet::new(),Some(relocate))
+}
+fn link_impl(
+    root:&str,
+    programs:std::collections::BTreeMap<String,Program>,
+    edges:&std::collections::BTreeMap<(String,String),String>,
+    leaves:&std::collections::BTreeSet<String>,
+    mut relocate:Option<&mut dyn FnMut(&[u8],&[u8])->R<Vec<u8>>>,
+)->R<Program>{
     use binary_core::NodeId;
     use std::collections::BTreeMap;
     if !programs.contains_key(root) {
@@ -362,6 +379,14 @@ pub(crate) fn link_with_leaves(
         }
         imports.insert(instance.clone(), map);
     }
+    let mut sigs = BTreeMap::new();
+    if relocate.is_some() {
+        for (instance,p) in &programs {
+            for (id,f) in &p.0.functions {
+                sigs.insert(ids[instance][id],(f.params.iter().map(|(_,t)|*t).collect(),f.body.ty()));
+            }
+        }
+    }
     let mut functions = BTreeMap::new();
     let mut main = None;
     let mut exports = BTreeMap::new();
@@ -371,11 +396,15 @@ pub(crate) fn link_with_leaves(
         let local = map.clone();
         map.extend(imports.remove(&instance).ok_or("missing imports mapping")?);
         for (id, mut f) in p.functions {
-            f.body.remap_calls(&map)?;
+            if let Some(policy)=relocate.as_deref_mut() {
+                f.body=compiled::relocate_expression(&f.body,&f.params,&map,&sigs,policy)?;
+            }else{f.body.remap_calls(&map)?;}
             functions.insert(local[&id], f);
         }
         if instance == root {
-            p.main.remap_calls(&map)?;
+            if let Some(policy)=relocate.as_deref_mut() {
+                p.main=compiled::relocate_expression(&p.main,&[],&map,&sigs,policy)?;
+            }else{p.main.remap_calls(&map)?;}
             main = Some(p.main);
             exports = p
                 .exports

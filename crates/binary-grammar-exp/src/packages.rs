@@ -514,6 +514,19 @@ impl PackageStore {
         &mut self,lock:&PackageLock,owner:Option<&str>,alias:&str,
         leaves:&BTreeSet<String>,
     )->R<(compiler::Program,BTreeMap<(String,String),Vec<u8>>)>{
+        self.link_native_impl(lock,owner,alias,leaves,None)
+    }
+    pub(crate) fn link_relocated(
+        &mut self,lock:&PackageLock,owner:Option<&str>,alias:&str,
+        relocate:&mut dyn FnMut(&[u8],&[u8])->R<Vec<u8>>,
+    )->R<compiler::Program>{
+        self.link_native_impl(lock,owner,alias,&BTreeSet::new(),Some(relocate)).map(|(p,_)|p)
+    }
+    fn link_native_impl(
+        &mut self,lock:&PackageLock,owner:Option<&str>,alias:&str,
+        leaves:&BTreeSet<String>,
+        relocate:Option<&mut dyn FnMut(&[u8],&[u8])->R<Vec<u8>>>,
+    )->R<(compiler::Program,BTreeMap<(String,String),Vec<u8>>)>{
         lock.validate()?;
         let root = self.load(lock, owner, alias)?;
         let root_id = root.instance().to_owned();
@@ -554,7 +567,10 @@ impl PackageStore {
             handles.push(pkg);
         }
         if leaves.is_empty(){
-            return Ok((compiler::link(&root_id,programs,&edges)?,BTreeMap::new()));
+            let linked=if let Some(policy)=relocate {
+                compiler::link_relocated(&root_id,programs,&edges,policy)?
+            }else{compiler::link(&root_id,programs,&edges)?};
+            return Ok((linked,BTreeMap::new()));
         }
         // All selected instances (including dependencies used only inside
         // native units) must be exact, checked BPK content.

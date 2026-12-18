@@ -79,3 +79,13 @@ has a complete implementation. Existing test evidence:
 当前限定候选范围的回收原语保留，但不能把它当作任意二元网络的自动
 垃圾回收器。下一步先验证可预测的临时生命周期和持久化语义；只有具体
 场景证明简单机制不足时，才选择更复杂的自动回收机制。
+
+## First implementation: invocation-scoped allocation
+
+The hosted reference adapter now supports invocation-scoped construction
+and explicit retention using the existing transactional builder.
+Unretained construction does not consume persistent IDs, write durable
+facts, or trigger a collector; retained construction publishes its
+final state atomically. Internal function calls share the invocation
+scope. See [reference implementation and tests](REFERENCES.md#invocation-scoped-construction-and-explicit-retention)
+for evidence and the integer-handle ABI limitations.

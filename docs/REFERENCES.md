@@ -157,3 +157,37 @@ eligible nodes. Automatic global collection is not a requirement. See the
 [lifetime decision](LIFETIME.md): prioritize predictable temporary lifetimes,
 explicit deletion and safe bounded reclamation. First-class typed
 references and native/interpreted parity remain open.
+
+## Invocation-scoped construction and explicit retention
+
+Following the [lifetime decision](LIFETIME.md), the same constructor
+now has a scoped execution mode (`run_typed_scoped_creation`). Its
+new object and property changes live in the existing private transaction
+builder and reference overlay, with no additional persisted representation.
+Internal functions can return and share the object's local handle.
+If the caller authorizes retention, `refs.retain(handle:Int)->Bool`
+links the newly created object to the granted durable root. Successful
+execution publishes the retained object and its final field values in
+the same atomic commit. If the object is not retained, its private
+allocation and writes are discarded on invocation exit; unrelated
+authorized updates to existing objects still commit.
+
+The existing explicit durable-creation API retains its behavior.
+We chose the invocation scope and existing builder over a tracing
+collector or a separate temporary graph store: the lifetime is known,
+so the uncommitted allocation can be dropped directly. No sweep, durable
+node deletion, or durable identity-counter advancement is needed.
+
+The checked-package tests repeat temporary creation and mutation 32 times
+with byte-identical persisted checkpoints, verify retention and reopening,
+verify existing-object updates survive temporary disposal, and reject
+ungranted/repeated retention and failure after promotion. The host's
+result handle table never exposes a discarded object's provisional ID.
+
+Limitations: one new object per invocation, initial values and reference
+targets are existing visible nodes, no nested temporary object graphs,
+and the current integer ABI cannot distinguish a scalar from a reference.
+A discarded handle cannot be resolved after the invocation; explicitly
+retain an object before returning a durable reference to the host.
+First-class reference typing, richer escape semantics, and native
+effect parity remain open. No general GC is introduced.

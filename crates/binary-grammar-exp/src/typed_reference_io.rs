@@ -287,6 +287,56 @@ pub fn run_typed_creation(
     max_calls: usize,
     max_writes: usize,
 ) -> R<ReferenceRun> {
+    run_typed_creation_impl(
+        program, store, revision, vocabulary, handles, grants, create, false, max_edges, max_calls,
+        max_writes,
+    )
+}
+
+/// Create one invocation-scoped object. It can cross internal function
+/// boundaries; only refs.retain(handle) publishes it to the granted root.
+/// Otherwise the allocation and its fields are discarded on return, and
+/// the result's handle table contains no identity for the temporary object.
+pub fn run_typed_scoped_creation(
+    program: &Program,
+    store: &mut Store,
+    revision: u64,
+    vocabulary: Vocabulary,
+    handles: &[NodeId],
+    grants: &[FieldGrant],
+    create: CreateGrant,
+    max_edges: usize,
+    max_calls: usize,
+    max_writes: usize,
+) -> R<ReferenceRun> {
+    run_typed_creation_impl(
+        program,
+        store,
+        revision,
+        vocabulary,
+        handles,
+        grants,
+        Some(create),
+        true,
+        max_edges,
+        max_calls,
+        max_writes,
+    )
+}
+
+fn run_typed_creation_impl(
+    program: &Program,
+    store: &mut Store,
+    revision: u64,
+    vocabulary: Vocabulary,
+    handles: &[NodeId],
+    grants: &[FieldGrant],
+    create: Option<CreateGrant>,
+    scoped: bool,
+    max_edges: usize,
+    max_calls: usize,
+    max_writes: usize,
+) -> R<ReferenceRun> {
     if revision != store.commits()
         || handles.len() > MAX_HANDLES
         || grants.len() > MAX_HANDLES
@@ -428,6 +478,7 @@ pub fn run_typed_creation(
             class: g.class,
             instance_of: vocabulary.instance_of,
             root: g.root,
+            scoped,
             fields,
         })
     } else {

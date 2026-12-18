@@ -4,8 +4,8 @@ use binary_grammar_exp::{
     grammar::{FactSpec, World},
     persist,
     typed_reference_io::{
-        inspect_property, run_typed_creation, run_typed_references, CreateGrant, FieldGrant,
-        PropertyView, Vocabulary,
+        inspect_property, run_typed_creation, run_typed_references, run_typed_scoped_creation,
+        CreateGrant, FieldGrant, PropertyView, Vocabulary,
     },
 };
 use binary_storage::Store;
@@ -441,5 +441,151 @@ fn all_fields_are_required_and_order_independent() -> Result<(), String> {
         inspect_property(&f.store, rev + 1, f.vocabulary, owner, handles[1], 1000)?.value,
         handles[2]
     );
+    Ok(())
+}
+
+const RETAIN: &str = "import refs.retain(handle:Int)->Bool;";
+
+#[test]
+fn temporary_creation_and_mutation_release_without_publishing() -> Result<(), String> {
+    let mut f = fixture(None);
+    let root = durable_root(&mut f.store);
+    let rev = f.store.commits();
+    let before = f.store.export_checkpoint().unwrap();
+    let p = compiler::check_source(include_str!(
+        "../../../examples/order-system/reference-create.bina"
+    ))?;
+    let p = compiler::load_compiled_package(&compiler::compile_package(&p)?)?;
+    for _ in 0..32 {
+        let r = run_typed_scoped_creation(
+            &p,
+            &mut f.store,
+            rev,
+            f.vocabulary,
+            &f.handles,
+            &[],
+            CreateGrant {
+                class: f.class,
+                root,
+            },
+            2000,
+            3,
+            1,
+        )?;
+        // Integer ABI has no typed reference escape. The local handle is no
+        // longer resolvable once the invocation ends.
+        assert_eq!(r.value, Val::Int(6));
+        assert_eq!(r.handles, f.handles);
+        assert!(r.commit.is_none());
+        assert_eq!(f.store.export_checkpoint().unwrap(), before);
+    }
+    Ok(())
+}
+
+#[test]
+fn explicit_retention_promotes_same_object_with_final_value() -> Result<(), String> {
+    let mut f = fixture(None);
+    let root = durable_root(&mut f.store);
+    let rev = f.store.commits();
+    let next = f.store.graph().next_id();
+    let p = compiler::check_source(&format!(
+        "{IMPORTS} {CREATE} {RETAIN} fn make()->Int{{refs.create(bytes(0x02000300))}} fn main()->Int{{let a:Int=make();let b:Bool=refs.set(a,2,4);let c:Bool=refs.retain(a);a}}"
+    ))?;
+    let p = compiler::load_compiled_package(&compiler::compile_package(&p)?)?;
+    let r = run_typed_scoped_creation(
+        &p,
+        &mut f.store,
+        rev,
+        f.vocabulary,
+        &f.handles,
+        &[],
+        CreateGrant {
+            class: f.class,
+            root,
+        },
+        2000,
+        3,
+        1,
+    )?;
+    let owner = r.handles[5];
+    assert_eq!(owner, NodeId(next));
+    assert_eq!(r.value, Val::Int(6));
+    assert_eq!(r.commit.unwrap().commit_id, rev + 1);
+    assert!(f.store.graph().exists(root, owner));
+    let saved = f.store.export_checkpoint().unwrap();
+    f.store = Store::from_checkpoint(&saved).unwrap();
+    assert_eq!(
+        inspect_property(&f.store, rev + 1, f.vocabulary, owner, f.handles[1], 1000)?.value,
+        f.handles[3]
+    );
+    Ok(())
+}
+
+#[test]
+fn discarded_temporary_does_not_discard_existing_object_updates() -> Result<(), String> {
+    let mut f = fixture(None);
+    let root = durable_root(&mut f.store);
+    let rev = f.store.commits();
+    let next = f.store.graph().next_id();
+    let p=compiler::check_source(&format!(
+        "{IMPORTS} {CREATE} fn main()->Int{{let a:Int=refs.create(bytes(0x02000300));let b:Bool=refs.set(a,2,4);let c:Bool=refs.set(1,2,4);refs.get(a,2)}}"
+    ))?;
+    let r = run_typed_scoped_creation(
+        &p,
+        &mut f.store,
+        rev,
+        f.vocabulary,
+        &f.handles,
+        &[FieldGrant {
+            owner: f.handles[0],
+            field: f.handles[1],
+            writable: true,
+        }],
+        CreateGrant {
+            class: f.class,
+            root,
+        },
+        2000,
+        4,
+        2,
+    )?;
+    assert_eq!(r.value, Val::Int(4));
+    assert_eq!(r.handles, f.handles);
+    assert_eq!(r.commit.unwrap().ops, 2);
+    assert_eq!(f.store.graph().next_id(), next);
+    assert_eq!(
+        inspect_property(
+            &f.store,
+            rev + 1,
+            f.vocabulary,
+            f.handles[0],
+            f.handles[1],
+            1000
+        )?
+        .value,
+        f.handles[3]
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_retention_and_failure_after_promotion_roll_back() -> Result<(), String> {
+    let mut f = fixture(None);
+    let root = durable_root(&mut f.store);
+    let rev = f.store.commits();
+    let before = f.store.export_checkpoint().unwrap();
+    for body in [
+        "let a:Int=refs.create(bytes(0x02000300));let b:Bool=refs.retain(1);a",
+        "let b:Bool=refs.retain(1);1",
+        "let a:Int=refs.create(bytes(0x02000300));let b:Bool=refs.retain(a);let c:Bool=refs.retain(a);a",
+        "let a:Int=refs.create(bytes(0x02000300));let b:Bool=refs.retain(a);byte_at(bytes(0x),0)",
+    ] {
+        let p=compiler::check_source(&format!("{IMPORTS} {CREATE} {RETAIN} fn main()->Int{{{body}}}"))?;
+        assert!(run_typed_scoped_creation(
+            &p,&mut f.store,rev,f.vocabulary,&f.handles,&[],
+            CreateGrant{class:f.class,root},2000,3,1,
+        ).is_err(),"{body}");
+        assert_eq!(f.store.export_checkpoint().unwrap(),before);
+    }
     Ok(())
 }

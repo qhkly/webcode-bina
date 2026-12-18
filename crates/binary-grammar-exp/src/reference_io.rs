@@ -34,6 +34,7 @@ pub(crate) struct Constructor {
     pub(crate) class: NodeId,
     pub(crate) instance_of: NodeId,
     pub(crate) root: NodeId,
+    pub(crate) scoped: bool,
     pub(crate) fields: BTreeMap<NodeId, BTreeSet<NodeId>>,
 }
 
@@ -50,6 +51,8 @@ struct ReferenceEffects {
     handles: Vec<NodeId>,
     builder: ChangeSetBuilder,
     constructor: Option<Constructor>,
+    pending: Option<(NodeId, NodeId)>,
+    allow_retain: bool,
     ids: BTreeMap<NodeId, i64>,
     slots: BTreeMap<(NodeId, NodeId), Slot>,
     calls: usize,
@@ -93,7 +96,11 @@ impl ReferenceEffects {
         }
         let owner = self.builder.create_node();
         stage_plain_fact(&mut self.builder, owner, plan.instance_of, plan.class);
-        self.builder.connect(plan.root, owner);
+        if plan.scoped {
+            self.pending = Some((owner, plan.root));
+        } else {
+            self.builder.connect(plan.root, owner);
+        }
         for (field, targets) in plan.fields {
             let value = values[&field];
             let binding = stage_plain_fact(&mut self.builder, owner, field, value);
@@ -148,6 +155,11 @@ impl HostImports for ReferenceEffects {
                         && import.parameters == [Ty::Bytes]
                         && import.returns == Ty::Int
                 }
+                "retain" => {
+                    self.allow_retain
+                        && import.parameters == [Ty::Int]
+                        && import.returns == Ty::Bool
+                }
                 "get" => import.parameters == [Ty::Int, Ty::Int] && import.returns == Ty::Int,
                 "set" => {
                     import.parameters == [Ty::Int, Ty::Int, Ty::Int] && import.returns == Ty::Bool
@@ -163,6 +175,16 @@ impl HostImports for ReferenceEffects {
         self.calls = self.calls.checked_sub(1).ok_or("reference call budget")?;
         match (import.name.as_str(), args) {
             ("create", [Val::Bytes(fields)]) => self.create(fields.as_slice()),
+            ("retain", [Val::Int(handle)]) => {
+                let node = self.node(*handle)?;
+                let (owner, root) = self.pending.ok_or("no temporary object to retain")?;
+                if node != owner {
+                    return Err("retention is only granted for the new object".into());
+                }
+                self.builder.connect(root, owner);
+                self.pending = None;
+                Ok(Val::Bool(true))
+            }
             ("get", [Val::Int(owner), Val::Int(slot)]) => {
                 let key = (self.node(*owner)?, self.node(*slot)?);
                 let field = self.slots.get(&key).ok_or("ungranted reference slot")?;
@@ -303,6 +325,8 @@ pub(crate) fn run_prepared_with_constructor(
     let mut effects = ReferenceEffects {
         handles: handles.to_vec(),
         builder: store.builder(),
+        allow_retain: constructor.as_ref().is_some_and(|c| c.scoped),
+        pending: None,
         constructor,
         ids,
         slots,
@@ -311,8 +335,19 @@ pub(crate) fn run_prepared_with_constructor(
         slot_ids,
     };
     let value = program.run_with_host(&mut effects)?;
-    let mut builder = effects.builder;
-    for field in effects.slots.into_values() {
+    // Creation operations live in the private builder. A temporary object
+    // that never escaped to the durable root has no committed identity.
+    let temporary = effects.pending.map(|(owner, _)| owner);
+    let mut builder = if temporary.is_some() {
+        effects.handles.pop();
+        store.builder()
+    } else {
+        effects.builder
+    };
+    for ((owner, _), field) in effects.slots {
+        if Some(owner) == temporary {
+            continue;
+        }
         if field.initial != field.current {
             builder
                 .disconnect(field.binding, field.initial)

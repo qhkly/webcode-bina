@@ -153,3 +153,49 @@ fn guarded_save_respects_writer_lock() {
     drop(lock);
     store.save_final_state_if_unchanged(&path, None).unwrap();
 }
+
+#[test]
+fn encoded_commit_checks_exact_operations_before_wal_write() {
+    use binary_core::NodeId;
+    use binary_storage::{ChangeSet, Op, Store};
+    let dir = std::env::temp_dir().join(format!("bina-encoded-wal-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let cleanup = Cleanup(dir);
+    let mut store = Store::open(&cleanup.0).unwrap();
+    let mut builder = store.builder();
+    let a = builder.create_node();
+    let b = builder.create_node();
+    builder.connect(a, b);
+    let changes = builder.build();
+    let expected = changes.encode();
+    let wal = cleanup.0.join("wal/current.log");
+    let before = std::fs::read(&wal).unwrap();
+    let state = store.export_checkpoint().unwrap();
+    let mut trailing = expected.clone();
+    trailing.push(0);
+    let mut wrong = ChangeSet::new();
+    wrong.push(Op::CreateNode(NodeId(a.0)));
+    for payload in [
+        trailing,
+        wrong.encode(),
+        vec![255; 4],
+        expected[..expected.len() - 1].to_vec(),
+    ] {
+        assert!(store.commit_encoded(&changes, &payload).is_err());
+        assert_eq!(std::fs::read(&wal).unwrap(), before);
+        assert_eq!(store.export_checkpoint().unwrap(), state);
+    }
+    store.commit_encoded(&changes, &expected).unwrap();
+    let written = std::fs::read(&wal).unwrap();
+    assert_eq!(&written[before.len() + 8..], expected.as_slice());
+    let after = store.export_checkpoint().unwrap();
+    drop(store);
+    let reopened = Store::open(&cleanup.0).unwrap();
+    assert_eq!(reopened.export_checkpoint().unwrap(), after);
+}

@@ -4,7 +4,7 @@ use crate::compiler::{Bytes, HostImports, Import, Program, Ty, Val};
 use crate::typed_reference_io::TargetPolicy;
 use binary_core::NodeId;
 use binary_pattern::kernel::{MARKER_STATEMENT, ROLE_OBJECT, ROLE_PREDICATE, ROLE_SUBJECT};
-use binary_storage::{ChangeSetBuilder, CommitInfo, Store};
+use binary_storage::{ChangeSet, ChangeSetBuilder, CommitInfo, Op, Store};
 use binary_symbol::normalize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -639,17 +639,57 @@ pub(crate) fn run_prepared_with_constructor(
         .filter(|((owner, _), _)| Some(*owner) != temporary)
         .map(|(_, field)| field)
         .collect();
-    stage_replacements(&mut builder, &fields, effects.policy.take())?;
+    let mut policy = effects.policy.take();
+    match policy.as_mut() {
+        Some(p) => stage_replacements(&mut builder, &fields, Some(&mut **p))?,
+        None => stage_replacements(&mut builder, &fields, None)?,
+    }
     let commit = if builder.is_empty() {
         None
     } else {
-        Some(store.commit(&builder.build()).map_err(|e| e.to_string())?)
+        let changes = builder.build();
+        let info = if let Some(policy) = policy {
+            let payload = encode_changes(&changes, policy)?;
+            store.commit_encoded(&changes, &payload)
+        } else {
+            store.commit(&changes)
+        };
+        Some(info.map_err(|e| e.to_string())?)
     };
     Ok(ReferenceRun {
         value,
         commit,
         handles: effects.handles,
     })
+}
+
+// A transient fixed-width transport, not a second persisted log format.
+fn encode_changes(changes: &ChangeSet, policy: &mut dyn TargetPolicy) -> R<Vec<u8>> {
+    let count = u32::try_from(changes.len()).map_err(|_| "too many operations")?;
+    let mut payload = count.to_le_bytes().to_vec();
+    for chunk in changes.ops.chunks(128) {
+        let mut rows = Vec::with_capacity(chunk.len() * 17);
+        let mut expected = 0;
+        for op in chunk {
+            let (tag, a, b) = match *op {
+                Op::CreateNode(a) => (1, a, NodeId(0)),
+                Op::RemoveNode(a) => (2, a, NodeId(0)),
+                Op::Connect(a, b) => (3, a, b),
+                Op::Disconnect(a, b) => (4, a, b),
+                _ => return Err("reference encoder supports graph operations only".into()),
+            };
+            rows.push(tag);
+            rows.extend_from_slice(&a.0.to_le_bytes());
+            rows.extend_from_slice(&b.0.to_le_bytes());
+            expected += if tag <= 2 { 9 } else { 17 };
+        }
+        let output = policy.encode_operations(Bytes::new(&rows)?)?;
+        if output.as_slice().len() != expected {
+            return Err("invalid encoded operation length".into());
+        }
+        payload.extend_from_slice(output.as_slice());
+    }
+    Ok(payload)
 }
 
 // The policy sees only ordered initial/final value pairs. It cannot name
@@ -759,6 +799,30 @@ mod construction_tests {
                 }
             }
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod encoding_tests {
+    use super::*;
+
+    #[test]
+    fn bina_encoder_preserves_canonical_operations_across_batches() -> R<()> {
+        let mut policy = crate::compiler::check_source(include_str!(
+            "../../../examples/bootstrap/reference_contract.bina"
+        ))?;
+        let mut changes = ChangeSet::new();
+        for i in 1..=300 {
+            changes.push(match i % 4 {
+                0 => Op::CreateNode(NodeId(i)),
+                1 => Op::RemoveNode(NodeId(i)),
+                2 => Op::Connect(NodeId(i), NodeId(u64::MAX)),
+                _ => Op::Disconnect(NodeId(u64::MAX), NodeId(i)),
+            });
+        }
+        assert_eq!(encode_changes(&changes, &mut policy)?, changes.encode());
+        assert_eq!(encode_changes(&ChangeSet::new(), &mut policy)?, [0; 4]);
         Ok(())
     }
 }

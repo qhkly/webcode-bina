@@ -488,3 +488,22 @@ equivalence. The reader still obtains adjacency and enforces budgets
 in the Rust host. No general native graph traversal or storage engine
 replacement is claimed. The four-export image replaces the previous
 three-export policy image; regenerate earlier images.
+
+## Bina-owned transaction encoding
+
+The fifth contract export, `encode_operations(rows:Bytes)->Bytes`,
+encodes batches of at most 128 graph operations into the existing
+canonical changeset body. The transient transport uses a tag and two
+64-bit identity slots; the persistent format is unchanged. The host
+adds the operation count and validates the complete decoded sequence
+against the authorized changeset before writing any bytes. Symbol
+operations remain on the ordinary storage path.
+
+The same commit path handles WAL, delta capture and graph application.
+Malformed counts and trailing bytes are rejected before publication.
+Tests cover 300 operations across batches, byte-identical portable
+deltas, replay, physical WAL writes and reopening, and rejection
+without modifying the WAL or checkpoint. The existing CRC, physical
+I/O and recovery engine remain in Rust. This is an opt-in self-hosting
+step, not a performance improvement claim. Regenerate older policy
+images for the five-export contract.

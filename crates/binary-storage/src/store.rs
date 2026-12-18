@@ -437,6 +437,20 @@ impl Store {
 
     /// Validate, log, then apply. Either the whole change lands or none of it.
     pub fn commit(&mut self, changes: &ChangeSet) -> StoreResult<CommitInfo> {
+        self.commit_inner(changes,None)
+    }
+
+    /// Commit an independently encoded canonical changeset. Decode and
+    /// compare the complete operation sequence before any durable write.
+    /// The supplied encoding is used unchanged in the WAL and delta capture.
+    pub fn commit_encoded(&mut self,changes:&ChangeSet,payload:&[u8])->StoreResult<CommitInfo>{
+        if ChangeSet::decode(payload)? != *changes {
+            return Err(StoreError::Invalid("encoded operations do not match authorized changeset".into()));
+        }
+        self.commit_inner(changes,Some(payload))
+    }
+
+    fn commit_inner(&mut self,changes:&ChangeSet,encoded:Option<&[u8]>)->StoreResult<CommitInfo>{
         if changes.is_empty() {
             return Ok(CommitInfo {
                 commit_id: self.commits,
@@ -446,7 +460,11 @@ impl Store {
             });
         }
         self.validate(changes)?;
-        let payload = changes.encode();
+        let generated;
+        let payload=if let Some(bytes)=encoded{bytes}else{generated=changes.encode();&generated};
+        if payload.len()>u32::MAX as usize {
+            return Err(StoreError::Invalid("changeset payload too large".into()));
+        }
         if let Some(capture) = &self.delta_capture {
             if capture.records.len().saturating_add(payload.len()).saturating_add(64) > MAX_DELTA_BYTES {
                 return Err(StoreError::Invalid("portable delta exceeds capture limit".into()));
@@ -455,8 +473,8 @@ impl Store {
         if let Some(wal) = self.wal.as_mut() {
             let mut record = Vec::with_capacity(payload.len() + 8);
             put_u32(&mut record, payload.len() as u32);
-            put_u32(&mut record, crc32(&payload));
-            record.extend_from_slice(&payload);
+            put_u32(&mut record, crc32(payload));
+            record.extend_from_slice(payload);
             wal.write_all(&record)?;
             if self.durable {
                 wal.sync_data()?;
@@ -468,8 +486,8 @@ impl Store {
         self.commits += 1;
         if let Some(capture) = &mut self.delta_capture {
             put_u32(&mut capture.records, payload.len() as u32);
-            put_u32(&mut capture.records, crc32(&payload));
-            capture.records.extend_from_slice(&payload);
+            put_u32(&mut capture.records, crc32(payload));
+            capture.records.extend_from_slice(payload);
         }
         Ok(CommitInfo {
             commit_id: self.commits,

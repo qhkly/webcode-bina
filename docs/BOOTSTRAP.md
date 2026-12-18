@@ -1887,3 +1887,9 @@ See [semantic fact decoding](REFERENCES.md#bina-owned-semantic-fact-decoding).
 The reference policy image now contains four exports; older images
 need regeneration. Physical adjacency access and durability remain
 host responsibilities.
+
+The five-export reference policy now generates canonical graph
+operation encodings used by the real transaction commit path.
+The storage host verifies exact operation equivalence before writing
+the existing WAL or portable delta format. See
+[transaction encoding](REFERENCES.md#bina-owned-transaction-encoding).

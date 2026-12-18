@@ -68,4 +68,23 @@ pub fn decode_facts(roles:Bytes,rows:Bytes)->Bytes {
         if byte_len(result)*16==byte_len(rows){result}else{bytes(0xff)}
     }
 }
+pub fn encode_operations(rows:Bytes)->Bytes {
+    if byte_len(rows)>2176{bytes(0xff)}else{
+        let state:Bytes=while state:Bytes=bytes(0x00);(byte_at(state,0)+1)*17<=byte_len(rows){
+            let index:Int=byte_at(state,0);
+            let pos:Int=index*17;
+            let tag:Int=byte_at(rows,pos);
+            let prefix:Bytes=byte_push(bytes(0x),index+1);
+            let output:Bytes=byte_slice(state,1,byte_len(state));
+            if tag==1 || tag==2 {
+                byte_concat(prefix,byte_concat(output,byte_slice(rows,pos,pos+9)))
+            }else{
+                if tag==3 || tag==4 {
+                    byte_concat(prefix,byte_concat(output,byte_slice(rows,pos,pos+17)))
+                }else{byte_concat(prefix,byte_push(output,255))}
+            }
+        };
+        if byte_at(state,0)*17==byte_len(rows){byte_slice(state,1,byte_len(state))}else{bytes(0xff)}
+    }
+}
 fn main()->Int{0}

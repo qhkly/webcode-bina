@@ -253,11 +253,11 @@ pub fn build_native_macho_policy_image(
     build_native_application_images(emitter, scratch, input, exports, output)
 }
 
-/// Build the four contract-policy exports in fixed runner order.
+/// Build the five contract-policy exports in fixed runner order.
 pub fn build_native_reference_contract_image(
     emitter: &Path, scratch: &Path, input: &Path, output: &Path,
 ) -> R<()> {
-    build_native_application_images(emitter,scratch,input,&["matching_targets","replacement_plan","construction_plan","decode_facts"],output)
+    build_native_application_images(emitter,scratch,input,&["matching_targets","replacement_plan","construction_plan","decode_facts","encode_operations"],output)
 }
 
 fn build_native_application_images(

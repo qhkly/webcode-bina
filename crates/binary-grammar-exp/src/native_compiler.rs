@@ -327,7 +327,7 @@ pub struct NativeReferenceContract {
 }
 
 impl NativeReferenceContract {
-    /// Open an image generated for the four reference contract exports.
+    /// Open an image generated for the five reference contract exports.
     pub fn open(image: &Path, scratch: &Path) -> R<Self> {
         Ok(Self {
             leaves: NativeLeaves::open_policy(
@@ -339,6 +339,7 @@ impl NativeReferenceContract {
                     ("replacement_plan", vec![Ty::Bytes], Ty::Bytes),
                     ("construction_plan", vec![Ty::Int, Ty::Bool], Ty::Bytes),
                     ("decode_facts", vec![Ty::Bytes, Ty::Bytes], Ty::Bytes),
+                    ("encode_operations", vec![Ty::Bytes], Ty::Bytes),
                 ],
             )?,
         })
@@ -363,6 +364,15 @@ impl crate::typed_reference_io::TargetPolicy for NativeReferenceContract {
         )? {
             Val::Bytes(result) => Ok(result),
             _ => Err("invalid native target policy result".into()),
+        }
+    }
+    fn encode_operations(&mut self, rows: Bytes) -> R<Bytes> {
+        match self
+            .leaves
+            .call_policy("contract", "encode_operations", &[Val::Bytes(rows)])?
+        {
+            Val::Bytes(result) => Ok(result),
+            _ => Err("invalid native operation encoding".into()),
         }
     }
     fn decode_facts(&mut self, roles: Bytes, rows: Bytes) -> R<Bytes> {

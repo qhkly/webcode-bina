@@ -124,6 +124,11 @@ impl ChangeSet {
     pub fn decode(bytes: &[u8]) -> std::io::Result<ChangeSet> {
         let mut r = Reader::new(bytes);
         let count = r.u32()? as usize;
+        // Every operation consumes at least a tag and a four-byte length.
+        // Reject impossible counts before allocating.
+        if count > r.remaining()/5 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,"impossible changeset count"));
+        }
         let mut ops = Vec::with_capacity(count);
         for _ in 0..count {
             let tag = r.u8()?;
@@ -145,6 +150,9 @@ impl ChangeSet {
                 }
             };
             ops.push(op);
+        }
+        if r.remaining()!=0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,"trailing changeset bytes"));
         }
         Ok(ChangeSet { ops })
     }

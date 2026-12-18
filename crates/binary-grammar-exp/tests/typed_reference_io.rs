@@ -1067,6 +1067,7 @@ fn exercise_contract_policy(
         class: f.class,
         root,
     };
+    f.store.begin_delta_capture().map_err(|e| e.to_string())?;
     let a = run_typed_scoped_creation(
         &p,
         &mut f.store,
@@ -1079,8 +1080,10 @@ fn exercise_contract_policy(
         6,
         1,
     )?;
+    let expected_delta = f.store.finish_delta_capture().map_err(|e| e.to_string())?;
     let after = f.store.export_checkpoint().unwrap();
     f.store = Store::from_checkpoint(&before).unwrap();
+    f.store.begin_delta_capture().map_err(|e| e.to_string())?;
     let b = run_typed_creation_with_policy(
         &p,
         &mut f.store,
@@ -1095,6 +1098,11 @@ fn exercise_contract_policy(
         1,
         policy,
     )?;
+    let actual_delta = f.store.finish_delta_capture().map_err(|e| e.to_string())?;
+    assert_eq!(actual_delta, expected_delta);
+    let replay =
+        Store::from_checkpoint_and_deltas(&before, &[&actual_delta]).map_err(|e| e.to_string())?;
+    assert_eq!(replay.export_checkpoint().unwrap(), after);
     assert_eq!(a.value, b.value);
     assert_eq!(a.handles, b.handles);
     assert_eq!(f.store.export_checkpoint().unwrap(), after);
@@ -1237,6 +1245,7 @@ fn native_bina_contract_policy_executes_inside_graph_transaction() -> Result<(),
     assert_eq!(policy.calls_for("construction_plan"), 1);
     assert_eq!(policy.calls_for("replacement_plan"), 1);
     assert!(policy.calls_for("decode_facts") > 0);
+    assert_eq!(policy.calls_for("encode_operations"), 1);
     use binary_grammar_exp::typed_reference_io::TargetPolicy;
     let rows: Vec<u8> = (0..256)
         .flat_map(|i| (if i % 2 == 0 { u64::MAX } else { 1 }).to_le_bytes())

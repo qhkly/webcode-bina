@@ -52,4 +52,20 @@ pub fn construction_plan(fields:Int,durable:Bool)->Bytes {
         }
     }
 }
+fn role_value(row:Bytes,role:Bytes)->Int {
+    let k:Int=while i:Int=0;if i<6{byte_slice(row,i*8,i*8+8)!=role}else{false}{i+1};
+    if k==6 {255}else{
+        if k==0 || k==2 || k==4 {k+1}else{k-1}
+    }
+}
+pub fn decode_facts(roles:Bytes,rows:Bytes)->Bytes {
+    if byte_len(roles)!=24 || byte_len(rows)>3072{bytes(0xff)}else{
+        let result:Bytes=while out:Bytes=bytes(0x);byte_len(out)*16+48<=byte_len(rows){
+            let pos:Int=byte_len(out)*16;
+            let row:Bytes=byte_slice(rows,pos,pos+48);
+            byte_push(byte_push(byte_push(out,role_value(row,byte_slice(roles,0,8))),role_value(row,byte_slice(roles,8,16))),role_value(row,byte_slice(roles,16,24)))
+        };
+        if byte_len(result)*16==byte_len(rows){result}else{bytes(0xff)}
+    }
+}
 fn main()->Int{0}

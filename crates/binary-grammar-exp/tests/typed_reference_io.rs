@@ -1164,7 +1164,14 @@ fn contract_policy_is_bounded_and_cannot_widen_authority() -> Result<(), String>
         "pub fn matching_targets(t:Bytes,rows:Bytes)->Bytes{bytes(0x00020200)} fn main()->Int{0}",
         "pub fn matching_targets(t:Bytes,rows:Bytes)->Int{0} fn main()->Int{0}",
     ] {
-        let mut bad = compiler::check_source(source)?;
+        let decode = CONTRACT_SOURCE
+            .split_once("fn role_value(")
+            .unwrap()
+            .1
+            .rsplit_once("fn main()")
+            .unwrap()
+            .0;
+        let mut bad = compiler::check_source(&format!("{source} fn role_value({decode}"))?;
         assert!(run_typed_creation_with_policy(
             &p,
             &mut f.store,
@@ -1226,7 +1233,10 @@ fn native_bina_contract_policy_executes_inside_graph_transaction() -> Result<(),
     let mut policy = NativeReferenceContract::open(&image, &root.0)?;
     exercise_contract_policy(&mut policy)?;
     // One nominal type per invocation, shared between create and update.
-    assert_eq!(policy.calls(), 4);
+    assert_eq!(policy.calls_for("matching_targets"), 2);
+    assert_eq!(policy.calls_for("construction_plan"), 1);
+    assert_eq!(policy.calls_for("replacement_plan"), 1);
+    assert!(policy.calls_for("decode_facts") > 0);
     use binary_grammar_exp::typed_reference_io::TargetPolicy;
     let rows: Vec<u8> = (0..256)
         .flat_map(|i| (if i % 2 == 0 { u64::MAX } else { 1 }).to_le_bytes())
@@ -1266,6 +1276,9 @@ fn native_bina_contract_policy_executes_inside_graph_transaction() -> Result<(),
         }
     }
 
+    exercise_fact_decoder(&mut checked)?;
+    exercise_fact_decoder(&mut policy)?;
+
     Ok(())
 }
 
@@ -1280,6 +1293,9 @@ fn replacement_plan_rejects_incomplete_or_extra_edits_atomically() -> Result<(),
     impl TargetPolicy for Plan {
         fn matching_targets(&mut self, expected: Bytes, types: Bytes) -> Result<Bytes, String> {
             self.valid.matching_targets(expected, types)
+        }
+        fn decode_facts(&mut self, roles: Bytes, rows: Bytes) -> Result<Bytes, String> {
+            self.valid.decode_facts(roles, rows)
         }
         fn construction_plan(&mut self, fields: usize, durable: bool) -> Result<Bytes, String> {
             self.valid.construction_plan(fields, durable)
@@ -1392,5 +1408,158 @@ fn bina_replacement_plan_eliminates_restored_values_and_discarded_temporary_chan
         policy.replacement_plan(Bytes::new(&[0; 17])?)?.as_slice(),
         [255]
     );
+    Ok(())
+}
+
+fn exercise_fact_decoder(
+    policy: &mut dyn binary_grammar_exp::typed_reference_io::TargetPolicy,
+) -> Result<(), String> {
+    use binary_grammar_exp::typed_reference_io::inspect_property_with_policy;
+    use binary_pattern::kernel::{ROLE_OBJECT, ROLE_PREDICATE, ROLE_SUBJECT};
+    use compiler::Bytes;
+    let roles: Vec<u8> = [ROLE_SUBJECT, ROLE_PREDICATE, ROLE_OBJECT]
+        .iter()
+        .flat_map(|n| n.0.to_le_bytes())
+        .collect();
+    let row: Vec<u8> = [
+        NodeId(u64::MAX),
+        ROLE_OBJECT,
+        ROLE_SUBJECT,
+        NodeId(42),
+        NodeId(43),
+        ROLE_PREDICATE,
+    ]
+    .iter()
+    .flat_map(|n| n.0.to_le_bytes())
+    .collect();
+    let rows = row.repeat(64);
+    assert_eq!(
+        policy
+            .decode_facts(Bytes::new(&roles)?, Bytes::new(&rows)?)?
+            .as_slice(),
+        [3, 4, 0].repeat(64)
+    );
+    assert_eq!(
+        policy
+            .decode_facts(Bytes::new(&roles)?, Bytes::new(&[0; 49])?)?
+            .as_slice(),
+        [255]
+    );
+    let f = fixture(None);
+    let rev = f.store.commits();
+    assert_eq!(
+        inspect_property_with_policy(
+            &f.store,
+            rev,
+            f.vocabulary,
+            f.handles[0],
+            f.handles[1],
+            2000,
+            policy
+        )?,
+        inspect_property(
+            &f.store,
+            rev,
+            f.vocabulary,
+            f.handles[0],
+            f.handles[1],
+            2000
+        )?
+    );
+    assert!(inspect_property_with_policy(
+        &f.store,
+        rev,
+        f.vocabulary,
+        f.handles[0],
+        f.handles[1],
+        1,
+        policy
+    )
+    .is_err());
+    for extra in [
+        "duplicate-value",
+        "duplicate-type",
+        "duplicate-declaration",
+        "qualified",
+    ] {
+        let f = fixture(Some(extra));
+        let reference = inspect_property(
+            &f.store,
+            f.store.commits(),
+            f.vocabulary,
+            f.handles[0],
+            f.handles[1],
+            2000,
+        );
+        let decoded = inspect_property_with_policy(
+            &f.store,
+            f.store.commits(),
+            f.vocabulary,
+            f.handles[0],
+            f.handles[1],
+            2000,
+            policy,
+        );
+        assert_eq!(decoded, reference, "{extra}");
+        if extra != "duplicate-type" {
+            assert!(decoded.is_err(), "{extra}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn bina_fact_decoder_matches_reference_reads_and_rejects_bad_layouts() -> Result<(), String> {
+    let mut policy = compiler::check_source(CONTRACT_SOURCE)?;
+    exercise_fact_decoder(&mut policy)
+}
+
+#[test]
+fn invalid_fact_decoder_cannot_change_identity_or_publish_edits() -> Result<(), String> {
+    use binary_grammar_exp::typed_reference_io::{run_typed_creation_with_policy, TargetPolicy};
+    use compiler::Bytes;
+    struct Bad {
+        result: Vec<u8>,
+    }
+    impl TargetPolicy for Bad {
+        fn matching_targets(&mut self, _: Bytes, _: Bytes) -> Result<Bytes, String> {
+            Err("unexpected target selection".into())
+        }
+        fn decode_facts(&mut self, _: Bytes, rows: Bytes) -> Result<Bytes, String> {
+            Bytes::new(&self.result.repeat(rows.as_slice().len() / 48))
+        }
+    }
+    let mut f = fixture(None);
+    let rev = f.store.commits();
+    let before = f.store.export_checkpoint().unwrap();
+    let grants = [FieldGrant {
+        owner: f.handles[0],
+        field: f.handles[1],
+        writable: true,
+    }];
+    let p = compiler::check_source(&format!("{IMPORTS} fn main()->Bool{{refs.set(1,2,4)}}"))?;
+    for result in [vec![], vec![0, 0, 0], vec![255, 1, 2], vec![1, 2, 6]] {
+        let mut policy = Bad { result };
+        let err = run_typed_creation_with_policy(
+            &p,
+            &mut f.store,
+            rev,
+            f.vocabulary,
+            &f.handles,
+            &grants,
+            None,
+            false,
+            2000,
+            1,
+            1,
+            &mut policy,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("fact decoder") || err.contains("property role"),
+            "{err}"
+        );
+        assert_eq!(f.store.export_checkpoint().unwrap(), before);
+    }
     Ok(())
 }

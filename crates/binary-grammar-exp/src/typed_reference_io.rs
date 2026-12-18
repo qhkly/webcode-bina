@@ -54,13 +54,82 @@ struct Fact {
     binding: NodeId,
 }
 
-struct Reader<'a> {
+type BindingRow = [(NodeId, [NodeId; 2]); 3];
+const FACT_ROLES: [NodeId; 3] = [ROLE_SUBJECT, ROLE_PREDICATE, ROLE_OBJECT];
+
+// Only the bounded, already-read adjacency is given to the policy.
+// Its result selects endpoints, never supplies new node identities.
+fn decode_rows(
+    graph: &Graph,
+    subject: NodeId,
+    rows: &[BindingRow],
+    policy: &mut Option<&mut dyn TargetPolicy>,
+) -> R<Vec<Fact>> {
+    let decoded = if let Some(policy) = policy.as_deref_mut() {
+        let roles: Vec<_> = FACT_ROLES.iter().flat_map(|n| n.0.to_le_bytes()).collect();
+        let data: Vec<_> = rows
+            .iter()
+            .flat_map(|row| {
+                row.iter()
+                    .flat_map(|(_, edges)| edges.iter().flat_map(|n| n.0.to_le_bytes()))
+            })
+            .collect();
+        let result = policy.decode_facts(Bytes::new(&roles)?, Bytes::new(&data)?)?;
+        if result.as_slice().len() != rows.len() * 3 {
+            return Err("invalid fact decoder result length".into());
+        }
+        Some(result)
+    } else {
+        None
+    };
+    let mut facts = Vec::with_capacity(rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        let mut selected = [(NodeId(0), NodeId(0)); 3];
+        let mut used = [false; 3];
+        for (role_index, role) in FACT_ROLES.iter().enumerate() {
+            let value_index = if let Some(result) = decoded.as_ref() {
+                result.as_slice()[index * 3 + role_index] as usize
+            } else {
+                row.iter()
+                    .flat_map(|(_, edges)| edges.iter())
+                    .position(|n| n == role)
+                    .map(|n| n ^ 1)
+                    .ok_or("missing property role")?
+            };
+            if value_index >= 6 || used[value_index / 2] {
+                return Err("invalid or duplicate property role".into());
+            }
+            let (binding, edges) = row[value_index / 2];
+            let value = edges[value_index % 2];
+            if edges[(value_index % 2) ^ 1] != *role
+                || is_experiment_kernel(value)
+                || is_statement(graph, value)
+            {
+                return Err("invalid property role or value".into());
+            }
+            used[value_index / 2] = true;
+            selected[role_index] = (binding, value);
+        }
+        if selected[0].1 != subject {
+            return Err("invalid property subject".into());
+        }
+        facts.push(Fact {
+            predicate: selected[1].1,
+            value: selected[2].1,
+            binding: selected[2].0,
+        });
+    }
+    Ok(facts)
+}
+
+struct Reader<'a, 'p> {
+    policy: Option<&'p mut dyn TargetPolicy>,
     graph: &'a Graph,
     remaining: usize,
     cache: BTreeMap<NodeId, Vec<Fact>>,
 }
 
-impl Reader<'_> {
+impl Reader<'_, '_> {
     fn charge(&mut self, n: usize) -> R<()> {
         self.remaining = self
             .remaining
@@ -101,6 +170,7 @@ impl Reader<'_> {
     fn facts(&mut self, subject: NodeId) -> R<&[Fact]> {
         if !self.cache.contains_key(&subject) {
             let mut facts = Vec::new();
+            let mut rows = Vec::new();
             let mut seen = BTreeSet::new();
             for b in self.incoming(subject)? {
                 if !self.graph.exists(b, ROLE_SUBJECT) {
@@ -117,42 +187,26 @@ impl Reader<'_> {
                     {
                         return Err("property query requires plain unreferenced statements".into());
                     }
-                    let mut fields = BTreeMap::new();
+                    let mut bindings = Vec::new();
                     for binder in children.into_iter().filter(|&n| n != MARKER_STATEMENT) {
                         if is_experiment_kernel(binder) || self.graph.in_degree(binder) != 1 {
                             return Err("shared or reserved fact binding".into());
                         }
-                        let edges = self.outgoing(binder)?;
-                        let roles = [ROLE_SUBJECT, ROLE_PREDICATE, ROLE_OBJECT];
-                        if edges.len() != 2 {
-                            return Err("malformed property binding".into());
-                        }
-                        let role = edges
-                            .iter()
-                            .find(|n| roles.contains(n))
-                            .copied()
-                            .ok_or("missing property role")?;
-                        let value = edges
-                            .iter()
-                            .find(|&&n| n != role)
-                            .copied()
-                            .ok_or("missing property value")?;
-                        if is_experiment_kernel(value)
-                            || is_statement(self.graph, value)
-                            || fields.insert(role, (binder, value)).is_some()
-                        {
-                            return Err("invalid property role or value".into());
-                        }
+                        let edges: [NodeId; 2] = self
+                            .outgoing(binder)?
+                            .try_into()
+                            .map_err(|_| "malformed property binding")?;
+                        bindings.push((binder, edges));
                     }
-                    if fields.len() != 3 || fields[&ROLE_SUBJECT].1 != subject {
-                        return Err("invalid property subject".into());
+                    rows.push(bindings.try_into().map_err(|_| "invalid fact arity")?);
+                    if rows.len() == 64 {
+                        facts.extend(decode_rows(self.graph, subject, &rows, &mut self.policy)?);
+                        rows.clear();
                     }
-                    facts.push(Fact {
-                        predicate: fields[&ROLE_PREDICATE].1,
-                        value: fields[&ROLE_OBJECT].1,
-                        binding: fields[&ROLE_OBJECT].0,
-                    });
                 }
+            }
+            if !rows.is_empty() {
+                facts.extend(decode_rows(self.graph, subject, &rows, &mut self.policy)?);
             }
             self.cache.insert(subject, facts);
         }
@@ -225,10 +279,44 @@ pub fn inspect_property(
     field: NodeId,
     max_edges: usize,
 ) -> R<PropertyView> {
+    inspect_property_impl(store, revision, vocabulary, owner, field, max_edges, None)
+}
+
+/// Read the same semantic property with Bina's bounded fact decoder.
+pub fn inspect_property_with_policy(
+    store: &Store,
+    revision: u64,
+    vocabulary: Vocabulary,
+    owner: NodeId,
+    field: NodeId,
+    max_edges: usize,
+    policy: &mut dyn TargetPolicy,
+) -> R<PropertyView> {
+    inspect_property_impl(
+        store,
+        revision,
+        vocabulary,
+        owner,
+        field,
+        max_edges,
+        Some(policy),
+    )
+}
+
+fn inspect_property_impl(
+    store: &Store,
+    revision: u64,
+    vocabulary: Vocabulary,
+    owner: NodeId,
+    field: NodeId,
+    max_edges: usize,
+    policy: Option<&mut dyn TargetPolicy>,
+) -> R<PropertyView> {
     if revision != store.commits() || max_edges > MAX_EDGES {
         return Err("stale revision or property query budget".into());
     }
     let mut reader = Reader {
+        policy,
         graph: store.graph(),
         remaining: max_edges,
         cache: BTreeMap::new(),
@@ -239,7 +327,7 @@ pub fn inspect_property(
         .map(|(view, _)| view)
 }
 
-fn validate_vocabulary(reader: &mut Reader<'_>, vocab: Vocabulary) -> R<()> {
+fn validate_vocabulary(reader: &mut Reader<'_, '_>, vocab: Vocabulary) -> R<()> {
     let nodes = [vocab.instance_of, vocab.has_field, vocab.value_type];
     if nodes.iter().copied().collect::<BTreeSet<_>>().len() != 3 {
         return Err("invalid property vocabulary".into());
@@ -330,6 +418,10 @@ pub fn run_typed_scoped_creation(
 /// The host still enforces visible identity, exact type, and write authority.
 pub trait TargetPolicy {
     fn matching_targets(&mut self, expected: Bytes, types: Bytes) -> R<Bytes>;
+    /// Return three value endpoint indices per six-endpoint fact row.
+    fn decode_facts(&mut self, _roles: Bytes, _rows: Bytes) -> R<Bytes> {
+        Err("fact decoder unavailable".into())
+    }
     /// Generate the bounded allocation/edge layout for an authorized constructor.
     fn construction_plan(&mut self, _fields: usize, _durable: bool) -> R<Bytes> {
         Err("construction plan unavailable".into())
@@ -348,6 +440,12 @@ impl TargetPolicy for Program {
         )? {
             Val::Bytes(result) => Ok(result),
             _ => Err("invalid target policy result type".into()),
+        }
+    }
+    fn decode_facts(&mut self, roles: Bytes, rows: Bytes) -> R<Bytes> {
+        match self.call_export("decode_facts", &[Val::Bytes(roles), Val::Bytes(rows)])? {
+            Val::Bytes(result) => Ok(result),
+            _ => Err("invalid fact decoder type".into()),
         }
     }
     fn construction_plan(&mut self, fields: usize, durable: bool) -> R<Bytes> {
@@ -405,20 +503,23 @@ const POLICY_ROWS: usize = 65_536;
 
 // The index is invocation-local and contains only graph-derived type facts.
 // Reuse one target set per nominal type rather than scanning for each field.
-struct Targets<'a, 'p> {
+struct Targets<'a> {
     types: &'a BTreeMap<NodeId, NodeId>,
     fields: &'a BTreeSet<NodeId>,
     cache: BTreeMap<NodeId, BTreeSet<NodeId>>,
-    policy: Option<&'p mut dyn TargetPolicy>,
     remaining_rows: usize,
 }
-impl Targets<'_, '_> {
-    fn select(&mut self, ty: NodeId) -> R<BTreeSet<NodeId>> {
+impl Targets<'_> {
+    fn select(
+        &mut self,
+        ty: NodeId,
+        policy: &mut Option<&mut dyn TargetPolicy>,
+    ) -> R<BTreeSet<NodeId>> {
         if let Some(cached) = self.cache.get(&ty) {
             return Ok(cached.clone());
         }
         let mut targets = BTreeSet::new();
-        if let Some(policy) = self.policy.as_deref_mut() {
+        if let Some(policy) = policy.as_deref_mut() {
             let rows: Vec<_> = self
                 .types
                 .iter()
@@ -510,6 +611,7 @@ fn run_typed_creation_impl(
         return Err("invalid typed reference handles".into());
     }
     let mut reader = Reader {
+        policy,
         graph,
         remaining: max_edges,
         cache: BTreeMap::new(),
@@ -559,7 +661,6 @@ fn run_typed_creation_impl(
         types: &types,
         fields: &field_ids,
         cache: BTreeMap::new(),
-        policy,
         remaining_rows: POLICY_ROWS,
     };
     for g in grants {
@@ -571,7 +672,7 @@ fn run_typed_creation_impl(
         }
         let (view, actual) = reader.property(vocabulary, g.owner, g.field)?;
         let ty = view.value_type;
-        let targets = selector.select(ty)?;
+        let targets = selector.select(ty, &mut reader.policy)?;
         remaining_targets = remaining_targets
             .checked_sub(targets.len())
             .ok_or("typed target budget")?;
@@ -599,7 +700,7 @@ fn run_typed_creation_impl(
             reader.semantic_node(field)?;
             let ty = reader.required(field, vocabulary.value_type)?.value;
             reader.semantic_node(ty)?;
-            let targets = selector.select(ty)?;
+            let targets = selector.select(ty, &mut reader.policy)?;
             remaining_targets = remaining_targets
                 .checked_sub(targets.len())
                 .ok_or("typed target budget")?;
@@ -618,7 +719,8 @@ fn run_typed_creation_impl(
     } else {
         None
     };
-    let policy = selector.policy.take();
+    let policy = reader.policy.take();
+    drop(reader);
     drop(selector);
     run_prepared_with_constructor(
         program,
@@ -663,18 +765,18 @@ mod target_tests {
             calls: 0,
         };
         {
+            let mut active: Option<&mut dyn TargetPolicy> = Some(&mut policy);
             let mut selector = Targets {
                 types: &types,
                 fields: &fields,
                 cache: BTreeMap::new(),
-                policy: Some(&mut policy),
                 remaining_rows: 598,
             };
             let expected: BTreeSet<_> = (6..=600).step_by(2).map(NodeId).collect();
-            assert_eq!(selector.select(ty)?, expected);
-            assert_eq!(selector.select(ty)?, expected);
+            assert_eq!(selector.select(ty, &mut active)?, expected);
+            assert_eq!(selector.select(ty, &mut active)?, expected);
             assert_eq!(selector.remaining_rows, 0);
-            assert!(selector.select(other).is_err());
+            assert!(selector.select(other, &mut active).is_err());
         }
         assert_eq!(policy.calls, 3);
         Ok(())

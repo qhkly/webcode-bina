@@ -457,3 +457,34 @@ for every supported field count in both retention modes, reject
 corrupted layouts before allocation, compare native and checked plans
 up to 32 fields, and preserve the earlier end-to-end checkpoint
 equivalence and rollback coverage. No speed improvement is asserted.
+
+## Bina-owned semantic fact decoding
+
+The reference contract has a fourth export,
+`decode_facts(roles:Bytes,rows:Bytes)->Bytes`. Each row describes
+three already-read binding nodes, using their six outgoing endpoint
+identities. Bina identifies the value endpoint for each of the
+subject, predicate and object roles, independent of endpoint or
+binding order. The policy receives at most 64 rows per call and
+returns three local endpoint indices per row, never a new identity.
+
+The graph reader remains responsible for bounded adjacency reads
+and the plain, unshared statement shape. It verifies each decoded
+endpoint against the actual role edge, requires distinct bindings
+and nonreserved, nonstatement values, and checks the subject identity.
+Ambiguous and qualified facts remain subject to the existing contract
+checks. Failed decoding aborts before any transaction is published.
+The same decoded facts feed type matching, construction and mutation;
+`inspect_property_with_policy` also permits a read-only semantic query
+without running a guest transaction. The default reader uses the same
+validation without a policy subprocess.
+
+This reuses the existing authoritative graph, semantic fact cache and
+native policy runner rather than adding a new query engine or stored
+representation. Tests compare reference and native semantic reads,
+exercise a full 64-row batch with nontrivial endpoint order and 64-bit
+identities, reject malformed output, and preserve atomic transaction
+equivalence. The reader still obtains adjacency and enforces budgets
+in the Rust host. No general native graph traversal or storage engine
+replacement is claimed. The four-export image replaces the previous
+three-export policy image; regenerate earlier images.

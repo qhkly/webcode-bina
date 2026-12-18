@@ -1878,3 +1878,12 @@ allocation and fact-link layout, reusing the existing graph grammar.
 The host checks and applies the bounded plan atomically. See
 [constructor layout](REFERENCES.md#bina-owned-constructor-layout).
 The three-export policy replaces older one- and two-export images.
+
+The native reference policy also decodes bounded batches of ordinary
+binary-relation facts into their semantic role/value endpoints.
+The existing graph reader validates each returned endpoint and
+supports direct read-only inspection through the same policy.
+See [semantic fact decoding](REFERENCES.md#bina-owned-semantic-fact-decoding).
+The reference policy image now contains four exports; older images
+need regeneration. Physical adjacency access and durability remain
+host responsibilities.

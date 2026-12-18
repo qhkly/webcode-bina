@@ -755,6 +755,104 @@ pub(crate) fn compile_standalone_stages(
     })
 }
 
+/// Execute a bounded Bytes-only frame on a trusted standalone Mach-O.
+#[cfg(target_os = "macos")]
+pub(crate) fn call_standalone(path: &Path, scratch: &Scratch, frame: &[u8]) -> R<Vec<u8>> {
+    let input = scratch.0.join("frame");
+    fs::write(&input, frame).map_err(|e| e.to_string())?;
+    let mut child = Command::new(path)
+        .env_clear()
+        .current_dir(&scratch.0)
+        .stdin(fs::File::open(&input).map_err(|e| e.to_string())?)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut result = Vec::new();
+    let read = child
+        .stdout
+        .take()
+        .ok_or("missing standalone stdout")?
+        .take(65537)
+        .read_to_end(&mut result);
+    if read.is_err() || result.len() > 65536 {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("invalid standalone output".into());
+    }
+    if !child.wait().map_err(|e| e.to_string())?.success() {
+        return Err("standalone executable failed".into());
+    }
+    Ok(result)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) struct StandaloneEmitter {
+    path: PathBuf,
+    scratch: Scratch,
+}
+
+#[cfg(target_os = "macos")]
+impl StandaloneEmitter {
+    pub(crate) fn open(path: &Path, scratch_parent: &Path) -> R<Self> {
+        let path = fs::canonicalize(path).map_err(|e| e.to_string())?;
+        Ok(Self {
+            path,
+            scratch: Scratch::new(scratch_parent)?,
+        })
+    }
+
+    pub(crate) fn emit(&mut self, package: &[u8], name: &str, compiler_arena: bool) -> R<Vec<u8>> {
+        compiler::emit_arm64_export_dispatch(
+            package,
+            name,
+            true,
+            compiler_arena,
+            &mut |stage, args| {
+                let (op, id, flag, values): (u8, u8, u8, Vec<&Val>) = match (stage, args) {
+                    ("emit_export_begin", [p, Val::Int(id)]) => (
+                        0,
+                        u8::try_from(*id).map_err(|_| "invalid export id")?,
+                        0,
+                        vec![p],
+                    ),
+                    ("emit_export_scan", [p, h, s, previous]) => (1, 0, 0, vec![p, h, s, previous]),
+                    ("emit_export_lower", [p, scan, previous]) => {
+                        (2, 0, 0, vec![p, scan, previous])
+                    }
+                    ("emit_export_fragment", [h, s, scan, lower]) => {
+                        (3, 0, 0, vec![h, s, scan, lower])
+                    }
+                    ("emit_export_prefix", [p, s, Val::Int(id), sig, Val::Bool(arena)]) => (
+                        4,
+                        u8::try_from(*id).map_err(|_| "invalid export id")?,
+                        u8::from(*arena),
+                        vec![p, s, sig],
+                    ),
+                    _ => return Err("invalid standalone emitter stage".into()),
+                };
+                let mut frame = Vec::new();
+                frame.extend_from_slice(&3u64.to_le_bytes());
+                frame.extend_from_slice(&[op, id, flag]);
+                for i in 0..4 {
+                    let data = match values.get(i) {
+                        Some(Val::Bytes(b)) => b.as_slice(),
+                        None => &[],
+                        _ => return Err("expected emitter byte argument".into()),
+                    };
+                    frame.extend_from_slice(&(data.len() as u64).to_le_bytes());
+                    frame.extend_from_slice(data);
+                }
+                Ok(Val::Bytes(Bytes::new(&call_standalone(
+                    &self.path,
+                    &self.scratch,
+                    &frame,
+                )?)?))
+            },
+        )
+    }
+}
+
 // The five bounded Bina machine-code generation stages. Their exact
 // signatures are checked before building the independent native runner.
 const EMITTER_STAGES: &[(&str, &[Ty])] = &[

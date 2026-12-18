@@ -1745,3 +1745,32 @@ its output against the reference checked packages. Rebuild still uses the
 Rust host for package linking, preparation of the emitter and Mach-O
 publication; autonomous native executable regeneration without that host
 is the remaining self-hosting gate.
+
+### Independent compiler and emitter pair
+
+The five ARM64 generation stages also execute in a single standalone
+Mach-O program, built from `native_emitter_dispatch.bina` and its linked
+emitter dependencies.
+
+```sh
+bina bootstrap-standalone-emitter --trust-native emitter-dir compiler.native examples/bootstrap/native_emitter_dispatch.bina scratch-dir emitter.native
+bina bootstrap-standalone-emit --trust-native emitter.native scratch-dir source.bpk answer answer.image
+bina bootstrap-standalone-rebuild --trust-native examples/bootstrap compiler.native emitter.native scratch-dir next
+```
+
+The emitter receives five length-prefixed Bytes arguments. Its first argument
+is a three-byte operation, entry ID and compiler-arena flag. Operations 0–4
+select the header, scan, lowering, fragment and prefix stages respectively.
+Each invocation returns raw bounded Bytes. Larger native units are assembled
+from multiple fragments by the host. The executable contains the five stages,
+not a Rust native runner, and can be executed without the original packages.
+
+The paired rebuild compiles every compiler and emitter source module using
+the previous compiler executable and generates both new executable bodies
+using the previous emitter executable. It requires no seed compiler,
+seed emitter, interpreted compiler policy or native runner. The regression
+rebuilds two generations after deleting the seeds and earlier executables,
+compares both binaries across three generations, then compiles and executes
+a standalone application. The current Rust host still links checked modules,
+schedules emitter calls, assembles the fragments and packages the Mach-O files.
+The paired rebuild is therefore not yet an autonomous native toolchain rebuild.

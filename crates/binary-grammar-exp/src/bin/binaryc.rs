@@ -81,6 +81,30 @@ fn cli() -> R<()> {
         binary_grammar_exp::bootstrap::rebuild_native_pipeline(Path::new(sources), Path::new(previous), Path::new(scratch), Path::new(output))?;
         return Ok(());
     }
+    if a[0] == "bootstrap-standalone-rebuild" {
+        let [_, trust, sources, compiler, emitter, scratch, output] = a.as_slice() else {
+            return Err("usage: bina bootstrap-standalone-rebuild --trust-native <sources-dir> <compiler-native> <emitter-native> <scratch-dir> <new-directory>".into());
+        };
+        if trust != "--trust-native" {return Err("only trusted local executables may be run".into());}
+        binary_grammar_exp::bootstrap::rebuild_standalone_toolchain(Path::new(sources),Path::new(compiler),Path::new(emitter),Path::new(scratch),Path::new(output))?;
+        return Ok(());
+    }
+    if a[0] == "bootstrap-standalone-emitter" {
+        let [_, trust, emitter, compiler, source, scratch, output] = a.as_slice() else {
+            return Err("usage: bina bootstrap-standalone-emitter --trust-native <emitter-dir> <compiler-native> <controller.bina> <scratch-dir> <new-executable>".into());
+        };
+        if trust != "--trust-native" {return Err("only trusted local executables may be run".into());}
+        binary_grammar_exp::bootstrap::build_standalone_emitter(Path::new(emitter),Path::new(compiler),Path::new(source),Path::new(scratch),Path::new(output))?;
+        return Ok(());
+    }
+    if a[0] == "bootstrap-standalone-emit" {
+        let [_, trust, emitter, scratch, input, export, output] = a.as_slice() else {
+            return Err("usage: bina bootstrap-standalone-emit --trust-native <emitter-native> <scratch-dir> <input.bpk> <export> <new.image>".into());
+        };
+        if trust != "--trust-native" {return Err("only trusted local executables may be run".into());}
+        binary_grammar_exp::bootstrap::emit_with_standalone_emitter(Path::new(emitter),Path::new(scratch),Path::new(input),export,Path::new(output))?;
+        return Ok(());
+    }
     if a[0] == "bootstrap-native-pipeline" {
         let [_, compiler, emitter, scratch, source, output] = a.as_slice() else {
             return Err("usage: bina bootstrap-native-pipeline <compiler-dir> <emitter-dir> <scratch-dir> <pipeline.bina> <new-executable>".into());

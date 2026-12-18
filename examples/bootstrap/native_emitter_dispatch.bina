@@ -1,0 +1,25 @@
+import driver.emit_export_begin(p:Bytes,id:Int)->Bytes;
+import driver.emit_export_scan(p:Bytes,h:Bytes,s:Bytes,previous:Bytes)->Bytes;
+import driver.emit_export_lower(p:Bytes,scan:Bytes,previous:Bytes)->Bytes;
+import driver.emit_export_fragment(h:Bytes,s:Bytes,scan:Bytes,lower:Bytes)->Bytes;
+import driver.emit_export_prefix(p:Bytes,s:Bytes,id:Int,sig:Bytes,compiler_arena:Bool)->Bytes;
+
+pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
+    if byte_len(op)!=3 {bytes(0x)}else{
+        let k:Int=byte_at(op,0);
+        let id:Int=byte_at(op,1);
+        let arena:Int=byte_at(op,2);
+        if arena>1 {bytes(0x)}else{
+            if k==0 {driver.emit_export_begin(a,id)}else{
+                if k==1 {driver.emit_export_scan(a,b,c,d)}else{
+                    if k==2 {driver.emit_export_lower(a,b,c)}else{
+                        if k==3 {driver.emit_export_fragment(a,b,c,d)}else{
+                            if k==4 {driver.emit_export_prefix(a,b,id,c,arena==1)}else{bytes(0x)}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+fn main()->Int{0}

@@ -95,3 +95,116 @@ fn standalone_pipeline_rebuilds_two_generations() -> Result<(), String> {
     assert!(compile("fn main()->Int{unknown}").is_empty());
     Ok(())
 }
+
+#[test]
+fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!(
+        "bina-pair-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/bootstrap");
+    let seed = root.join("seed");
+    let seed_emitter = root.join("seed-emitter");
+    let first = root.join("first");
+    fs::create_dir(&first).unwrap();
+    let compiler = first.join("compiler.native");
+    let emitter = first.join("emitter.native");
+    bootstrap::build_compiler(&sources, &seed, bootstrap::BootstrapMode::Seed)?;
+    bootstrap::build_emitter(&sources, &seed, &seed_emitter)?;
+    bootstrap::build_native_pipeline(
+        &seed,
+        &seed_emitter,
+        &root,
+        &sources.join("compile_pipeline.bina"),
+        &compiler,
+    )?;
+    bootstrap::build_standalone_emitter(
+        &seed_emitter,
+        &compiler,
+        &sources.join("native_emitter_dispatch.bina"),
+        &root,
+        &emitter,
+    )?;
+    let expected_compiler = fs::read(&compiler).unwrap();
+    let expected_emitter = fs::read(&emitter).unwrap();
+    fs::remove_dir_all(&seed).unwrap();
+    fs::remove_dir_all(&seed_emitter).unwrap();
+    let second = root.join("second");
+    bootstrap::rebuild_standalone_toolchain(&sources, &compiler, &emitter, &root, &second)?;
+    fs::remove_dir_all(&first).unwrap();
+    let third = root.join("third");
+    bootstrap::rebuild_standalone_toolchain(
+        &sources,
+        &second.join("compiler.native"),
+        &second.join("emitter.native"),
+        &root,
+        &third,
+    )?;
+    assert_eq!(
+        fs::read(third.join("compiler.native")).unwrap(),
+        expected_compiler
+    );
+    assert_eq!(
+        fs::read(third.join("emitter.native")).unwrap(),
+        expected_emitter
+    );
+    assert_eq!(
+        fs::read(second.join("compiler.native")).unwrap(),
+        expected_compiler
+    );
+    assert_eq!(
+        fs::read(second.join("emitter.native")).unwrap(),
+        expected_emitter
+    );
+    fs::remove_dir_all(&second).unwrap();
+    let compiler = third.join("compiler.native");
+    let emitter = third.join("emitter.native");
+    let sample = "pub fn answer()->Int{42} fn main()->Int{answer()}";
+    let mut child = Command::new(&compiler)
+        .env_clear()
+        .current_dir(&third)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(sample.as_bytes())
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success());
+    assert_eq!(
+        result.stdout,
+        binary_grammar_exp::compiler::compile_package(
+            &binary_grammar_exp::compiler::check_source(sample)?
+        )?
+    );
+    let bpk = root.join("sample.bpk");
+    fs::write(&bpk, result.stdout).unwrap();
+    let image = root.join("sample.image");
+    bootstrap::emit_with_standalone_emitter(&emitter, &root, &bpk, "answer", &image)?;
+    let app = root.join("sample.native");
+    binary_grammar_exp::macho_exit::write_executable(&image, &app)?;
+    fs::remove_dir_all(&third).unwrap();
+    fs::remove_file(bpk).unwrap();
+    fs::remove_file(image).unwrap();
+    assert_eq!(
+        Command::new(app).env_clear().status().unwrap().code(),
+        Some(42)
+    );
+    Ok(())
+}

@@ -199,3 +199,65 @@ fn encoded_commit_checks_exact_operations_before_wal_write() {
     let reopened = Store::open(&cleanup.0).unwrap();
     assert_eq!(reopened.export_checkpoint().unwrap(), after);
 }
+
+#[test]
+fn wal_recovery_rejects_invalid_transaction_without_partial_effects() {
+    use std::io::Write;
+    let dir = Temp::new();
+    let mut store = Store::open(&dir.0).unwrap();
+    let (a, b, c) = (NodeId(1), NodeId(2), NodeId(3));
+    change(
+        &mut store,
+        vec![
+            Op::CreateNode(a),
+            Op::CreateNode(b),
+            Op::Connect(a, b),
+            Op::BindSymbol("root".into(), a),
+        ],
+    );
+    let checkpoint = store.export_checkpoint().unwrap();
+    let wal = dir.0.join("wal/current.log");
+    let prefix = fs::read(&wal).unwrap();
+    drop(store);
+    let cases = [
+        vec![Op::CreateNode(c), Op::Connect(c, NodeId(999))],
+        vec![Op::RemoveNode(a), Op::CreateNode(b)],
+        vec![
+            Op::UnbindSymbol("root".into()),
+            Op::BindSymbol("".into(), b),
+        ],
+        vec![Op::Disconnect(a, b), Op::CreateNode(NodeId(0))],
+        vec![],
+    ];
+    for ops in cases {
+        let mut invalid = ChangeSet::new();
+        for op in ops {
+            invalid.push(op);
+        }
+        let payload = invalid.encode();
+        // Even a correctly checksummed but semantically invalid transaction
+        // must leave the last valid revision, identities and labels intact.
+        let mut file = fs::OpenOptions::new().append(true).open(&wal).unwrap();
+        file.write_all(&(payload.len() as u32).to_le_bytes())
+            .unwrap();
+        file.write_all(&binary_storage::crc32(&payload).to_le_bytes())
+            .unwrap();
+        file.write_all(&payload).unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        let recovered = Store::open(&dir.0).unwrap();
+        assert_eq!(recovered.export_checkpoint().unwrap(), checkpoint);
+        assert_eq!(fs::read(&wal).unwrap(), prefix);
+        drop(recovered);
+    }
+    let mut recovered = Store::open(&dir.0).unwrap();
+    let mut builder = recovered.builder();
+    assert_eq!(builder.create_node(), c);
+    recovered.commit(&builder.build()).unwrap();
+    let after = recovered.export_checkpoint().unwrap();
+    drop(recovered);
+    assert_eq!(
+        Store::open(&dir.0).unwrap().export_checkpoint().unwrap(),
+        after
+    );
+}

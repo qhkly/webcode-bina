@@ -717,9 +717,12 @@ impl Store {
                 break;
             }
             let Ok(changes) = ChangeSet::decode(payload) else { break };
-            if self.apply(&changes).is_err() {
+            // Validate the entire record before mutating any in-memory state.
+            // A valid checksum does not imply a valid transaction.
+            if changes.is_empty() || self.validate(&changes).is_err() {
                 break;
             }
+            self.apply(&changes).map_err(StoreError::Invalid)?;
             self.commits += 1;
             self.wal_records += 1;
             good_end = r.pos;

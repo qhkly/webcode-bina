@@ -31,3 +31,15 @@ All items above are roadmap objectives. The initial public alpha persists checke
 See [the first executable reference/lifetime slice](REFERENCES.md) for the tested scoped reference operations, transactional updates, conservative cycle reclamation and restart verification. The first-class typed/native reference path remains a roadmap item.
 
 Lifetime and retention follow the [engineering decision](LIFETIME.md): durable data remains by default; temporary resources use predictable lifetimes first; logical deletion is distinct from safe physical reclamation.
+
+### Recovery validation
+
+WAL recovery validates each complete, checksummed change set against the
+current graph before applying any operation. An empty or semantically invalid
+record terminates the recoverable prefix just like a damaged record; the
+remaining tail is truncated. A failure to apply an already validated change
+is instead a recovery error, not a successful partial recovery.
+The regression test injects valid-checksum invalid transactions and verifies
+the exact checkpoint (including allocator, symbols and revision), truncation
+and subsequent append/reopen. This is record-level recovery validation,
+not a guarantee of atomic multi-file snapshot publication.

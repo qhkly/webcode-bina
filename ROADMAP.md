@@ -45,3 +45,7 @@ See [product plan and acceptance gates](docs/PRODUCT-PLAN.md). Deliver an early 
 ## Open architecture and MCP
 
 See [architecture and release boundaries](docs/ARCHITECTURE.md) and [local MCP preview](docs/MCP.md). The graph is authoritative; runtime and compiler are independent consumers.
+
+## Reference semantics and lifetime
+
+The [first executable slice](docs/REFERENCES.md) tests shared node references, explicit mutation authority, atomic slot updates and bounded reclamation on persistent order data. Next: graph-derived field contracts, semantic lookup, typed allocation and native/interpreted parity.

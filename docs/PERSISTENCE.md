@@ -25,3 +25,7 @@ Bina 的目标是成为一门自带数据库能力的编程语言，而不是另
 6. Alongside the mall, rewrite compiler components in Bina and verify independent multi-generation self-hosting. Use the same order data to test each new compiler.
 
 All items above are roadmap objectives. The initial public alpha persists checked program graphs and executes/compiles them; native object persistence, schema evolution, Docker service, production transactions and complete mall are not yet delivered.
+
+## Reference and lifetime implementation
+
+See [the first executable reference/lifetime slice](REFERENCES.md) for the tested scoped reference operations, transactional updates, conservative cycle reclamation and restart verification. The first-class typed/native reference path remains a roadmap item.

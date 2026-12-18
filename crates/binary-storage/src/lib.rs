@@ -17,3 +17,5 @@ mod final_state;
 pub use changeset::{ChangeSet, ChangeSetBuilder, Op};
 pub use codec::crc32;
 pub use store::{CommitInfo, KernelInfo, Store, StoreError, StoreResult, StoreStats};
+
+mod lifetime;

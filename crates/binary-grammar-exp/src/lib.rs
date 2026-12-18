@@ -48,3 +48,6 @@ pub mod bootstrap;
 
 /// Bounded, explicitly scoped graph transaction adapter.
 pub mod graph_io;
+
+/// Scoped semantic node-reference operations.
+pub mod reference_io;

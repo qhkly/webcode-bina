@@ -4,11 +4,14 @@ use crate::compiler::{HostImports, Import, Program, Ty, Val};
 use binary_core::NodeId;
 use binary_pattern::kernel::{MARKER_STATEMENT, ROLE_OBJECT, ROLE_PREDICATE, ROLE_SUBJECT};
 use binary_storage::{ChangeSetBuilder, CommitInfo, Store};
+use binary_symbol::normalize;
 use std::collections::{BTreeMap, BTreeSet};
 
 type R<T> = Result<T, String>;
 pub(crate) const MAX_HANDLES: usize = 4096;
 pub(crate) const MAX_CALLS: usize = 4096;
+const MAX_NAME_BYTES: usize = 256;
+const MAX_NAME_BINDINGS: usize = 16_384;
 
 /// A dedicated value slot: owner -> slot -> value.
 /// The host grants access to this exact pair; writable is not guest-controlled.
@@ -47,8 +50,42 @@ pub struct ReferenceRun {
     pub handles: Vec<NodeId>,
 }
 
+// An ephemeral view of only the granted identities. The existing symbol
+// codec is authoritative for display-name lookup, never for type checking.
+fn visible_names(store: &Store, handles: &[NodeId]) -> R<BTreeMap<String, BTreeSet<NodeId>>> {
+    let mut remaining = MAX_NAME_BINDINGS;
+    let mut names: BTreeMap<String, BTreeSet<NodeId>> = BTreeMap::new();
+    for &id in handles {
+        let labels = store.symbols().labels_of(id);
+        remaining = remaining
+            .checked_sub(labels.len())
+            .ok_or("name lookup binding budget")?;
+        for label in labels {
+            // Grammar persistence preserves homonyms as qualified labels.
+            // Recover their display name only when the encoded identity agrees.
+            if label.len() > MAX_NAME_BYTES + 21 {
+                continue;
+            }
+            let display = match crate::persist::split_homonym_binding(label) {
+                Some((display, encoded)) if encoded == id => display,
+                Some(_) => continue,
+                None => label.clone(),
+            };
+            if display.len() > MAX_NAME_BYTES || display.chars().any(char::is_control) {
+                continue;
+            }
+            let key = normalize(&display);
+            if !key.is_empty() {
+                names.entry(key).or_default().insert(id);
+            }
+        }
+    }
+    Ok(names)
+}
+
 struct ReferenceEffects {
     handles: Vec<NodeId>,
+    names: BTreeMap<String, BTreeSet<NodeId>>,
     builder: ChangeSetBuilder,
     constructor: Option<Constructor>,
     pending: Option<(NodeId, NodeId)>,
@@ -74,6 +111,30 @@ impl ReferenceEffects {
             .get(&n)
             .copied()
             .ok_or("reference outside invocation authority".into())
+    }
+    fn named(&self, bytes: &[u8], owner: Option<NodeId>) -> R<NodeId> {
+        if bytes.is_empty() || bytes.len() > MAX_NAME_BYTES {
+            return Err("invalid semantic name length".into());
+        }
+        let label = std::str::from_utf8(bytes).map_err(|_| "invalid UTF-8 semantic name")?;
+        if label.chars().any(char::is_control) {
+            return Err("invalid semantic name".into());
+        }
+        let key = normalize(label);
+        let mut candidates = self
+            .names
+            .get(&key)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|id| owner.is_none_or(|n| self.slots.contains_key(&(n, *id))));
+        let first = candidates
+            .next()
+            .ok_or("unknown or ungranted semantic name")?;
+        if candidates.next().is_some() {
+            return Err("ambiguous semantic name in granted scope".into());
+        }
+        Ok(first)
     }
     fn create(&mut self, bytes: &[u8]) -> R<Val> {
         let plan = self
@@ -162,12 +223,13 @@ impl HostImports for ReferenceEffects {
             import.parameters.as_slice(),
             import.returns,
         ) {
-            ("input", [Ty::Int], Ty::Ref) => true,
+            ("input", [Ty::Int], Ty::Ref) | ("named", [Ty::Bytes], Ty::Ref) => true,
             ("create", [Ty::Bytes], Ty::Int | Ty::Ref) => self.constructor.is_some(),
             ("retain", [Ty::Int | Ty::Ref], Ty::Bool) => self.allow_retain,
-            ("get", [Ty::Int, Ty::Int], Ty::Int) | ("get", [Ty::Ref, Ty::Ref], Ty::Ref) => true,
+            ("get", [Ty::Int, Ty::Int], Ty::Int)
+            | ("get", [Ty::Ref, Ty::Ref | Ty::Bytes], Ty::Ref) => true,
             ("set", [Ty::Int, Ty::Int, Ty::Int], Ty::Bool)
-            | ("set", [Ty::Ref, Ty::Ref, Ty::Ref], Ty::Bool) => true,
+            | ("set", [Ty::Ref, Ty::Ref | Ty::Bytes, Ty::Ref], Ty::Bool) => true,
             _ => false,
         }
     }
@@ -183,6 +245,35 @@ impl HostImports for ReferenceEffects {
             };
             return Ok(Val::Ref(self.node(*index)?));
         }
+        if import.name == "named" {
+            let [Val::Bytes(name)] = args else {
+                return Err("invalid name selector".into());
+            };
+            return Ok(Val::Ref(self.named(name.as_slice(), None)?));
+        }
+        // Resolve a field name only in the granted slots of this object.
+        // Never turn a label into a write grant.
+        let resolved;
+        let args = match (import.name.as_str(), args) {
+            ("get", [Val::Ref(owner), Val::Bytes(field)]) => {
+                self.reference_index(*owner)?;
+                resolved = vec![
+                    Val::Ref(*owner),
+                    Val::Ref(self.named(field.as_slice(), Some(*owner))?),
+                ];
+                &resolved[..]
+            }
+            ("set", [Val::Ref(owner), Val::Bytes(field), value]) => {
+                self.reference_index(*owner)?;
+                resolved = vec![
+                    Val::Ref(*owner),
+                    Val::Ref(self.named(field.as_slice(), Some(*owner))?),
+                    value.clone(),
+                ];
+                &resolved[..]
+            }
+            _ => args,
+        };
         // Normalize opaque references to already authorized local selectors.
         // The underlying capability/contract/transaction checks remain shared.
         let normalized: Vec<Val> = args
@@ -355,8 +446,19 @@ pub(crate) fn run_prepared_with_constructor(
     max_writes: usize,
     constructor: Option<Constructor>,
 ) -> R<ReferenceRun> {
+    let names = if program.imports().iter().any(|i| {
+        i.alias == "refs"
+            && (i.name == "named"
+                || (matches!(i.name.as_str(), "get" | "set")
+                    && i.parameters.get(1) == Some(&Ty::Bytes)))
+    }) {
+        visible_names(store, handles)?
+    } else {
+        BTreeMap::new()
+    };
     let mut effects = ReferenceEffects {
         handles: handles.to_vec(),
+        names,
         builder: store.builder(),
         allow_retain: constructor.as_ref().is_some_and(|c| c.scoped),
         pending: None,

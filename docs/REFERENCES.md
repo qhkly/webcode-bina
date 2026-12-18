@@ -227,3 +227,49 @@ exercises construction, function calls, alias mutation and retention.
 Negative tests cover arithmetic, mixed types, invalid input selection,
 wrong field values, and unretained escape; a discarded object leaves the
 checkpoint unchanged.
+
+## Semantic names and scoped field access
+
+The checked reference runtime now resolves granted identities by name.
+For example:
+
+```bina
+import refs.named(name:Bytes)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+fn main()->Ref {
+    let order:Ref=refs.named("order-one");
+    let next:Ref=refs.named("200");
+    let changed:Bool=refs.set(order,"amount",next);
+    refs.get(order,"amount")
+}
+```
+
+The reference frontend lowers quoted UTF-8 literals to the existing
+immutable Bytes representation. No new string type or package encoding
+is required. Quoted literals currently support at most 28 UTF-8 bytes,
+without escapes or control characters; the stricter self-hosted lexer
+does not yet implement this syntax.
+
+Name resolution uses an ephemeral, bounded view of the existing symbol
+codec, restricted to the invocation's authorized identities. Qualified
+homonym bindings preserve ambiguity; name lookup rejects multiple
+visible candidates. Field names resolve only among slots granted for
+the selected object. The lookup reuses existing normalized labels,
+including Chinese aliases, and does not introduce a separate
+persisted name index. Names are convenient selectors, not stable
+identities or authorization. After resolution, operations use the
+same opaque Ref, graph type contracts and transactional overlay as
+before. A later rename may change which name resolves, but does not
+change an already-resolved node's identity.
+
+We chose name-based access instead of a second object model or a
+special property grammar. This reduces manual handle selection while
+keeping the permission and lifetime rules unchanged. The tests verify
+package roundtrip, bilingual aliases, rejection of ambiguous and
+ungranted names, read-only and type checks, and exact equivalence
+between quoted and hexadecimal Bytes literals.
+
+See `examples/order-system/reference-named.bina`. The constructor
+still uses the earlier field/value handle-pair ABI. Native execution
+and the self-hosted frontend still require corresponding support.

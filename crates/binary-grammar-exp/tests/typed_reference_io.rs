@@ -33,6 +33,12 @@ fn fixture_in(mut store: Store, extra: Option<&str>) -> Fixture {
     let text_type = w.intern("Text");
     let handles = ["order-one", "amount", "100", "200", "invalid-text"].map(|n| w.intern(n));
     let [owner, field, old, new, wrong] = handles;
+    w.name(field, "金额");
+    w.name(owner, "订单一");
+    if extra == Some("homonym") {
+        w.name(wrong, "amount");
+        w.name(wrong, "order-one");
+    }
     for (s, p, o) in [
         (owner, vocabulary.instance_of, class),
         (class, vocabulary.has_field, field),
@@ -684,5 +690,172 @@ fn typed_temporary_escape_is_rejected_and_ordinary_release_is_safe() -> Result<(
     assert_eq!(r.value, Val::Bool(true));
     assert!(r.commit.is_none());
     assert_eq!(f.store.export_checkpoint().unwrap(), before);
+    Ok(())
+}
+
+const NAMED: &str = "import refs.named(name:Bytes)->Ref; import refs.get(owner:Ref,field:Bytes)->Ref; import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;";
+
+#[test]
+fn names_and_fields_resolve_to_same_identity_and_commit() -> Result<(), String> {
+    let mut f = fixture(None);
+    let rev = f.store.commits();
+    let [owner, field, _, next, _] = f.handles;
+    let p = compiler::check_source(include_str!(
+        "../../../examples/order-system/reference-named.bina"
+    ))?;
+    let p = compiler::load_compiled_package(&compiler::compile_package(&p)?)?;
+    let r = run_typed_references(
+        &p,
+        &mut f.store,
+        rev,
+        f.vocabulary,
+        &f.handles,
+        &[FieldGrant {
+            owner,
+            field,
+            writable: true,
+        }],
+        2000,
+        4,
+        1,
+    )?;
+    assert_eq!(r.0, Val::Ref(next));
+    assert_eq!(r.1.unwrap().ops, 2);
+    let p = compiler::check_source(&format!(
+        r#"{NAMED} fn main()->Bool{{refs.get(refs.named("订单一"),"金额")==refs.named("200")}}"#
+    ))?;
+    let r = run_typed_references(
+        &p,
+        &mut f.store,
+        rev + 1,
+        f.vocabulary,
+        &f.handles,
+        &[FieldGrant {
+            owner,
+            field,
+            writable: false,
+        }],
+        2000,
+        3,
+        0,
+    )?;
+    assert_eq!(r, (Val::Bool(true), None));
+    Ok(())
+}
+
+#[test]
+fn names_do_not_bypass_scope_type_or_write_permissions() -> Result<(), String> {
+    let mut f = fixture(None);
+    let rev = f.store.commits();
+    let [owner, field, _, _, _] = f.handles;
+    let before = f.store.export_checkpoint().unwrap();
+    for (body, writable, limited) in [
+        (
+            r#"refs.get(refs.named("order-one"),"missing")"#,
+            true,
+            false,
+        ),
+        (
+            r#"let ok:Bool=refs.set(refs.named("order-one"),"amount",refs.named("200"));refs.named("200")"#,
+            false,
+            false,
+        ),
+        (
+            r#"let ok:Bool=refs.set(refs.named("order-one"),"amount",refs.named("invalid-text"));refs.named("200")"#,
+            true,
+            false,
+        ),
+        (r#"refs.named("invalid-text")"#, true, true),
+        ("refs.named(bytes(0xff))", true, false),
+        ("refs.named(bytes(0x1f))", true, false),
+    ] {
+        let p = compiler::check_source(&format!("{NAMED} fn main()->Ref{{{body}}}"))?;
+        let handles = if limited {
+            &f.handles[..4]
+        } else {
+            &f.handles[..]
+        };
+        assert!(
+            run_typed_references(
+                &p,
+                &mut f.store,
+                rev,
+                f.vocabulary,
+                handles,
+                &[FieldGrant {
+                    owner,
+                    field,
+                    writable
+                }],
+                2000,
+                5,
+                1
+            )
+            .is_err(),
+            "{body}"
+        );
+        assert_eq!(f.store.export_checkpoint().unwrap(), before);
+    }
+    Ok(())
+}
+
+#[test]
+fn homonyms_require_scope_disambiguation() -> Result<(), String> {
+    let mut f = fixture(Some("homonym"));
+    let rev = f.store.commits();
+    let [owner, field, old, _, _] = f.handles;
+    let p = compiler::check_source(&format!(
+        r#"{NAMED} fn main()->Ref{{refs.named("order-one")}}"#
+    ))?;
+    assert!(run_typed_references(
+        &p,
+        &mut f.store,
+        rev,
+        f.vocabulary,
+        &f.handles,
+        &[],
+        2000,
+        1,
+        0
+    )
+    .is_err());
+    let p = compiler::check_source(&format!(
+        r#"{NAMED} import refs.input(index:Int)->Ref; fn main()->Ref{{refs.get(refs.input(1),"amount")}}"#
+    ))?;
+    let r = run_typed_references(
+        &p,
+        &mut f.store,
+        rev,
+        f.vocabulary,
+        &f.handles,
+        &[FieldGrant {
+            owner,
+            field,
+            writable: false,
+        }],
+        2000,
+        2,
+        0,
+    )?;
+    assert_eq!(r, (Val::Ref(old), None));
+    Ok(())
+}
+
+#[test]
+fn quoted_text_is_existing_bytes_not_another_type() -> Result<(), String> {
+    let a = compiler::check_source(r#"fn main()->Bytes {"金额"}"#)?;
+    let b = compiler::check_source("fn main()->Bytes {bytes(0xe98791e9a29d)}")?;
+    assert_eq!(a.run()?, b.run()?);
+    assert_eq!(
+        compiler::compile_package(&a)?,
+        compiler::compile_package(&b)?
+    );
+    for bad in [
+        "fn main()->Bytes {\"unclosed}",
+        r#"fn main()->Bytes {"a\n"}"#,
+        r#"fn main()->Bytes {"12345678901234567890123456789"}"#,
+    ] {
+        assert!(compiler::check_source(bad).is_err(), "{bad}");
+    }
     Ok(())
 }

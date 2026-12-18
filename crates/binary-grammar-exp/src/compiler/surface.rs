@@ -966,7 +966,7 @@ impl Parser<'_> {
     }
 }
 pub fn graph(source: &str) -> R<String> {
-    graph_with_predicates(source, |name, a, b| {
+    graph_with_predicates_impl(source, true, |name, a, b| {
         Ok(match name {
             "word" => a.is_ascii_alphanumeric() || a == '_',
             "whitespace" => a.is_whitespace(),
@@ -983,6 +983,14 @@ pub fn graph(source: &str) -> R<String> {
 
 pub(super) fn graph_with_predicates(
     source: &str,
+    predicate: impl FnMut(&str, char, Option<char>) -> R<bool>,
+) -> R<String> {
+    graph_with_predicates_impl(source, false, predicate)
+}
+
+fn graph_with_predicates_impl(
+    source: &str,
+    allow_text: bool,
     mut predicate: impl FnMut(&str, char, Option<char>) -> R<bool>,
 ) -> R<String> {
     if source.len() > 65536 {
@@ -994,7 +1002,23 @@ pub(super) fn graph_with_predicates(
         if predicate("whitespace", c, None)? {
             continue;
         }
-        if predicate("word", c, None)? {
+        if allow_text && c == '"' {
+            // Quoted UTF-8 is lexical sugar for the existing immutable Bytes
+            // literal. Keep the same graph literal size bound, no String type.
+            let mut value = String::new();
+            loop {
+                match it.next() {
+                    Some('"') => break,
+                    Some(x) if !x.is_control() && x != '\\' => {
+                        value.push(x);
+                        if value.len() > 28 { return Err("quoted literal exceeds 28 UTF-8 bytes".into()); }
+                    }
+                    _ => return Err("unterminated or unsupported quoted literal".into()),
+                }
+            }
+            let hex = value.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>();
+            tokens.extend(["bytes".into(), "(".into(), format!("0x{hex}"), ")".into()]);
+        } else if predicate("word", c, None)? {
             let mut t = String::from(c);
             while let Some(&x) = it.peek() {
                 if !predicate("word", x, None)? {

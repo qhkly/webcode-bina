@@ -63,3 +63,46 @@ Next acceptance: derive field contracts from the authoritative graph,
 rather than require a caller to enumerate permitted targets; expose
 semantic property lookup, then extend the same tested reference/lifetime
 semantics to both interpreted and native execution.
+
+## Graph-derived typed fields
+
+The next executable slice uses the existing statement/role/binding graph
+grammar rather than a second persisted schema or dedicated anonymous slot
+format. The application declares ordinary predicate nodes for instance-of,
+has-field and value-type. For example:
+
+```text
+order-one instance-of Order
+Order has-field amount
+amount value-type Amount
+100 instance-of Amount
+200 instance-of Amount
+order-one amount 100
+```
+
+Each line is encoded using the existing unlabeled directed links and role
+binding nodes. A caller identifies the order and the shared field definition,
+not a property-specific internal binding. `inspect_property` returns the
+owner, class, field, expected type and current value under a bounded query
+at a specific revision. `run_typed_references` derives valid targets from
+visible nodes of the declared graph type, and reuses the existing reference
+execution and atomic commit path. The host grants read/write access to the
+owner/field pair rather than enumerating permitted target values. Wrong types,
+ambiguous declarations, absent fields, invalid handles, stale revisions and
+ungranted changes are rejected. Updating the property changes only its object
+binding edge; its owner, shared field definition and other schema facts stay
+unchanged. The test executes a checked package, verifies graph inspection,
+mutation and rollback, and reloads a checkpoint.
+
+This is a strict direct-fact subset, not general inference: statements for
+the inspected subjects must be plain, unshared and unreferenced; no qualified
+facts or historical fact rewriting. Exact nominal type matches only; no
+subtyping, optional fields or schema migration. Runtime handles are still
+integers, the trusted host supplies vocabulary and visible-node capabilities,
+and the query/effect implementation remains Rust-hosted. Next: allocation
+and first-class typed references, explicit durable roots, and native
+execution parity. No new persisted object/schema format is introduced.
+
+```sh
+cargo test -p binary-grammar-exp --test typed_reference_io --test reference_io --test graph_effects
+```

@@ -6,8 +6,8 @@ use binary_storage::{CommitInfo, Store};
 use std::collections::{BTreeMap, BTreeSet};
 
 type R<T> = Result<T, String>;
-const MAX_HANDLES: usize = 4096;
-const MAX_CALLS: usize = 4096;
+pub(crate) const MAX_HANDLES: usize = 4096;
+pub(crate) const MAX_CALLS: usize = 4096;
 
 /// A dedicated value slot: owner -> slot -> value.
 /// The host grants access to this exact pair; writable is not guest-controlled.
@@ -20,11 +20,12 @@ pub struct SlotGrant<'a> {
     pub targets: &'a [NodeId],
 }
 
-struct Slot {
-    initial: NodeId,
-    current: NodeId,
-    writable: bool,
-    targets: BTreeSet<NodeId>,
+pub(crate) struct Slot {
+    pub(crate) binding: NodeId,
+    pub(crate) initial: NodeId,
+    pub(crate) current: NodeId,
+    pub(crate) writable: bool,
+    pub(crate) targets: BTreeSet<NodeId>,
 }
 
 struct ReferenceEffects<'a> {
@@ -160,6 +161,7 @@ pub fn run_references(
         slots.insert(
             (grant.owner, grant.slot),
             Slot {
+                binding: grant.slot,
                 initial: value,
                 current: value,
                 writable: grant.writable,
@@ -167,6 +169,23 @@ pub fn run_references(
             },
         );
     }
+    run_prepared(
+        program, store, handles, ids, slots, slot_ids, max_calls, max_writes,
+    )
+}
+
+/// Execute both the original dedicated-slot and graph-derived property paths
+/// with exactly the same aliasing, authorization and atomic commit rules.
+pub(crate) fn run_prepared(
+    program: &Program,
+    store: &mut Store,
+    handles: &[NodeId],
+    ids: BTreeMap<NodeId, i64>,
+    slots: BTreeMap<(NodeId, NodeId), Slot>,
+    slot_ids: BTreeSet<NodeId>,
+    max_calls: usize,
+    max_writes: usize,
+) -> R<(Val, Option<CommitInfo>)> {
     let mut effects = ReferenceEffects {
         handles,
         ids,
@@ -177,11 +196,11 @@ pub fn run_references(
     };
     let value = program.run_with_host(&mut effects)?;
     let mut builder = store.builder();
-    for ((_, slot), field) in effects.slots {
+    for field in effects.slots.into_values() {
         if field.initial != field.current {
             builder
-                .disconnect(slot, field.initial)
-                .connect(slot, field.current);
+                .disconnect(field.binding, field.initial)
+                .connect(field.binding, field.current);
         }
     }
     let commit = if builder.is_empty() {

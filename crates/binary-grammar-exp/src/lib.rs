@@ -51,3 +51,6 @@ pub mod graph_io;
 
 /// Scoped semantic node-reference operations.
 pub mod reference_io;
+
+/// Graph-derived typed property access.
+pub mod typed_reference_io;

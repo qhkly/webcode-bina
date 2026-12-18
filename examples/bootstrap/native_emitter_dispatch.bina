@@ -1,3 +1,5 @@
+import output.package_batch(records:Bytes)->Bytes;
+import output.package_record(kind:Int,data:Bytes)->Bytes;
 import driver.emit_export_begin(p:Bytes,id:Int)->Bytes;
 import driver.emit_export_scan(p:Bytes,h:Bytes,s:Bytes,previous:Bytes)->Bytes;
 import driver.emit_export_lower(p:Bytes,scan:Bytes,previous:Bytes)->Bytes;
@@ -194,7 +196,9 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
         let id:Int=byte_at(op,1);
         let arena:Int=byte_at(op,2);
         if arena>1 {bytes(0x)}else{
-            if k==6 {bytes(0x42454d495434)}else{
+            if k==6 {bytes(0x42454d495435)}else{
+            if k==11 {output.package_batch(a)}else{
+            if k==12 {if byte_len(b)==1 {output.package_record(byte_at(b,0),a)}else{bytes(0x)}}else{
             if k==10 {resolve_symbol(a,b)}else{
             if k==8 {allocate(a,b)}else{
             if k==9 {reachable(a,b)}else{
@@ -218,4 +222,6 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
     }
     }
 }
+    }
+    }
 fn main()->Int{0}

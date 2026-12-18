@@ -162,19 +162,30 @@ impl Writer {
 // A semantic record stream, not preencoded BINAIR01 bytes. Bina decides
 // tags, lengths, endian order, signature and name layouts. The host only
 // supplies typed payloads and traverses the existing structural IR.
-struct BinaWriter<'a> {
+enum RecordPolicy<'a, 'b> {
+    Checked(&'a super::Program),
+    Native(&'a mut super::LinkPolicy<'b>),
+}
+struct BinaWriter<'a, 'b> {
     bytes: Vec<u8>,
-    policy: &'a super::Program,
+    policy: RecordPolicy<'a, 'b>,
     batch: Option<Vec<u8>>,
 }
-impl BinaWriter<'_> {
+impl BinaWriter<'_, '_> {
     fn flush(&mut self) -> R<()> {
         let Some(batch) = self.batch.as_mut() else { return Ok(()); };
         if batch.is_empty() { return Ok(()); }
-        let result = self.policy.call_export("package_batch", &[
-            Val::Bytes(super::Bytes::new(batch.as_slice())?),
-        ])?;
-        let Val::Bytes(result) = result else { return Err("invalid Bina package batch".into()); };
+        let result = match &mut self.policy {
+            RecordPolicy::Checked(policy) => {
+                let result = policy.call_export("package_batch", &[
+                    Val::Bytes(super::Bytes::new(batch.as_slice())?),
+                ])?;
+                let Val::Bytes(result) = result else { return Err("invalid Bina package batch".into()); };
+                result.as_slice().to_vec()
+            }
+            RecordPolicy::Native(policy) => policy(11, batch, &[])?
+                .ok_or("missing native package batch writer")?,
+        };
         let Some((&1, payload)) = result.as_slice().split_first() else {
             return Err("Bina package batch rejected".into());
         };
@@ -200,10 +211,17 @@ impl BinaWriter<'_> {
             return Ok(());
         }
         self.flush()?;
-        let result = self.policy.call_export("package_record", &[
-            Val::Int(kind), Val::Bytes(super::Bytes::new(data)?),
-        ])?;
-        let Val::Bytes(result) = result else { return Err("invalid Bina package record".into()); };
+        let result = match &mut self.policy {
+            RecordPolicy::Checked(policy) => {
+                let result = policy.call_export("package_record", &[
+                    Val::Int(kind), Val::Bytes(super::Bytes::new(data)?),
+                ])?;
+                let Val::Bytes(result) = result else { return Err("invalid Bina package record".into()); };
+                result.as_slice().to_vec()
+            }
+            RecordPolicy::Native(policy) => policy(12, data, &[kind as u8])?
+                .ok_or("missing native package record writer")?,
+        };
         if result.as_slice().is_empty() && !(kind == 7 && data.is_empty()) {
             return Err("Bina package record rejected".into());
         }
@@ -290,10 +308,21 @@ impl BinaWriter<'_> {
                 edges.extend_from_slice(&index.to_be_bytes());
                 nodes.push(Some((child,depth+1)));
             }
-            let next = self.policy.call_export("package_walk", &[
-                Val::Bytes(pending), Val::Bytes(super::Bytes::new(&edges)?),
-            ])?;
-            let Val::Bytes(next) = next else { return Err("invalid Bina traversal result".into()); };
+            let next = match &mut self.policy {
+                RecordPolicy::Checked(policy) => {
+                    let next = policy.call_export("package_walk", &[
+                        Val::Bytes(pending), Val::Bytes(super::Bytes::new(&edges)?),
+                    ])?;
+                    let Val::Bytes(next) = next else { return Err("invalid Bina traversal result".into()); };
+                    next
+                }
+                // Keep traversal local to avoid one process per expression.
+                // Native Bina owns the record bytes, not yet the walk.
+                RecordPolicy::Native(_) => {
+                    edges.extend_from_slice(&pending.as_slice()[4..]);
+                    super::Bytes::new(&edges)?
+                }
+            };
             if next.as_slice().len() != remaining*4 { return Err("invalid Bina traversal state".into()); }
             pending = next;
         }
@@ -309,7 +338,14 @@ fn write_with_bina(p: &Executable, policy: &super::Program) -> R<Vec<u8>> {
         return Err("Bina package traversal unavailable".into());
     }
     let batch = policy.exports().iter().any(|f| f.name == "package_batch").then(Vec::new);
-    let mut w = BinaWriter { bytes: Vec::new(), policy, batch };
+    write_records(p, BinaWriter { bytes: Vec::new(), policy: RecordPolicy::Checked(policy), batch })
+}
+fn write_with_native(p: &Executable, policy: &mut super::LinkPolicy<'_>) -> R<Vec<u8>> {
+    write_records(p, BinaWriter {
+        bytes: Vec::new(), policy: RecordPolicy::Native(policy), batch: Some(Vec::new()),
+    })
+}
+fn write_records(p: &Executable, mut w: BinaWriter<'_, '_>) -> R<Vec<u8>> {
     let mut header = Vec::new();
     for n in [p.functions.len(),p.imports.len(),p.exports.len()] {
         header.extend_from_slice(&u32::try_from(n).map_err(|_| "IR count overflow")?.to_be_bytes());
@@ -433,7 +469,7 @@ pub(super) fn encode_with_ids(p: &Executable, policy: Option<&super::Program>) -
     encode_with_policies(p,policy,None)
 }
 pub(super) fn encode_with_policies(p: &Executable, policy: Option<&super::Program>, writer: Option<&super::Program>) -> R<Vec<u8>> {
-    encode_inner(p, policy, writer, None)
+    encode_inner(p, policy, writer, None, None)
 }
 
 pub(super) fn encode_with_link_ids(p: &Executable, policy: &mut super::LinkPolicy<'_>) -> R<Vec<u8>> {
@@ -456,10 +492,15 @@ pub(super) fn encode_with_link_ids(p: &Executable, policy: &mut super::LinkPolic
             return Err("invalid native canonical identity allocation".into());
         }
     }
-    encode_inner(p, None, None, Some(ids))
+    let writer = match policy(11, &[], &[])? {
+        None => None,
+        Some(reply) if reply == [1] => Some(policy),
+        Some(_) => return Err("invalid native package writer probe".into()),
+    };
+    encode_inner(p, None, None, Some(ids), writer)
 }
 
-fn encode_inner(p: &Executable, policy: Option<&super::Program>, writer: Option<&super::Program>, native_ids: Option<BTreeMap<NodeId, NodeId>>) -> R<Vec<u8>> {
+fn encode_inner(p: &Executable, policy: Option<&super::Program>, writer: Option<&super::Program>, native_ids: Option<BTreeMap<NodeId, NodeId>>, native_writer: Option<&mut super::LinkPolicy<'_>>) -> R<Vec<u8>> {
     if p.functions.len() + p.imports.len() > MAX_FUNCTIONS {
         return Err("IR function limit".into());
     }
@@ -501,6 +542,7 @@ fn encode_inner(p: &Executable, policy: Option<&super::Program>, writer: Option<
     }
     for id in p.exports.values_mut() { *id = globals.step(1,*id)?; }
     if let Some(writer) = writer { return write_with_bina(&p,writer); }
+    if let Some(writer) = native_writer { return write_with_native(&p, writer); }
     let mut w = Writer(COMPILED_MAGIC.to_vec());
     w.u32(p.functions.len())?;
     w.u32(p.imports.len())?;
@@ -882,6 +924,7 @@ mod native_identity_tests {
                     };
                     Ok(Some(bytes.as_slice().to_vec()))
                 }
+                11 => Ok(None),
                 _ => Err("unexpected operation".into()),
             }
         };
@@ -889,6 +932,60 @@ mod native_identity_tests {
         assert_eq!(calls, 1);
         assert_eq!(expected, actual);
         assert_eq!(super::super::load_compiled_package(&actual)?.call_export("answer", &[])?, Val::Int(42));
+        Ok(())
+    }
+
+    #[test]
+    fn native_record_writer_is_used_and_fails_closed() -> R<()> {
+        let small = super::super::check_source("pub fn answer()->Bytes{bytes(0xab)} fn main()->Int{0}")?;
+        let mut expected = super::super::compile_package(&small)?;
+        // Construct a large literal via the validated binary format; the
+        // surface lexer bounds a single hex token.
+        let literal = [7,1,0,0,0,0xab];
+        let pos = expected.windows(literal.len()).position(|w| w == literal)
+            .ok_or("missing fixture literal")?;
+        let replacement = [&[7][..], &1024u32.to_le_bytes(), &vec![0xab;1024]].concat();
+        expected.splice(pos..pos+literal.len(), replacement);
+        let program = super::super::load_compiled_package(&expected)?;
+        assert_eq!(super::super::compile_package(&program)?, expected);
+        let writer = super::super::check_source(include_str!("../../../../examples/bootstrap/package_writer.bina"))?;
+        let mut batch_calls = 0;
+        let mut record_calls = 0;
+        let mut invoke = |op, a: &[u8], b: &[u8]| -> R<Option<Vec<u8>>> {
+            let (name,args) = match op {
+                8 => return Ok(Some(a.chunks_exact(8).enumerate().flat_map(|(i,id)| {
+                    [id, &(i as u64+1).to_le_bytes()].concat()
+                }).collect())),
+                11 => {
+                    if !a.is_empty() { batch_calls += 1; }
+                    ("package_batch",vec![Val::Bytes(Bytes::new(a)?)])
+                }
+                12 => {
+                    record_calls += 1;
+                    ("package_record",vec![Val::Int(i64::from(b[0])),Val::Bytes(Bytes::new(a)?)])
+                }
+                _ => return Err("unexpected operation".into()),
+            };
+            let Val::Bytes(result) = writer.call_export(name,&args)? else {
+                return Err("expected writer bytes".into());
+            };
+            Ok(Some(result.as_slice().to_vec()))
+        };
+        assert_eq!(encode_with_link_ids(&program.0,&mut invoke)?,expected);
+        assert!(batch_calls >= 2);
+        assert_eq!(record_calls,1);
+
+        let mut bad = |op, a: &[u8], _: &[u8]| -> R<Option<Vec<u8>>> {
+            match op {
+                8 => Ok(Some(a.chunks_exact(8).enumerate().flat_map(|(i,id)| {
+                    [id, &(i as u64+1).to_le_bytes()].concat()
+                }).collect())),
+                11 if a.is_empty() => Ok(Some(vec![1])),
+                11 => Ok(Some(vec![1])), // success marker with missing records
+                _ => Ok(None),
+            }
+        };
+        assert!(encode_with_link_ids(&program.0,&mut bad).is_err());
         Ok(())
     }
 

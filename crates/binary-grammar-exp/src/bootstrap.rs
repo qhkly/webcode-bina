@@ -551,7 +551,7 @@ fn package_native_pipeline(
     code: &[u8],
     output: &Path,
 ) -> R<()> {
-    let unit = link_native_controller(store, lock, scratch, code, "compile_pipeline", None)?;
+    let unit = link_native_controller(store, lock, scratch, code, "compile_pipeline", None, None)?;
     use crate::native_image::{self, Entry};
     let machine = emitter.emit(&unit, "compile_pipeline", true)?;
     let image = native_image::encode(&[Entry {
@@ -601,6 +601,7 @@ fn link_native_controller(
     code: &[u8],
     entry: &str,
     relocator: Option<&crate::native_compiler::StandaloneEmitter>,
+    output_module: Option<&[u8]>,
 ) -> R<Vec<u8>> {
     use crate::packages::LockedPackage;
     let controller = if entry == "compile_pipeline" {
@@ -628,18 +629,37 @@ fn link_native_controller(
         .roots
         .insert("app".into(), controller.into())
         .ok_or("missing compiler root")?;
+    let mut dependencies = std::collections::BTreeMap::from([("driver".into(), driver)]);
+    if let Some(output) = output_module {
+        let artifact = temp.0.join("package-writer.bpk");
+        packages::write_new(&artifact, output).map_err(|e| e.to_string())?;
+        let sha256 = linked_store.publish(&artifact)?;
+        let name = "standalone_output".to_owned();
+        if lock.packages.contains_key(&name) {
+            return Err("duplicate standalone package writer".into());
+        }
+        lock.packages.insert(name.clone(), LockedPackage {
+            name: name.clone(), version: "1.0.0".into(), sha256,
+            dependencies: Default::default(),
+        });
+        dependencies.insert("output".into(), name);
+    }
     lock.packages.insert(
         controller.into(),
         LockedPackage {
             name: controller.into(),
             version: "1.0.0".into(),
             sha256: hash,
-            dependencies: [("driver".into(), driver)].into_iter().collect(),
+            dependencies,
         },
     );
     if let Some(emitter)=relocator {
         let extended=emitter.supports_link_graph()?;
-        let mut policy=|op,a:&[u8],b:&[u8]|emitter.link_operation(op,a,b,extended);
+        let native_writer = emitter.supports_package_writer()?;
+        let mut policy=|op,a:&[u8],b:&[u8]| {
+            if op >= 11 && !native_writer { return Ok(None); }
+            emitter.link_operation(op,a,b,extended)
+        };
         let linked=linked_store.link_relocated(&lock,None,"app",&mut policy)?;
         compiler::native_export_unit_with_policy(linked,entry,if extended{Some(&mut policy)}else{None})
     }else{
@@ -673,8 +693,15 @@ pub fn build_standalone_emitter(
             &scratch_dir,
             source(controller_source)?.as_bytes(),
         )?;
-        compiler::load_compiled_package(&code)?;
-        let unit = link_native_controller(&store, lock, scratch, &code, "emit_stage", None)?;
+        let dispatch = compiler::load_compiled_package(&code)?;
+        let output_module = if dispatch.imports().iter().any(|i| i.alias == "output") {
+            Some(call_standalone(
+                &fs::canonicalize(compiler_executable).map_err(|e| e.to_string())?,
+                &scratch_dir,
+                source(&controller_source.with_file_name("package_writer.bina"))?.as_bytes(),
+            )?)
+        } else { None };
+        let unit = link_native_controller(&store, lock, scratch, &code, "emit_stage", None, output_module.as_deref())?;
         let machine = emitter.emit(&unit, "emit_stage", true)?;
         let image = native_image::encode(&[Entry {
             arity: 5,
@@ -804,7 +831,7 @@ fn rebuild_native_units(
         distribution("emitter", emitter_sources(sources)?, EMITTER_DEPS)?;
     let controller = compile(&source(&sources.join("compile_pipeline.bina"))?)?;
     let compiler_unit =
-        link_native_controller(&store, lock, scratch, &controller, "compile_pipeline", relocator)?;
+        link_native_controller(&store, lock, scratch, &controller, "compile_pipeline", relocator, None)?;
     let emitter_unit = if include_emitter_dispatch {
         let dispatch = compile(&source(&sources.join("native_emitter_dispatch.bina"))?)?;
         Some(link_native_controller(
@@ -814,6 +841,7 @@ fn rebuild_native_units(
             &dispatch,
             "emit_stage",
             relocator,
+            Some(&compile(&source(&sources.join("package_writer.bina"))?)?),
         )?)
     } else {
         None

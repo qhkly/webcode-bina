@@ -1904,7 +1904,7 @@ to preserve interpreter fuel bounds. The existing checked writer uses this
 interface when present, flushes before larger records, and retains the
 single-record path for older policies and large byte literals. Structural
 package validation remains mandatory. This prepares a transport suitable
-for a native process boundary; the standalone linker does not yet use it.
+for a native process boundary, subsequently connected in BEMIT5 below.
 
 ### Canonical identity allocation after native reachability
 
@@ -1916,3 +1916,20 @@ duplicate mappings fail closed; legacy emitters retain the reference path.
 The encoder still normalizes lexical identities and serializes the IR in
 Rust. A regression test exercises the Bina allocator source, sparse
 function identities, byte-identical output and a callable result of 42.
+
+### Native linked package serialization (BEMIT5)
+
+The standalone emitter links the existing Bina package writer as a private
+dependency, compiled by the previous standalone compiler. It exposes
+operation 11 (the bounded semantic record batch, including an empty probe)
+and 12 (one record, including large byte literals). The checked linked
+export encoder uses both operations for its actual canonical package
+output when the previous emitter advertises BEMIT5; earlier emitters
+retain their compatible Rust serialization path. Bina owns header,
+signature, identity, name and expression record byte layout. Rust still
+traverses the typed IR, normalizes lexical IDs, batches records, validates
+the result and manages package storage and executable assembly. No
+complete host independence is claimed. The pair-rebuild test exercises
+native operations directly, rejects malformed frames, and verifies
+byte-identical compiler/emitter generations after removal of earlier
+generations.

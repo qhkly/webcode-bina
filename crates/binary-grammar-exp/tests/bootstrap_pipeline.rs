@@ -219,7 +219,15 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         assert!(r.status.success());
         r.stdout
     };
-    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT4");
+    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT5");
+    let frame = [4,0,8,0,0,0,0,0,0,0,42,12,0,0];
+    assert_eq!(invoke([11,0,0], &[&frame]), [1,0,42,0,0,0,0,0,0,0,6]);
+    assert!(invoke([11,0,0], &[&frame[..frame.len()-1]]).is_empty());
+    assert_eq!(invoke([12,0,0], &[&42i64.to_be_bytes(), &[4]]), [0,42,0,0,0,0,0,0,0]);
+    assert!(invoke([12,0,0], &[&[0], &[4]]).is_empty());
+    assert_eq!(invoke([11,0,0], &[]), [1]);
+    let large = vec![0xab;1024];
+    assert_eq!(invoke([12,0,0], &[&large, &[7]]), large);
     let ids = [10u64.to_le_bytes(), 90u64.to_le_bytes()].concat();
     let expected = [
         10u64.to_le_bytes(),

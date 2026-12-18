@@ -926,7 +926,7 @@ impl StandaloneEmitter {
 
     pub(crate) fn supports_relocation(&self) -> R<bool> {
         match self.invoke([6, 0, 0], &[])?.as_slice() {
-            b"BEMIT3" | b"BEMIT4" => Ok(true),
+            b"BEMIT3" | b"BEMIT4" | b"BEMIT5" => Ok(true),
             b"BEMIT2" | b"" => Ok(false),
             _ => Err("unsupported standalone emitter protocol".into()),
         }
@@ -934,8 +934,16 @@ impl StandaloneEmitter {
 
     pub(crate) fn supports_link_graph(&self) -> R<bool> {
         match self.invoke([6, 0, 0], &[])?.as_slice() {
-            b"BEMIT4" => Ok(true),
+            b"BEMIT4" | b"BEMIT5" => Ok(true),
             b"BEMIT3" | b"BEMIT2" | b"" => Ok(false),
+            _ => Err("unsupported standalone emitter protocol".into()),
+        }
+    }
+
+    pub(crate) fn supports_package_writer(&self) -> R<bool> {
+        match self.invoke([6, 0, 0], &[])?.as_slice() {
+            b"BEMIT5" => Ok(true),
+            b"BEMIT4" | b"BEMIT3" | b"BEMIT2" | b"" => Ok(false),
             _ => Err("unsupported standalone emitter protocol".into()),
         }
     }
@@ -965,7 +973,7 @@ impl StandaloneEmitter {
         if version.is_empty() {
             return self.emit_legacy(package, name, compiler_arena);
         }
-        if version != b"BEMIT2" && version != b"BEMIT3" && version != b"BEMIT4" {
+        if version != b"BEMIT2" && version != b"BEMIT3" && version != b"BEMIT4" && version != b"BEMIT5" {
             return Err("unsupported standalone emitter protocol".into());
         }
         let (id, signature, count) = compiler::arm64_export_request(package, name, true)?;

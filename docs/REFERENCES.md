@@ -215,8 +215,8 @@ This reuses the existing type checker and interpreter rather than adding
 a parallel reference language. The reference type is not a second object
 store and does not introduce GC. The checked package format adds type
 tag 3; previous type tags remain unchanged. The self-hosted strict type
-policy and native execution do not yet implement this type; unsupported
-native execution is rejected rather than treating references as integers.
+policy and package compiler now implement this type (see below); native
+reference execution is still rejected rather than treating references as integers.
 The constructor byte-pair ABI and explicit input selection are transitional;
 class-specific static reference types and ergonomic field/constructor
 syntax remain open. The host must respect the invocation authority and
@@ -299,3 +299,27 @@ Tests compare the complete persisted checkpoint against legacy
 construction, test name ambiguity scoped to the constructor class,
 multi-field order independence, invalid types, permissions and rollback.
 The native and strict self-hosted paths still lack the reference effects ABI.
+
+## Self-hosted compiler support for Ref
+
+The strict Bina type policy and package writer now support the same
+reference tag 3 as the checked host frontend. The standalone Bina
+compiler recognizes Ref in signatures, imports, locals, return types,
+branches and loop state. Identity equality is supported; arithmetic,
+ordering and conversion from Int remain rejected. The lowering stack's
+internal call marker now uses 255 rather than colliding with the Ref
+type tag. Existing Int, Bool and Bytes package encodings are unchanged.
+
+This reuses the existing scanner, parser, type policy, lowering and
+writer; no parallel compiler or object representation is introduced.
+Tests compare packages byte-for-byte against the seed compiler,
+including the typed order example, reject invalid reference programs,
+and rebuild the standalone compiler for three byte-identical
+generations. The third-generation native compiler compiles the typed
+order example after the earlier executables have been deleted.
+
+The output is a checked package, not native execution of Ref effects.
+The standalone compiler still uses the existing hexadecimal Bytes
+literal spelling; quoted text and native reference-effect execution
+remain open. The hosted transaction/authority adapter is still required
+to execute graph mutations.

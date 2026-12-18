@@ -1107,3 +1107,36 @@ fn direct_compiler_three_generations() -> Result<(),String> {
     std::fs::remove_dir_all(dir).unwrap();
     Ok(())
 }
+
+#[test]
+fn direct_reference_types_match_seed_packages() -> Result<(),String> {
+    let (p,dir)=linked();
+    let restored=compiler::load_compiled_package(&compiler::compile_package(&p)?)?;
+    for policy in [&p,&restored] {
+        for source in [
+            include_str!("../../../examples/order-system/reference-typed.bina"),
+            "pub fn same(a:Ref,b:Ref)->Bool{a==b} fn main()->Int{42}",
+            "import env.get()->Ref; fn id(x:Ref)->Ref{let y:Ref=x;y} fn main()->Bool{id(env.get())==env.get()}",
+            "import env.get()->Ref; fn main()->Ref{while x:Ref=env.get();false{x}}",
+            "import env.get()->Ref; fn main()->Ref{if true{env.get()}else{env.get()}}",
+        ] {
+            let expected=compiler::compile_package(&compiler::check_source(source)?)?;
+            let actual=compiler::compile_source_direct(policy,source)?;
+            assert_eq!(actual,expected,"{source}");
+            assert_eq!(compiler::compile_package(&compiler::load_compiled_package(&actual)?)?,actual);
+        }
+        for source in [
+            "fn main()->Ref{1}",
+            "import env.get()->Ref; fn main()->Int{env.get()+1}",
+            "import env.get()->Ref; fn main()->Bool{env.get()==1}",
+            "import env.get()->Ref; fn main()->Bool{env.get()<env.get()}",
+            "import env.get()->Ref; fn main()->Ref{let x:Ref=1;env.get()}",
+            "import env.get()->Ref; fn f(x:Ref)->Ref{x} fn main()->Ref{f(1)}",
+        ] {
+            assert!(compiler::check_source(source).is_err(),"{source}");
+            assert!(compiler::compile_source_direct(policy,source).is_err(),"{source}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    Ok(())
+}

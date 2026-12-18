@@ -118,7 +118,7 @@ fn slice_end(s: Bytes,i: Int) -> Bytes {
                 let base: Bytes = rest(a);
                 if byte_len(base) < 3 { bytes(0x) } else {
                     let t: Int = types.result_type(4,byte_push(byte_push(byte_push(bytes(0x),ty(a)),ty(b)),ty(s)),bytes(0x));
-                    if t < 0 || ty(base) != 3 || ir(base) != word(i) { bytes(0x) } else {
+                    if t < 0 || ty(base) != 255 || ir(base) != word(i) { bytes(0x) } else {
                         push(rest(base),t,byte_concat(output.package_record(15,bytes(0x)),byte_concat(ir(a),byte_concat(ir(b),ir(s)))))
                     }
                 }
@@ -130,7 +130,7 @@ fn lower_record(src: Bytes,table: Bytes,s: Bytes,k: Int,i: Int) -> Bytes {
     if i*9 >= byte_len(table) { bytes(0x) } else {
         let c: Int = byte_at(table,i*9);
         if k == 6 && c == 66 { bytes_literal(src,table,s,i) } else {
-        if k == 1 && c == 83 { push(s,3,word(i)) } else {
+        if k == 1 && c == 83 { push(s,255,word(i)) } else {
         if k == 4 && c == 83 { slice_end(s,i) } else {
         if k == 2 && c == 44 { if calls.comma_ok(table,s,i) { s } else { bytes(0x) } } else {
         if k == 5 && c == 45 || k == 0 && c == 76 {
@@ -176,7 +176,7 @@ fn activate(table: Bytes, i: Int, next: Int, env: Bytes, stack: Bytes) -> Bytes 
     if byte_len(stack) < 3 || i*9+45 > byte_len(table) { bytes(0x) } else {
         let c: Int = byte_at(table,i*9);
         let t: Int = byte_at(table,(i+3)*9)-88;
-        if (c == 68 || c == 74) && byte_at(table,(i+1)*9) == 86 && t >= 0 && t <= 2 && ty(stack) == t {
+        if (c == 68 || c == 74) && byte_at(table,(i+1)*9) == 86 && t >= 0 && t <= 3 && ty(stack) == t {
             let frame: Bytes = byte_concat(byte_concat(word(i),span(table,i+1)),
                 byte_concat(word(next),byte_push(word(byte_len(stack)),t)));
             state(next+1,byte_concat(env,frame),stack)
@@ -224,7 +224,7 @@ fn event(src: Bytes,table: Bytes,globals: Bytes,s: Bytes,k: Int,i: Int) -> Bytes
         let env: Bytes = byte_slice(s,4,end);
         let stack: Bytes = byte_slice(s,end,byte_len(s));
         let c: Int = byte_at(table,i*9);
-        if k == 1 && (c == 86 || c == 81) { state(next,env,push(stack,3,word(i))) } else {
+        if k == 1 && (c == 86 || c == 81) { state(next,env,push(stack,255,word(i))) } else {
         if k == 4 && (c == 86 || c == 81) {
             let out: Bytes = calls.call_finish(src,table,globals,stack,i);
             if byte_len(out) == 0 { out } else { state(next,env,out) }
@@ -260,7 +260,7 @@ pub fn lower_result(r: Bytes,expected: Int,params: Bytes) -> Bytes {
     }
 }
 pub fn lower_expression(table: Bytes,ast: Bytes,expected: Int,src: Bytes,params: Bytes,globals: Bytes) -> Bytes {
-    if byte_len(table) == 0 || byte_len(ast) < 4 || byte_at(ast,0) != 2 || expected < 0 || expected > 2 { bytes(0x) } else {
+    if byte_len(table) == 0 || byte_len(ast) < 4 || byte_at(ast,0) != 2 || expected < 0 || expected > 3 { bytes(0x) } else {
         let r: Bytes = while s: Bytes = lower_resume(table,ast,src,params,globals,bytes(0x));
             byte_len(s) > 0 && read16(s,0) < byte_len(ast) { lower_resume(table,ast,src,params,globals,s) };
         lower_result(r,expected,params)

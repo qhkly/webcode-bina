@@ -92,6 +92,10 @@ fn standalone_pipeline_rebuilds_two_generations() -> Result<(), String> {
         compile(&source),
         compiler::compile_package(&compiler::check_source(&source)?)?
     );
+    let refs=include_str!("../../../examples/order-system/reference-typed.bina");
+    assert_eq!(compile(refs),compiler::compile_package(&compiler::check_source(refs)?)?);
+    assert!(compile("import env.get()->Ref; fn main()->Int{env.get()+1}").is_empty());
+    assert!(compile("fn main()->Ref{1}").is_empty());
     assert!(compile("fn main()->Int{unknown}").is_empty());
     Ok(())
 }

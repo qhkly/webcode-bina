@@ -18,6 +18,9 @@ fn package_record_layout_and_boundaries() -> Result<(), String> {
         assert_eq!(record(policy,2,b"a_1")?,b"\x03a_1");
         assert_eq!(record(policy,3,&[0,1,2])?,[2,0,1,2]);
         assert_eq!(record(policy,3,&[2])?,[0,2]);
+        assert_eq!(record(policy,3,&[3,3])?,[1,3,3]);
+        assert_eq!(record(policy,8,&[0,0,0,0,0,0,0,1,3])?,[2,1,0,0,0,0,0,0,0,3]);
+        assert_eq!(record(policy,9,&[0,0,0,0,0,0,0,1,3,1])?,[3,1,0,0,0,0,0,0,0,3,1]);
         for n in [i64::MIN,-1,0,42,i64::MAX] {
             let mut expected = vec![0];
             expected.extend_from_slice(&n.to_le_bytes());
@@ -33,7 +36,7 @@ fn package_record_layout_and_boundaries() -> Result<(), String> {
         assert_eq!(record(policy,14,&1u64.to_be_bytes())?,[9,1,0,0,0,0,0,0,0]);
         for op in 5..=18 { assert_eq!(record(policy,11,&[op])?,[5,op-5]); }
         for (k,tag) in [(12,6),(13,8),(15,10)] { assert_eq!(record(policy,k,&[])?,[tag]); }
-        for (k,d) in [(0,&[0;11][..]),(1,&[0;8]),(2,b"0bad"),(2,b"a!"),(2,b""),(3,&[3]),(3,&[0;34]),(4,&[0;7]),(5,&[2]),(6,&[0;3]),(8,&[0;9]),(9,&[0,0,0,0,0,0,0,1,2,33]),(10,&[0;8]),(11,&[4]),(11,&[19]),(12,&[0]),(16,&[])] {
+        for (k,d) in [(0,&[0;11][..]),(1,&[0;8]),(2,b"0bad"),(2,b"a!"),(2,b""),(3,&[4]),(3,&[0;34]),(4,&[0;7]),(5,&[2]),(6,&[0;3]),(8,&[0;9]),(9,&[0,0,0,0,0,0,0,1,2,33]),(10,&[0;8]),(11,&[4]),(11,&[19]),(12,&[0]),(16,&[])] {
             assert!(record(policy,k,d)?.is_empty(),"kind {k}");
         }
         assert_eq!(record(policy,2,&vec![b'a';128])?.len(),129);
@@ -57,6 +60,7 @@ fn bina_writer_generates_actual_executable_packages() -> Result<(), String> {
             "fn main()->Int{let x:Int=7;while x:Int=x;x<9{x+1}}",
             "fn main()->Bytes{byte_slice(byte_concat(bytes(0x01),bytes(0x0203)),1,3)}",
             IDS, WRITER,
+            include_str!("../../../examples/order-system/reference-typed.bina"),
             include_str!("../../../examples/bootstrap/type_rules.bina"),
             include_str!("../../../examples/bootstrap/parser_stream.bina"),
             include_str!("../../../examples/bootstrap/graph_emit.bina"),

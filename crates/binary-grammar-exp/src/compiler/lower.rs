@@ -86,7 +86,6 @@ impl<'a> Lower<'a> {
     }
     fn type_rule(&mut self, rule: i64, actual: &[Ty], expected: &[Ty], reference: impl FnOnce() -> bool) -> R<bool> {
         let Some(policy) = self.type_policy else { return Ok(reference()); };
-        if actual.contains(&Ty::Ref) || expected.contains(&Ty::Ref) { return Err("Bina type policy does not yet support Ref".into()); }
         match policy.call_export("type_rule", &[
             Val::Int(rule), Val::Bytes(Self::encode_types(actual)?), Val::Bytes(Self::encode_types(expected)?),
         ])? {
@@ -96,7 +95,6 @@ impl<'a> Lower<'a> {
     }
     fn typed(&mut self, expr: Expr, rule: i64, actual: &[Ty], expected: &[Ty]) -> R<TypedExpr> {
         let ty = if let Some(policy) = self.type_policy {
-            if actual.contains(&Ty::Ref) || expected.contains(&Ty::Ref) { return Err("Bina type policy does not yet support Ref".into()); }
             let result = policy.call_export("result_type", &[
                 Val::Int(rule), Val::Bytes(Self::encode_types(actual)?), Val::Bytes(Self::encode_types(expected)?),
             ])?;
@@ -105,6 +103,7 @@ impl<'a> Lower<'a> {
                 Val::Int(0) => Ty::Int,
                 Val::Int(1) => Ty::Bool,
                 Val::Int(2) => Ty::Bytes,
+                Val::Int(3) => Ty::Ref,
                 _ => return Err("invalid Bina result type".into()),
             }
         } else { expr.ty() };

@@ -1833,3 +1833,16 @@ older emitters retain the previous compatibility path. Regression tests
 check the 65536 ID boundary, incompatible signatures, duplicate symbols,
 truncated tables, reversed edges and disconnected cycles, as well as
 byte-identical compiler/emitter binaries across three generations.
+
+### Reference type support
+
+The Bina type-policy, package-writer and standalone compiler stages
+now share the existing checked package reference tag 3. The standalone
+compiler can emit a checked package for a program importing the typed
+reference capabilities, without invoking the Rust seed compiler for
+that source. The third-generation native compiler is tested on
+`examples/order-system/reference-typed.bina` and must produce the same
+bytes as the seed; invalid scalar/reference combinations are rejected.
+See [reference semantics](REFERENCES.md#self-hosted-compiler-support-for-ref).
+Native execution of reference effects and standalone quoted-text
+lexing are separate remaining milestones.

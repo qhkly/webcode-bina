@@ -1,6 +1,6 @@
 fn valid_types(types: Bytes) -> Bool {
     let end: Int = byte_len(types);
-    let pos: Int = while i: Int = 0; i < end && byte_at(types,i) <= 2 { i+1 };
+    let pos: Int = while i: Int = 0; i < end && byte_at(types,i) <= 3 { i+1 };
     pos == end
 }
 pub fn type_rule(rule: Int, actual: Bytes, expected: Bytes) -> Bool {

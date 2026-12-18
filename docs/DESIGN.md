@@ -1,5 +1,7 @@
 # Why WebCode Bina exists
 
+**North Star:** [AI-native evolution](NORTH-STAR.md) · [中文](NORTH-STAR.zh-CN.md)
+
 ## Origin
 The recurring difficulty is evolution: a class changes, its database representation changes, mappings and queries must follow, and the context needed to make a correct change is spread across code, schema, documentation and people. AI can help write code but repeatedly pays the cost of reconstructing context.
 

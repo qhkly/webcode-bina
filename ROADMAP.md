@@ -1,5 +1,7 @@
 # Bina roadmap / 路线图
 
+Design gate: [Bina North Star](docs/NORTH-STAR.md) · [中文](docs/NORTH-STAR.zh-CN.md). Apply this direction to every milestone.
+
 Milestones are goals, not delivery dates. Features become supported only after reproducible acceptance tests.
 
 | Milestone | Scope | Acceptance |

@@ -327,7 +327,7 @@ pub struct NativeReferenceContract {
 }
 
 impl NativeReferenceContract {
-    /// Open an image generated for the two reference contract exports.
+    /// Open an image generated for the three reference contract exports.
     pub fn open(image: &Path, scratch: &Path) -> R<Self> {
         Ok(Self {
             leaves: NativeLeaves::open_policy(
@@ -337,6 +337,7 @@ impl NativeReferenceContract {
                 &[
                     ("matching_targets", vec![Ty::Bytes, Ty::Bytes], Ty::Bytes),
                     ("replacement_plan", vec![Ty::Bytes], Ty::Bytes),
+                    ("construction_plan", vec![Ty::Int, Ty::Bool], Ty::Bytes),
                 ],
             )?,
         })
@@ -354,6 +355,16 @@ impl crate::typed_reference_io::TargetPolicy for NativeReferenceContract {
         )? {
             Val::Bytes(result) => Ok(result),
             _ => Err("invalid native target policy result".into()),
+        }
+    }
+    fn construction_plan(&mut self, fields: usize, durable: bool) -> R<Bytes> {
+        match self.leaves.call_policy(
+            "contract",
+            "construction_plan",
+            &[Val::Int(fields as i64), Val::Bool(durable)],
+        )? {
+            Val::Bytes(result) => Ok(result),
+            _ => Err("invalid native construction plan".into()),
         }
     }
     fn replacement_plan(&mut self, rows: Bytes) -> R<Bytes> {

@@ -84,7 +84,8 @@ fn visible_names(store: &Store, handles: &[NodeId]) -> R<BTreeMap<String, BTreeS
     Ok(names)
 }
 
-struct ReferenceEffects {
+struct ReferenceEffects<'a> {
+    policy: Option<&'a mut dyn TargetPolicy>,
     handles: Vec<NodeId>,
     names: BTreeMap<String, BTreeSet<NodeId>>,
     builder: ChangeSetBuilder,
@@ -98,7 +99,7 @@ struct ReferenceEffects {
     slot_ids: BTreeSet<NodeId>,
 }
 
-impl ReferenceEffects {
+impl ReferenceEffects<'_> {
     fn node(&self, handle: i64) -> R<NodeId> {
         usize::try_from(handle)
             .ok()
@@ -215,16 +216,27 @@ impl ReferenceEffects {
         if self.builder.peek_next_id().checked_add(needed).is_none() {
             return Err("node identity exhausted".into());
         }
-        let owner = self.builder.create_node();
-        stage_plain_fact(&mut self.builder, owner, plan.instance_of, plan.class);
+        let (owner, bindings) = if let Some(policy) = self.policy.as_deref_mut() {
+            let layout = policy.construction_plan(plan.fields.len(), !plan.scoped)?;
+            stage_construction(&mut self.builder, &plan, &values, layout.as_slice())?
+        } else {
+            let owner = self.builder.create_node();
+            stage_plain_fact(&mut self.builder, owner, plan.instance_of, plan.class);
+            if !plan.scoped {
+                self.builder.connect(plan.root, owner);
+            }
+            let bindings = plan
+                .fields
+                .keys()
+                .map(|field| stage_plain_fact(&mut self.builder, owner, *field, values[field]))
+                .collect::<Vec<_>>();
+            (owner, bindings)
+        };
         if plan.scoped {
             self.pending = Some((owner, plan.root));
-        } else {
-            self.builder.connect(plan.root, owner);
         }
-        for (field, targets) in plan.fields {
+        for ((field, targets), binding) in plan.fields.into_iter().zip(bindings) {
             let value = values[&field];
-            let binding = stage_plain_fact(&mut self.builder, owner, field, value);
             self.slots.insert(
                 (owner, field),
                 Slot {
@@ -241,6 +253,76 @@ impl ReferenceEffects {
         self.ids.insert(owner, handle);
         Ok(Val::Int(handle))
     }
+}
+
+// The Bina constructor supplies ordered allocation and link instructions.
+// Validate the grammar using the exact granted role/value endpoints before
+// mapping local slots to real IDs. No raw node ID comes from the policy.
+fn stage_construction(
+    builder: &mut ChangeSetBuilder,
+    plan: &Constructor,
+    values: &BTreeMap<NodeId, NodeId>,
+    bytes: &[u8],
+) -> R<(NodeId, Vec<NodeId>)> {
+    let mut records = bytes.chunks_exact(3);
+    if !records.remainder().is_empty() {
+        return Err("malformed construction plan".into());
+    }
+    let mut check = |record: [u8; 3]| -> R<()> {
+        if records.next() == Some(record.as_slice()) {
+            Ok(())
+        } else {
+            Err("invalid constructor layout".into())
+        }
+    };
+    check([0, 0, 0])?;
+    for index in 0..=plan.fields.len() as u8 {
+        let stmt = 1 + 4 * index;
+        let pred = if index == 0 { 137 } else { 138 + 2 * index };
+        check([0, stmt, 0])?;
+        check([1, stmt, 133])?;
+        for (offset, role, value) in [(1, 134, 0), (2, 135, pred), (3, 136, pred + 1)] {
+            let binding = stmt + offset;
+            check([0, binding, 0])?;
+            check([1, stmt, binding])?;
+            check([1, binding, role])?;
+            check([1, binding, value])?;
+        }
+        if index == 0 && !plan.scoped {
+            check([1, 139, 0])?;
+        }
+    }
+    if records.next().is_some() {
+        return Err("extra constructor operation".into());
+    }
+    // Only execute the validated plan, retaining deterministic allocator order.
+    let mut ids = [NodeId(0); 204];
+    ids[133] = MARKER_STATEMENT;
+    ids[134] = ROLE_SUBJECT;
+    ids[135] = ROLE_PREDICATE;
+    ids[136] = ROLE_OBJECT;
+    ids[137] = plan.instance_of;
+    ids[138] = plan.class;
+    ids[139] = plan.root;
+    for (index, (&field, &value)) in values.iter().enumerate() {
+        ids[140 + index * 2] = field;
+        ids[141 + index * 2] = value;
+    }
+    for record in bytes.chunks_exact(3) {
+        let a = record[1] as usize;
+        let b = record[2] as usize;
+        match record[0] {
+            0 => ids[a] = builder.create_node(),
+            1 => {
+                builder.connect(ids[a], ids[b]);
+            }
+            _ => return Err("unknown constructor operation".into()),
+        }
+    }
+    Ok((
+        ids[0],
+        (1..=plan.fields.len()).map(|i| ids[4 + 4 * i]).collect(),
+    ))
 }
 
 // Same ordinary statement and binding shape as grammar::World::assert_fact_raw.
@@ -267,7 +349,7 @@ fn stage_plain_fact(
     binding
 }
 
-impl HostImports for ReferenceEffects {
+impl HostImports for ReferenceEffects<'_> {
     fn supports(&self, import: &Import) -> bool {
         if import.alias != "refs" {
             return false;
@@ -359,7 +441,7 @@ impl HostImports for ReferenceEffects {
     }
 }
 
-impl ReferenceEffects {
+impl ReferenceEffects<'_> {
     fn invoke_checked(&mut self, import: &Import, args: &[Val]) -> R<Val> {
         match (import.name.as_str(), args) {
             ("create", [Val::Bytes(fields)]) => self.create(fields.as_slice()),
@@ -525,6 +607,7 @@ pub(crate) fn run_prepared_with_constructor(
         BTreeMap::new()
     };
     let mut effects = ReferenceEffects {
+        policy,
         handles: handles.to_vec(),
         names,
         builder: store.builder(),
@@ -556,7 +639,7 @@ pub(crate) fn run_prepared_with_constructor(
         .filter(|((owner, _), _)| Some(*owner) != temporary)
         .map(|(_, field)| field)
         .collect();
-    stage_replacements(&mut builder, &fields, policy)?;
+    stage_replacements(&mut builder, &fields, effects.policy.take())?;
     let commit = if builder.is_empty() {
         None
     } else {
@@ -614,4 +697,68 @@ fn stage_replacements(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod construction_tests {
+    use super::*;
+
+    #[test]
+    fn construction_layout_preserves_exact_operations_and_rejects_corruption() -> R<()> {
+        let mut policy = crate::compiler::check_source(include_str!(
+            "../../../examples/bootstrap/reference_contract.bina"
+        ))?;
+        for count in 1..=32 {
+            for scoped in [true, false] {
+                let fields: BTreeMap<_, _> = (0..count)
+                    .map(|i| {
+                        (
+                            NodeId(1000 + i as u64),
+                            [NodeId(2000 + i as u64)].into_iter().collect(),
+                        )
+                    })
+                    .collect();
+                let values: BTreeMap<_, _> = fields
+                    .keys()
+                    .enumerate()
+                    .map(|(i, &id)| (id, NodeId(2000 + i as u64)))
+                    .collect();
+                let plan = Constructor {
+                    class: NodeId(3000),
+                    instance_of: NodeId(3001),
+                    root: NodeId(3002),
+                    scoped,
+                    fields,
+                };
+                let mut expected = ChangeSetBuilder::new(4000);
+                let owner = expected.create_node();
+                stage_plain_fact(&mut expected, owner, plan.instance_of, plan.class);
+                if !scoped {
+                    expected.connect(plan.root, owner);
+                }
+                let bindings: Vec<_> = values
+                    .iter()
+                    .map(|(&k, &v)| stage_plain_fact(&mut expected, owner, k, v))
+                    .collect();
+                let data = policy.construction_plan(count, !scoped)?;
+                let mut actual = ChangeSetBuilder::new(4000);
+                assert_eq!(
+                    stage_construction(&mut actual, &plan, &values, data.as_slice())?,
+                    (owner, bindings)
+                );
+                assert_eq!(
+                    format!("{:?}", actual.as_changeset()),
+                    format!("{:?}", expected.as_changeset())
+                );
+                for offset in [0, 1, 2, 3, 4, data.as_slice().len() - 1] {
+                    let mut broken = data.as_slice().to_vec();
+                    broken[offset] ^= 1;
+                    let mut builder = ChangeSetBuilder::new(4000);
+                    assert!(stage_construction(&mut builder, &plan, &values, &broken).is_err());
+                    assert!(builder.is_empty());
+                }
+            }
+        }
+        Ok(())
+    }
 }

@@ -330,6 +330,10 @@ pub fn run_typed_scoped_creation(
 /// The host still enforces visible identity, exact type, and write authority.
 pub trait TargetPolicy {
     fn matching_targets(&mut self, expected: Bytes, types: Bytes) -> R<Bytes>;
+    /// Generate the bounded allocation/edge layout for an authorized constructor.
+    fn construction_plan(&mut self, _fields: usize, _durable: bool) -> R<Bytes> {
+        Err("construction plan unavailable".into())
+    }
     /// Produce ordered [disconnect, row, connect, row] records for changed rows.
     fn replacement_plan(&mut self, _rows: Bytes) -> R<Bytes> {
         Err("replacement plan unavailable".into())
@@ -344,6 +348,15 @@ impl TargetPolicy for Program {
         )? {
             Val::Bytes(result) => Ok(result),
             _ => Err("invalid target policy result type".into()),
+        }
+    }
+    fn construction_plan(&mut self, fields: usize, durable: bool) -> R<Bytes> {
+        match self.call_export(
+            "construction_plan",
+            &[Val::Int(fields as i64), Val::Bool(durable)],
+        )? {
+            Val::Bytes(result) => Ok(result),
+            _ => Err("invalid construction plan type".into()),
         }
     }
     fn replacement_plan(&mut self, rows: Bytes) -> R<Bytes> {

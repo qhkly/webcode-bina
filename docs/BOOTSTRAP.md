@@ -1872,3 +1872,9 @@ It generates bounded binary-relation replacement plans from the
 existing transaction overlay. The host validates the plan and commits
 it atomically. See [replacement plans](REFERENCES.md#bina-owned-replacement-plans).
 Regenerate older single-export policy images before using the new adapter.
+
+The native reference policy also generates the complete constructor
+allocation and fact-link layout, reusing the existing graph grammar.
+The host checks and applies the bounded plan atomically. See
+[constructor layout](REFERENCES.md#bina-owned-constructor-layout).
+The three-export policy replaces older one- and two-export images.

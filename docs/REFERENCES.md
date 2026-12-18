@@ -428,3 +428,32 @@ policy process the full 256-row batch, including row index 255.
 Graph traversal, fact allocation, write-overlay execution and physical
 durability still use the host implementation. General native graph
 effects remain unfinished.
+
+## Bina-owned constructor layout
+
+The native reference contract now provides a third export,
+`construction_plan(fields:Int,durable:Bool)->Bytes`. It produces
+the ordered node allocations and directed links for an object, its
+type fact and all required property facts. The plan uses bounded local
+slots, not persistent IDs or memory addresses. It preserves the existing
+statement/role/binding grammar and allocator order, including the root
+link for immediate durable construction. Scoped construction retains
+the existing explicit retention behavior.
+
+For 1..32 fields, the host checks the complete layout before allocating
+anything, binds external slots only to the already-authorized roles,
+class, root, fields and values, and executes the validated operations in
+the private builder. Invalid instructions fail closed. The same builder
+and transaction commit path serves both hosted and native policies.
+There is no additional persisted schema or object store.
+
+We chose one bounded constructor plan instead of individual native
+calls per edge or a second graph engine. The host still verifies the
+layout, allocates persistent IDs, and commits the transaction; this
+is a self-hosted semantic planning step, not replacement of the storage
+engine. The native contract image now has three exports in fixed order;
+regenerate older images. Tests compare the exact operation sequence
+for every supported field count in both retention modes, reject
+corrupted layouts before allocation, compare native and checked plans
+up to 32 fields, and preserve the earlier end-to-end checkpoint
+equivalence and rollback coverage. No speed improvement is asserted.

@@ -24,4 +24,32 @@ pub fn replacement_plan(rows:Bytes)->Bytes {
         }
     }
 }
+fn edge(plan:Bytes,from:Int,to:Int)->Bytes {
+    byte_push(byte_push(byte_push(plan,1),from),to)
+}
+fn allocate(plan:Bytes,id:Int)->Bytes {
+    byte_push(byte_push(byte_push(plan,0),id),0)
+}
+fn binding(plan:Bytes,stmt:Int,id:Int,role:Int,value:Int)->Bytes {
+    edge(edge(edge(allocate(plan,id),stmt,id),id,role),id,value)
+}
+fn fact(plan:Bytes,index:Int)->Bytes {
+    let stmt:Int=1+index*4;
+    let pred:Int=if index==0{137}else{138+index*2};
+    let value:Int=pred+1;
+    let head:Bytes=edge(allocate(plan,stmt),stmt,133);
+    let a:Bytes=binding(head,stmt,stmt+1,134,0);
+    let b:Bytes=binding(a,stmt,stmt+2,135,pred);
+    binding(b,stmt,stmt+3,136,value)
+}
+pub fn construction_plan(fields:Int,durable:Bool)->Bytes {
+    if fields<1 || fields>32{bytes(0xff)}else{
+        let head:Bytes=fact(allocate(bytes(0x),0),0);
+        let initial:Bytes=if durable{edge(head,139,0)}else{head};
+        while plan:Bytes=initial;byte_len(plan)<byte_len(initial)+fields*42{
+            let index:Int=1+(while n:Int=0;byte_len(initial)+(n+1)*42<=byte_len(plan){n+1});
+            fact(plan,index)
+        }
+    }
+}
 fn main()->Int{0}

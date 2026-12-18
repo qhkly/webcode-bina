@@ -1226,7 +1226,7 @@ fn native_bina_contract_policy_executes_inside_graph_transaction() -> Result<(),
     let mut policy = NativeReferenceContract::open(&image, &root.0)?;
     exercise_contract_policy(&mut policy)?;
     // One nominal type per invocation, shared between create and update.
-    assert_eq!(policy.calls(), 3);
+    assert_eq!(policy.calls(), 4);
     use binary_grammar_exp::typed_reference_io::TargetPolicy;
     let rows: Vec<u8> = (0..256)
         .flat_map(|i| (if i % 2 == 0 { u64::MAX } else { 1 }).to_le_bytes())
@@ -1256,6 +1256,16 @@ fn native_bina_contract_policy_executes_inside_graph_transaction() -> Result<(),
         expected
     );
 
+    let mut checked = compiler::check_source(CONTRACT_SOURCE)?;
+    for count in [1, 2, 16, 32] {
+        for durable in [true, false] {
+            assert_eq!(
+                policy.construction_plan(count, durable)?.as_slice(),
+                checked.construction_plan(count, durable)?.as_slice()
+            );
+        }
+    }
+
     Ok(())
 }
 
@@ -1270,6 +1280,9 @@ fn replacement_plan_rejects_incomplete_or_extra_edits_atomically() -> Result<(),
     impl TargetPolicy for Plan {
         fn matching_targets(&mut self, expected: Bytes, types: Bytes) -> Result<Bytes, String> {
             self.valid.matching_targets(expected, types)
+        }
+        fn construction_plan(&mut self, fields: usize, durable: bool) -> Result<Bytes, String> {
+            self.valid.construction_plan(fields, durable)
         }
         fn replacement_plan(&mut self, _rows: Bytes) -> Result<Bytes, String> {
             Bytes::new(&self.output)

@@ -518,14 +518,14 @@ impl PackageStore {
     }
     pub(crate) fn link_relocated(
         &mut self,lock:&PackageLock,owner:Option<&str>,alias:&str,
-        relocate:&mut dyn FnMut(&[u8],&[u8])->R<Vec<u8>>,
+        relocate:&mut compiler::LinkPolicy<'_>,
     )->R<compiler::Program>{
         self.link_native_impl(lock,owner,alias,&BTreeSet::new(),Some(relocate)).map(|(p,_)|p)
     }
     fn link_native_impl(
         &mut self,lock:&PackageLock,owner:Option<&str>,alias:&str,
         leaves:&BTreeSet<String>,
-        relocate:Option<&mut dyn FnMut(&[u8],&[u8])->R<Vec<u8>>>,
+        relocate:Option<&mut compiler::LinkPolicy<'_>>,
     )->R<(compiler::Program,BTreeMap<(String,String),Vec<u8>>)>{
         lock.validate()?;
         let root = self.load(lock, owner, alias)?;

@@ -629,10 +629,14 @@ fn link_native_controller(
             dependencies: [("driver".into(), driver)].into_iter().collect(),
         },
     );
-    let linked = if let Some(policy)=relocator {
-        linked_store.link_relocated(&lock,None,"app",&mut |body,map|policy.relocate(body,map))?
-    }else{linked_store.link(&lock, None, "app")?};
-    compiler::native_export_unit(linked, entry)
+    if let Some(emitter)=relocator {
+        let extended=emitter.supports_link_graph()?;
+        let mut policy=|op,a:&[u8],b:&[u8]|emitter.link_operation(op,a,b,extended);
+        let linked=linked_store.link_relocated(&lock,None,"app",&mut policy)?;
+        compiler::native_export_unit_with_policy(linked,entry,if extended{Some(&mut policy)}else{None})
+    }else{
+        compiler::native_export_unit(linked_store.link(&lock,None,"app")?,entry)
+    }
 }
 
 pub fn build_standalone_emitter(

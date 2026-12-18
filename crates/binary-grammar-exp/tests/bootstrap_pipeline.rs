@@ -215,7 +215,32 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         assert!(r.status.success());
         r.stdout
     };
-    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT3");
+    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT4");
+    let ids = [10u64.to_le_bytes(), 90u64.to_le_bytes()].concat();
+    let expected = [
+        10u64.to_le_bytes(),
+        65535u64.to_le_bytes(),
+        90u64.to_le_bytes(),
+        65536u64.to_le_bytes(),
+    ]
+    .concat();
+    assert_eq!(
+        invoke([8, 0, 0], &[&ids, &65535u32.to_le_bytes()]),
+        expected
+    );
+    assert!(invoke([8, 0, 0], &[&ids, &65536u32.to_le_bytes()]).is_empty());
+    // Reversed edges require multiple passes; a disconnected cycle stays pruned.
+    let edges = [0, 2, 0, 3, 0, 1, 0, 2, 0, 4, 0, 5, 0, 5, 0, 4, 0, 3, 0, 1];
+    assert_eq!(invoke([9, 0, 0], &[&edges, &[0, 5, 0, 1]]), [1, 1, 1, 0, 0]);
+    assert!(invoke([9, 0, 0], &[&edges, &[0, 4, 0, 1]]).is_empty());
+    assert!(invoke([9, 0, 0], &[&edges[..19], &[0, 5, 0, 1]]).is_empty());
+    let key = [1, b'f', 2, 0, 2];
+    let mut symbols = key.to_vec();
+    symbols.extend_from_slice(&42u64.to_le_bytes());
+    assert_eq!(invoke([10, 0, 0], &[&symbols, &key]), 42u64.to_le_bytes());
+    assert!(invoke([10, 0, 0], &[&symbols, &[1, b'f', 2, 0, 1]]).is_empty());
+    assert!(invoke([10, 0, 0], &[&symbols[..symbols.len() - 1], &key]).is_empty());
+    assert!(invoke([10, 0, 0], &[&[symbols.clone(), symbols].concat(), &key]).is_empty());
     let old = 42u64.to_le_bytes();
     let new = 253u64.to_le_bytes();
     let mapping = [old, new].concat();

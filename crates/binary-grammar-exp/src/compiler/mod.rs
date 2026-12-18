@@ -299,20 +299,30 @@ pub(crate) fn link_with_leaves(
 )->R<Program>{
     link_impl(root,programs,edges,leaves,None)
 }
+pub(crate) type LinkPolicy<'a> = dyn FnMut(u8, &[u8], &[u8])->R<Option<Vec<u8>>> + 'a;
 pub(crate) fn link_relocated(
     root:&str,
     programs:std::collections::BTreeMap<String,Program>,
     edges:&std::collections::BTreeMap<(String,String),String>,
-    relocate:&mut dyn FnMut(&[u8],&[u8])->R<Vec<u8>>,
+    relocate:&mut LinkPolicy<'_>,
 )->R<Program>{
     link_impl(root,programs,edges,&std::collections::BTreeSet::new(),Some(relocate))
+}
+fn native_symbol_key(name:&str, params:impl Iterator<Item=Ty>, returns:Ty)->Vec<u8>{
+    let tag=|ty|match ty{Ty::Int=>0,Ty::Bool=>1,Ty::Bytes=>2};
+    let sig:Vec<u8>=params.chain(std::iter::once(returns)).map(tag).collect();
+    let mut key=vec![name.len() as u8];
+    key.extend_from_slice(name.as_bytes());
+    key.push(sig.len() as u8);
+    key.extend(sig);
+    key
 }
 fn link_impl(
     root:&str,
     programs:std::collections::BTreeMap<String,Program>,
     edges:&std::collections::BTreeMap<(String,String),String>,
     leaves:&std::collections::BTreeSet<String>,
-    mut relocate:Option<&mut dyn FnMut(&[u8],&[u8])->R<Vec<u8>>>,
+    mut relocate:Option<&mut LinkPolicy<'_>>,
 )->R<Program>{
     use binary_core::NodeId;
     use std::collections::BTreeMap;
@@ -323,12 +333,27 @@ fn link_impl(
     let mut next = 1u64;
     for (instance, p) in &programs {
         let mut map = BTreeMap::new();
-        for id in p.0.functions.keys() {
-            if next > 65536 {
-                return Err("linked function budget exceeded".into());
+        if next + p.0.functions.len() as u64 > 65537 {
+            return Err("linked function budget exceeded".into());
+        }
+        let allocation=if let Some(policy)=relocate.as_deref_mut() {
+            let input:Vec<u8>=p.0.functions.keys().flat_map(|id|id.0.to_le_bytes()).collect();
+            policy(8,&input,&(next as u32).to_le_bytes())?
+        }else{None};
+        if let Some(bytes)=allocation {
+            if bytes.len()!=16*p.0.functions.len(){return Err("invalid native ID allocation length".into());}
+            for (id,record) in p.0.functions.keys().zip(bytes.chunks_exact(16)) {
+                let old=u64::from_le_bytes(record[..8].try_into().unwrap());
+                let new=u64::from_le_bytes(record[8..].try_into().unwrap());
+                if old!=id.0 || new!=next {return Err("invalid native ID allocation".into());}
+                map.insert(*id,NodeId(new));
+                next+=1;
             }
-            map.insert(*id, NodeId(next));
-            next += 1;
+        }else{
+            for id in p.0.functions.keys(){
+                map.insert(*id,NodeId(next));
+                next+=1;
+            }
         }
         ids.insert(instance.clone(), map);
     }
@@ -354,11 +379,24 @@ fn link_impl(
                 .get(&(instance.clone(), import.alias.clone()))
                 .ok_or("undeclared package alias")?;
             let dep = programs.get(target).ok_or("missing linked dependency")?;
+            let resolved=if let Some(policy)=relocate.as_deref_mut(){
+                let mut table=Vec::new();
+                for (name,id) in &dep.0.exports {
+                    let f=&dep.0.functions[id];
+                    table.extend(native_symbol_key(name,f.params.iter().map(|(_,t)|*t),f.body.ty()));
+                    table.extend_from_slice(&id.0.to_le_bytes());
+                }
+                let key=native_symbol_key(&import.name,import.parameters.iter().copied(),import.returns);
+                policy(10,&table,&key)?
+            }else{None};
             let export = dep
                 .0
                 .exports
                 .get(&import.name)
                 .ok_or_else(|| format!("{} is not exported by {}", import.name, target))?;
+            if let Some(bytes)=resolved {
+                if bytes.as_slice()!=export.0.to_le_bytes(){return Err("native symbol resolution rejected import".into());}
+            }
             let f = &dep.0.functions[export];
             if f.params.iter().map(|(_, t)| *t).collect::<Vec<_>>() != import.parameters
                 || f.body.ty() != import.returns
@@ -397,13 +435,13 @@ fn link_impl(
         map.extend(imports.remove(&instance).ok_or("missing imports mapping")?);
         for (id, mut f) in p.functions {
             if let Some(policy)=relocate.as_deref_mut() {
-                f.body=compiled::relocate_expression(&f.body,&f.params,&map,&sigs,policy)?;
+                f.body=compiled::relocate_expression(&f.body,&f.params,&map,&sigs,&mut |body,map|policy(7,body,map)?.ok_or("missing native relocation".into()))?;
             }else{f.body.remap_calls(&map)?;}
             functions.insert(local[&id], f);
         }
         if instance == root {
             if let Some(policy)=relocate.as_deref_mut() {
-                p.main=compiled::relocate_expression(&p.main,&[],&map,&sigs,policy)?;
+                p.main=compiled::relocate_expression(&p.main,&[],&map,&sigs,&mut |body,map|policy(7,body,map)?.ok_or("missing native relocation".into()))?;
             }else{p.main.remap_calls(&map)?;}
             main = Some(p.main);
             exports = p
@@ -424,18 +462,58 @@ fn link_impl(
 /// Construct a closed checked unit containing only the functions reachable
 /// from one exported entry. Linking resolves exact package instances first;
 /// this is call-graph slicing, not a source compiler or machine-code backend.
-pub(crate) fn native_export_unit(mut program:Program,name:&str)->R<Vec<u8>>{
+pub(crate) fn native_export_unit(program:Program,name:&str)->R<Vec<u8>>{
+    native_export_unit_with_policy(program,name,None)
+}
+pub(crate) fn native_export_unit_with_policy(mut program:Program,name:&str,mut policy:Option<&mut LinkPolicy<'_>>)->R<Vec<u8>>{
     use std::collections::BTreeSet;
     program.require_linked()?;
     let id=*program.0.exports.get(name).ok_or("missing native unit export")?;
-    let mut pending=vec![id];
-    let mut reachable=BTreeSet::new();
-    while let Some(id)=pending.pop(){
-        if reachable.insert(id){
-            let f=program.0.functions.get(&id).ok_or("missing native unit call target")?;
-            f.body.call_targets(&mut pending);
+    let count=program.0.functions.len();
+    let flags=if let Some(policy)=policy.as_deref_mut(){
+        if count>4096 || count==0 || program.0.functions.keys().enumerate().any(|(i,id)|id.0!=i as u64+1){
+            return Err("native reachability graph budget".into());
         }
-    }
+        let mut edges=Vec::new();
+        for (from,f) in &program.0.functions{
+            let mut targets=Vec::new();
+            f.body.call_targets(&mut targets);
+            targets.sort_unstable();
+            targets.dedup();
+            for to in targets {
+                if to.0==0 || to.0>count as u64 {return Err("missing native unit call target".into());}
+                edges.extend_from_slice(&(from.0 as u16).to_be_bytes());
+                edges.extend_from_slice(&(to.0 as u16).to_be_bytes());
+                if edges.len()>65536{return Err("native reachability edge budget".into());}
+            }
+        }
+        let mut request=(count as u16).to_be_bytes().to_vec();
+        request.extend_from_slice(&(id.0 as u16).to_be_bytes());
+        policy(9,&edges,&request)?
+    }else{None};
+    let reachable=if let Some(flags)=flags {
+        if flags.len()!=count || flags.iter().any(|&b|b>1) || flags[id.0 as usize-1]!=1 {
+            return Err("invalid native reachability result".into());
+        }
+        // Check closure before trusting the native selection.
+        let selected:BTreeSet<_>=program.0.functions.keys().filter(|id|flags[id.0 as usize-1]==1).copied().collect();
+        for id in &selected {
+            let mut targets=Vec::new();
+            program.0.functions[id].body.call_targets(&mut targets);
+            if targets.iter().any(|t|!selected.contains(t)){return Err("native reachability result is not closed".into());}
+        }
+        selected
+    }else{
+        let mut pending=vec![id];
+        let mut reachable=BTreeSet::new();
+        while let Some(id)=pending.pop(){
+            if reachable.insert(id){
+                let f=program.0.functions.get(&id).ok_or("missing native unit call target")?;
+                f.body.call_targets(&mut pending);
+            }
+        }
+        reachable
+    };
     program.0.functions.retain(|id,_|reachable.contains(id));
     program.0.exports.retain(|export,_|export==name);
     // The original sample main is not part of this external entry.

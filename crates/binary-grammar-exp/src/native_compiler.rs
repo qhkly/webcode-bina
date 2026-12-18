@@ -816,21 +816,38 @@ impl StandaloneEmitter {
 
     pub(crate) fn supports_relocation(&self) -> R<bool> {
         match self.invoke([6, 0, 0], &[])?.as_slice() {
-            b"BEMIT3" => Ok(true),
+            b"BEMIT3" | b"BEMIT4" => Ok(true),
             b"BEMIT2" | b"" => Ok(false),
             _ => Err("unsupported standalone emitter protocol".into()),
         }
     }
 
-    pub(crate) fn relocate(&self, body: &[u8], mapping: &[u8]) -> R<Vec<u8>> {
-        if body.len() > 65532 || mapping.len() > 65536 {
+    pub(crate) fn supports_link_graph(&self) -> R<bool> {
+        match self.invoke([6, 0, 0], &[])?.as_slice() {
+            b"BEMIT4" => Ok(true),
+            b"BEMIT3" | b"BEMIT2" | b"" => Ok(false),
+            _ => Err("unsupported standalone emitter protocol".into()),
+        }
+    }
+
+    pub(crate) fn link_operation(
+        &self,
+        op: u8,
+        a: &[u8],
+        b: &[u8],
+        extended: bool,
+    ) -> R<Option<Vec<u8>>> {
+        if op != 7 && !extended {
+            return Ok(None);
+        }
+        if a.len() > 65536 || b.len() > 65536 || (op == 7 && a.len() > 65532) {
             return Err("native linker input budget".into());
         }
-        let result = self.invoke([7, 0, 0], &[body, mapping])?;
-        if result.len() != body.len() {
+        let result = self.invoke([op, 0, 0], &[a, b])?;
+        if op == 7 && result.len() != a.len() {
             return Err("native linker rejected expression".into());
         }
-        Ok(result)
+        Ok(Some(result))
     }
 
     pub(crate) fn emit(&mut self, package: &[u8], name: &str, compiler_arena: bool) -> R<Vec<u8>> {
@@ -838,7 +855,7 @@ impl StandaloneEmitter {
         if version.is_empty() {
             return self.emit_legacy(package, name, compiler_arena);
         }
-        if version != b"BEMIT2" && version != b"BEMIT3" {
+        if version != b"BEMIT2" && version != b"BEMIT3" && version != b"BEMIT4" {
             return Err("unsupported standalone emitter protocol".into());
         }
         let (id, signature, count) = compiler::arm64_export_request(package, name, true)?;

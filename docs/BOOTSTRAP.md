@@ -1808,3 +1808,28 @@ native relocation path enabled and directly checks malformed mappings,
 truncated input and literal preservation. Dependency resolution, global
 ID allocation, reachability pruning and final package encoding remain
 host work; this is not yet a complete standalone linker.
+
+### Native symbol resolution and reachability (BEMIT4)
+
+The independent emitter additionally implements three linker operations:
+operation 8 assigns consecutive global IDs to the sorted local function
+IDs of a module, returning old/new eight-byte little-endian ID pairs.
+The starting ID is a four-byte little-endian integer; the last assigned
+ID cannot exceed 65536. Operation 10 resolves a name and complete typed
+signature against a module's export table, returning the matching
+eight-byte ID and rejecting absent, ambiguous or truncated records.
+Operation 9 computes the transitive closure of an entry in a directed
+call graph, using four-byte big-endian source/target edge records and a
+four-byte node-count/root request. It returns one selection byte per
+node, retaining cycles only when reachable. This bounded bootstrap
+path supports up to 4096 nodes and 16384 edges, subject to native fuel
+and value budgets.
+
+Both linked toolchain units use these operations with BEMIT4. The host
+still verifies the allocation, symbol match and closure and retains
+the checked dependency lock, package cache, IR serialization and final
+executable assembly. BEMIT3 retains native expression relocation;
+older emitters retain the previous compatibility path. Regression tests
+check the 65536 ID boundary, incompatible signatures, duplicate symbols,
+truncated tables, reversed edges and disconnected cycles, as well as
+byte-identical compiler/emitter binaries across three generations.

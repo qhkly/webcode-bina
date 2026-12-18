@@ -165,9 +165,41 @@ impl Writer {
 struct BinaWriter<'a> {
     bytes: Vec<u8>,
     policy: &'a super::Program,
+    batch: Option<Vec<u8>>,
 }
 impl BinaWriter<'_> {
+    fn flush(&mut self) -> R<()> {
+        let Some(batch) = self.batch.as_mut() else { return Ok(()); };
+        if batch.is_empty() { return Ok(()); }
+        let result = self.policy.call_export("package_batch", &[
+            Val::Bytes(super::Bytes::new(batch.as_slice())?),
+        ])?;
+        let Val::Bytes(result) = result else { return Err("invalid Bina package batch".into()); };
+        let Some((&1, payload)) = result.as_slice().split_first() else {
+            return Err("Bina package batch rejected".into());
+        };
+        batch.clear();
+        self.append(payload)
+    }
+    fn append(&mut self, data: &[u8]) -> R<()> {
+        if self.bytes.len().checked_add(data.len()).is_none_or(|n| n > MAX_BYTES) {
+            return Err("IR byte limit".into());
+        }
+        self.bytes.extend_from_slice(data);
+        Ok(())
+    }
     fn record(&mut self, kind: i64, data: &[u8]) -> R<()> {
+        if self.batch.is_some() && data.len() <= 253 {
+            if self.batch.as_ref().unwrap().len() + 3 + data.len() > 256 {
+                self.flush()?;
+            }
+            let batch = self.batch.as_mut().unwrap();
+            batch.push(kind as u8);
+            batch.extend_from_slice(&(data.len() as u16).to_be_bytes());
+            batch.extend_from_slice(data);
+            return Ok(());
+        }
+        self.flush()?;
         let result = self.policy.call_export("package_record", &[
             Val::Int(kind), Val::Bytes(super::Bytes::new(data)?),
         ])?;
@@ -175,11 +207,7 @@ impl BinaWriter<'_> {
         if result.as_slice().is_empty() && !(kind == 7 && data.is_empty()) {
             return Err("Bina package record rejected".into());
         }
-        if self.bytes.len().checked_add(result.as_slice().len()).is_none_or(|n| n > MAX_BYTES) {
-            return Err("IR byte limit".into());
-        }
-        self.bytes.extend_from_slice(result.as_slice());
-        Ok(())
+        self.append(result.as_slice())
     }
     fn id(&mut self, id: NodeId) -> R<()> { self.record(1, &id.0.to_be_bytes()) }
     fn name(&mut self, name: &str) -> R<()> { self.record(2, name.as_bytes()) }
@@ -280,7 +308,8 @@ fn write_with_bina(p: &Executable, policy: &super::Program) -> R<Vec<u8>> {
     if !policy.exports().iter().any(|f| f.name == "package_walk") {
         return Err("Bina package traversal unavailable".into());
     }
-    let mut w = BinaWriter { bytes: Vec::new(), policy };
+    let batch = policy.exports().iter().any(|f| f.name == "package_batch").then(Vec::new);
+    let mut w = BinaWriter { bytes: Vec::new(), policy, batch };
     let mut header = Vec::new();
     for n in [p.functions.len(),p.imports.len(),p.exports.len()] {
         header.extend_from_slice(&u32::try_from(n).map_err(|_| "IR count overflow")?.to_be_bytes());
@@ -304,6 +333,7 @@ fn write_with_bina(p: &Executable, policy: &super::Program) -> R<Vec<u8>> {
     let mut budget = MAX_EXPRS;
     for f in p.functions.values() { w.expr(&f.body,0,&mut budget)?; }
     w.expr(&p.main,0,&mut budget)?;
+    w.flush()?;
     // Independent structural reader catches malformed trusted policy output.
     decode(&w.bytes)?;
     Ok(w.bytes)

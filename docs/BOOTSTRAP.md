@@ -1893,3 +1893,15 @@ operation encodings used by the real transaction commit path.
 The storage host verifies exact operation equivalence before writing
 the existing WAL or portable delta format. See
 [transaction encoding](REFERENCES.md#bina-owned-transaction-encoding).
+
+### Bounded package record batches
+
+The Bina package writer accepts a bounded batch of semantic records through
+`package_batch`: each record is a one-byte kind, a two-byte big-endian payload
+length, and the payload. A leading result byte of 1 indicates success;
+an empty result rejects the entire frame. Frames are limited to 256 bytes
+to preserve interpreter fuel bounds. The existing checked writer uses this
+interface when present, flushes before larger records, and retains the
+single-record path for older policies and large byte literals. Structural
+package validation remains mandatory. This prepares a transport suitable
+for a native process boundary; the standalone linker does not yet use it.

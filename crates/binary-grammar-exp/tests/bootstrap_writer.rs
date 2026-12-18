@@ -123,3 +123,50 @@ fn bina_walk_controls_expression_order() -> Result<(), String> {
     assert_eq!(compiler::compile_package_with_bina_writer(&deep,&ids,&writer)?,compiler::compile_package(&deep)?);
     Ok(())
 }
+
+#[test]
+fn package_batch_matches_records_and_rejects_malformed_frames() -> Result<(), String> {
+    let policy = compiler::check_source(WRITER)?;
+    let batch = |data: &[u8]| -> Result<Vec<u8>, String> {
+        match policy.call_export("package_batch", &[Val::Bytes(Bytes::new(data)?)])? {
+            Val::Bytes(v) => Ok(v.as_slice().to_vec()),
+            _ => Err("expected Bytes".into()),
+        }
+    };
+    assert_eq!(batch(&[])?, vec![1]);
+    let mut input = Vec::new();
+    let mut expected = vec![1];
+    for (kind, payload) in [(0, vec![0;12]), (2, b"answer".to_vec()), (4, 42i64.to_be_bytes().to_vec()), (7, vec![]), (12, vec![])] {
+        input.push(kind as u8);
+        input.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        input.extend_from_slice(&payload);
+        expected.extend(record(&policy, kind, &payload)?);
+    }
+    assert_eq!(batch(&input)?, expected);
+    for invalid in [vec![7], vec![7,0,1], vec![16,0,0], vec![1,0,0], vec![7;257]] {
+        assert!(batch(&invalid)?.is_empty());
+    }
+    let mut boundary = vec![7,0,253];
+    boundary.extend(vec![0x5a;253]);
+    let mut expected = vec![1];
+    expected.extend(vec![0x5a;253]);
+    assert_eq!(batch(&boundary)?, expected);
+    boundary.push(0);
+    assert!(batch(&boundary)?.is_empty());
+
+    let ids = compiler::check_source(IDS)?;
+    let legacy = compiler::check_source(WRITER.split("pub fn package_batch(").next().unwrap())?;
+    // Construct a valid large literal through the checked binary decoder:
+    // the source lexer limits identifier-like hex tokens to 64 characters.
+    let small = compiler::check_source("fn main()->Bytes{bytes(0xab)}")?;
+    let mut reference = compiler::compile_package(&small)?;
+    assert!(reference.ends_with(&[7,1,0,0,0,0xab]));
+    reference.truncate(reference.len()-5);
+    reference.extend_from_slice(&1024u32.to_le_bytes());
+    reference.extend(vec![0xab;1024]);
+    let program = compiler::load_compiled_package(&reference)?;
+    assert_eq!(compiler::compile_package(&program)?,reference);
+    assert_eq!(compiler::compile_package_with_bina_writer(&program,&ids,&policy)?,reference);
+    assert_eq!(compiler::compile_package_with_bina_writer(&program,&ids,&legacy)?,reference);
+    Ok(())
+}

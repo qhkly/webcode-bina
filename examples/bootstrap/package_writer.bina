@@ -87,3 +87,27 @@ pub fn package_walk(pending: Bytes, children: Bytes) -> Bytes {
         byte_concat(children,byte_slice(pending,4,byte_len(pending)))
     }
 }
+
+pub fn package_batch(records: Bytes) -> Bytes {
+    let size: Int = byte_len(records);
+    if size > 256 { bytes(0x) } else {
+        let state: Bytes = while st: Bytes = bytes(0x0000); byte_len(st) >= 2 && byte_at(st,0)*256+byte_at(st,1) < size {
+            let pos: Int = byte_at(st,0)*256+byte_at(st,1);
+            if pos+3 > size { bytes(0x) } else {
+                let kind: Int = byte_at(records,pos);
+                let len: Int = byte_at(records,pos+1)*256+byte_at(records,pos+2);
+                let end: Int = pos+3+len;
+                if end > size || kind > 15 { bytes(0x) } else {
+                    let encoded: Bytes = package_record(kind,byte_slice(records,pos+3,end));
+                    if byte_len(encoded)==0 && (kind!=7 || len!=0) { bytes(0x) } else {
+                        let hi: Int = while q: Int=0; (q+1)*256<=end {q+1};
+                        byte_concat(byte_push(byte_push(bytes(0x),hi),end-hi*256),byte_concat(byte_slice(st,2,byte_len(st)),encoded))
+                    }
+                }
+            }
+        };
+        if byte_len(state)<2 { bytes(0x) } else {
+            byte_concat(bytes(0x01),byte_slice(state,2,byte_len(state)))
+        }
+    }
+}

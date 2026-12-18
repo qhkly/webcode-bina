@@ -2,7 +2,9 @@
 //! grammar, not another persisted object or schema format.
 use crate::compiler::{Program, Val};
 use crate::grammar::{is_experiment_kernel, is_statement};
-use crate::reference_io::{run_prepared, Slot, MAX_CALLS, MAX_HANDLES};
+use crate::reference_io::{
+    run_prepared_with_constructor, Constructor, ReferenceRun, Slot, MAX_CALLS, MAX_HANDLES,
+};
 use binary_core::{Graph, NodeId};
 use binary_pattern::kernel::{MARKER_STATEMENT, ROLE_OBJECT, ROLE_PREDICATE, ROLE_SUBJECT};
 use binary_storage::{CommitInfo, Store};
@@ -25,6 +27,14 @@ pub struct FieldGrant {
     pub owner: NodeId,
     pub field: NodeId,
     pub writable: bool,
+}
+
+/// Permission to create one instance of this class and retain it under
+/// this existing durable root. Every declared field must be initialized.
+#[derive(Clone, Copy, Debug)]
+pub struct CreateGrant {
+    pub class: NodeId,
+    pub root: NodeId,
 }
 
 /// Semantic read result: the caller never needs the internal binding ID.
@@ -254,6 +264,29 @@ pub fn run_typed_references(
     max_calls: usize,
     max_writes: usize,
 ) -> R<(Val, Option<CommitInfo>)> {
+    let result = run_typed_creation(
+        program, store, revision, vocabulary, handles, grants, None, max_edges, max_calls,
+        max_writes,
+    )?;
+    Ok((result.value, result.commit))
+}
+
+/// As above, optionally allow one durable instance creation. The guest
+/// calls refs.create(Bytes)->Int with little-endian (field,value) u16
+/// handle pairs. The new handle can be read or written within this run.
+/// No new identity is returned if the invocation fails.
+pub fn run_typed_creation(
+    program: &Program,
+    store: &mut Store,
+    revision: u64,
+    vocabulary: Vocabulary,
+    handles: &[NodeId],
+    grants: &[FieldGrant],
+    create: Option<CreateGrant>,
+    max_edges: usize,
+    max_calls: usize,
+    max_writes: usize,
+) -> R<ReferenceRun> {
     if revision != store.commits()
         || handles.len() > MAX_HANDLES
         || grants.len() > MAX_HANDLES
@@ -306,7 +339,36 @@ pub fn run_typed_references(
     }
     let mut slots = BTreeMap::new();
     let mut bindings = BTreeSet::new();
-    let field_ids: BTreeSet<_> = grants.iter().map(|g| g.field).collect();
+    let mut field_ids: BTreeSet<_> = grants.iter().map(|g| g.field).collect();
+    let declared = if let Some(g) = create {
+        reader.semantic_node(g.class)?;
+        reader.semantic_node(g.root)?;
+        if voc.contains(&g.class)
+            || voc.contains(&g.root)
+            || g.root == g.class
+            || ids.contains_key(&g.root)
+        {
+            return Err("constructor requires a separate host-owned root".into());
+        }
+        let mut declared = BTreeSet::new();
+        for fact in reader.facts(g.class)? {
+            if fact.predicate == vocabulary.has_field && !declared.insert(fact.value) {
+                return Err("duplicate constructor field declaration".into());
+            }
+        }
+        if declared.is_empty()
+            || declared.len() > 32
+            || declared
+                .iter()
+                .any(|f| !ids.contains_key(f) || voc.contains(f))
+        {
+            return Err("constructor requires 1..32 visible declared fields".into());
+        }
+        field_ids.extend(&declared);
+        Some(declared)
+    } else {
+        None
+    };
     let mut remaining_targets = MAX_HANDLES * 4;
     for g in grants {
         if !ids.contains_key(&g.owner)
@@ -343,7 +405,43 @@ pub fn run_typed_references(
             return Err("invalid or duplicate typed property".into());
         }
     }
-    run_prepared(
-        program, store, handles, ids, slots, field_ids, max_calls, max_writes,
+    let constructor = if let (Some(g), Some(declared)) = (create, declared) {
+        let mut fields = BTreeMap::new();
+        for field in declared {
+            reader.semantic_node(field)?;
+            let ty = reader.required(field, vocabulary.value_type)?.value;
+            reader.semantic_node(ty)?;
+            let targets: BTreeSet<_> = types
+                .iter()
+                .filter(|(n, t)| **t == ty && !field_ids.contains(n))
+                .map(|(&n, _)| n)
+                .collect();
+            remaining_targets = remaining_targets
+                .checked_sub(targets.len())
+                .ok_or("typed target budget")?;
+            if targets.is_empty() {
+                return Err("constructor has no valid visible value".into());
+            }
+            fields.insert(field, targets);
+        }
+        Some(Constructor {
+            class: g.class,
+            instance_of: vocabulary.instance_of,
+            root: g.root,
+            fields,
+        })
+    } else {
+        None
+    };
+    run_prepared_with_constructor(
+        program,
+        store,
+        handles,
+        ids,
+        slots,
+        field_ids,
+        max_calls,
+        max_writes,
+        constructor,
     )
 }

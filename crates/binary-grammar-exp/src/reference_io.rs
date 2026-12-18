@@ -2,7 +2,8 @@
 //! an invocation carries only local handles and a bounded write overlay.
 use crate::compiler::{HostImports, Import, Program, Ty, Val};
 use binary_core::NodeId;
-use binary_storage::{CommitInfo, Store};
+use binary_pattern::kernel::{MARKER_STATEMENT, ROLE_OBJECT, ROLE_PREDICATE, ROLE_SUBJECT};
+use binary_storage::{ChangeSetBuilder, CommitInfo, Store};
 use std::collections::{BTreeMap, BTreeSet};
 
 type R<T> = Result<T, String>;
@@ -28,8 +29,27 @@ pub(crate) struct Slot {
     pub(crate) targets: BTreeSet<NodeId>,
 }
 
-struct ReferenceEffects<'a> {
-    handles: &'a [NodeId],
+/// The constructor is derived from the authoritative class declarations.
+pub(crate) struct Constructor {
+    pub(crate) class: NodeId,
+    pub(crate) instance_of: NodeId,
+    pub(crate) root: NodeId,
+    pub(crate) fields: BTreeMap<NodeId, BTreeSet<NodeId>>,
+}
+
+/// Only a successful invocation returns new, committed object identities.
+#[derive(Debug)]
+pub struct ReferenceRun {
+    pub value: Val,
+    pub commit: Option<CommitInfo>,
+    /// Index 0 is handle 1; handles are local to this invocation.
+    pub handles: Vec<NodeId>,
+}
+
+struct ReferenceEffects {
+    handles: Vec<NodeId>,
+    builder: ChangeSetBuilder,
+    constructor: Option<Constructor>,
     ids: BTreeMap<NodeId, i64>,
     slots: BTreeMap<(NodeId, NodeId), Slot>,
     calls: usize,
@@ -37,7 +57,7 @@ struct ReferenceEffects<'a> {
     slot_ids: BTreeSet<NodeId>,
 }
 
-impl ReferenceEffects<'_> {
+impl ReferenceEffects {
     fn node(&self, handle: i64) -> R<NodeId> {
         usize::try_from(handle)
             .ok()
@@ -46,12 +66,88 @@ impl ReferenceEffects<'_> {
             .copied()
             .ok_or_else(|| "invalid reference handle".into())
     }
+    fn create(&mut self, bytes: &[u8]) -> R<Val> {
+        let plan = self
+            .constructor
+            .take()
+            .ok_or("constructor absent or already used")?;
+        if bytes.len() != plan.fields.len() * 4 || self.handles.len() >= MAX_HANDLES {
+            return Err("constructor requires every declared field exactly once".into());
+        }
+        let mut values = BTreeMap::new();
+        for pair in bytes.chunks_exact(4) {
+            let field = self.node(u16::from_le_bytes([pair[0], pair[1]]) as i64)?;
+            let value = self.node(u16::from_le_bytes([pair[2], pair[3]]) as i64)?;
+            if !plan
+                .fields
+                .get(&field)
+                .is_some_and(|targets| targets.contains(&value))
+                || values.insert(field, value).is_some()
+            {
+                return Err("invalid constructor field or value type".into());
+            }
+        }
+        let needed = 1 + 4 * (1 + plan.fields.len()) as u64;
+        if self.builder.peek_next_id().checked_add(needed).is_none() {
+            return Err("node identity exhausted".into());
+        }
+        let owner = self.builder.create_node();
+        stage_plain_fact(&mut self.builder, owner, plan.instance_of, plan.class);
+        self.builder.connect(plan.root, owner);
+        for (field, targets) in plan.fields {
+            let value = values[&field];
+            let binding = stage_plain_fact(&mut self.builder, owner, field, value);
+            self.slots.insert(
+                (owner, field),
+                Slot {
+                    binding,
+                    initial: value,
+                    current: value,
+                    writable: true,
+                    targets,
+                },
+            );
+        }
+        self.handles.push(owner);
+        let handle = self.handles.len() as i64;
+        self.ids.insert(owner, handle);
+        Ok(Val::Int(handle))
+    }
 }
 
-impl HostImports for ReferenceEffects<'_> {
+// Same ordinary statement and binding shape as grammar::World::assert_fact_raw.
+fn stage_plain_fact(
+    builder: &mut ChangeSetBuilder,
+    subject: NodeId,
+    predicate: NodeId,
+    object: NodeId,
+) -> NodeId {
+    let stmt = builder.create_node();
+    builder.connect(stmt, MARKER_STATEMENT);
+    let mut binding = stmt;
+    for (role, value) in [
+        (ROLE_SUBJECT, subject),
+        (ROLE_PREDICATE, predicate),
+        (ROLE_OBJECT, object),
+    ] {
+        binding = builder.create_node();
+        builder
+            .connect(stmt, binding)
+            .connect(binding, role)
+            .connect(binding, value);
+    }
+    binding
+}
+
+impl HostImports for ReferenceEffects {
     fn supports(&self, import: &Import) -> bool {
         import.alias == "refs"
             && match import.name.as_str() {
+                "create" => {
+                    self.constructor.is_some()
+                        && import.parameters == [Ty::Bytes]
+                        && import.returns == Ty::Int
+                }
                 "get" => import.parameters == [Ty::Int, Ty::Int] && import.returns == Ty::Int,
                 "set" => {
                     import.parameters == [Ty::Int, Ty::Int, Ty::Int] && import.returns == Ty::Bool
@@ -66,6 +162,7 @@ impl HostImports for ReferenceEffects<'_> {
         }
         self.calls = self.calls.checked_sub(1).ok_or("reference call budget")?;
         match (import.name.as_str(), args) {
+            ("create", [Val::Bytes(fields)]) => self.create(fields.as_slice()),
             ("get", [Val::Int(owner), Val::Int(slot)]) => {
                 let key = (self.node(*owner)?, self.node(*slot)?);
                 let field = self.slots.get(&key).ok_or("ungranted reference slot")?;
@@ -186,8 +283,27 @@ pub(crate) fn run_prepared(
     max_calls: usize,
     max_writes: usize,
 ) -> R<(Val, Option<CommitInfo>)> {
+    let result = run_prepared_with_constructor(
+        program, store, handles, ids, slots, slot_ids, max_calls, max_writes, None,
+    )?;
+    Ok((result.value, result.commit))
+}
+
+pub(crate) fn run_prepared_with_constructor(
+    program: &Program,
+    store: &mut Store,
+    handles: &[NodeId],
+    ids: BTreeMap<NodeId, i64>,
+    slots: BTreeMap<(NodeId, NodeId), Slot>,
+    slot_ids: BTreeSet<NodeId>,
+    max_calls: usize,
+    max_writes: usize,
+    constructor: Option<Constructor>,
+) -> R<ReferenceRun> {
     let mut effects = ReferenceEffects {
-        handles,
+        handles: handles.to_vec(),
+        builder: store.builder(),
+        constructor,
         ids,
         slots,
         calls: max_calls,
@@ -195,7 +311,7 @@ pub(crate) fn run_prepared(
         slot_ids,
     };
     let value = program.run_with_host(&mut effects)?;
-    let mut builder = store.builder();
+    let mut builder = effects.builder;
     for field in effects.slots.into_values() {
         if field.initial != field.current {
             builder
@@ -208,5 +324,9 @@ pub(crate) fn run_prepared(
     } else {
         Some(store.commit(&builder.build()).map_err(|e| e.to_string())?)
     };
-    Ok((value, commit))
+    Ok(ReferenceRun {
+        value,
+        commit,
+        handles: effects.handles,
+    })
 }

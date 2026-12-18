@@ -106,3 +106,51 @@ execution parity. No new persisted object/schema format is introduced.
 ```sh
 cargo test -p binary-grammar-exp --test typed_reference_io --test reference_io --test graph_effects
 ```
+
+## Typed construction and durable object identity
+
+The checked reference runtime now also supports one explicitly authorized
+`refs.create(fields:Bytes)->Int` call per invocation. The host grants a
+class and a separate existing root. The constructor derives the full required
+field set and exact nominal types from the class's graph declarations.
+The temporary ABI takes little-endian (field handle, value handle) u16
+pairs in any order. Every declared field must be supplied exactly once.
+No caller-maintained copy of the schema or per-field allowed-value list
+is needed.
+
+The constructor allocates a fresh object node and encodes its instance-of
+and field statements using the existing statement/role/binding shape.
+A root-to-object link records explicit durable retention. The returned
+invocation-local handle can cross function boundaries and access or
+modify the new object's fields using the same transaction overlay as
+existing objects. All creation, initialization, root linking and subsequent
+writes commit together only after successful execution. Failed calls,
+missing or duplicate fields, wrong types, repeated creation and later
+execution errors publish neither data nor allocated identities.
+
+The successful host result includes the handle table for translation
+to persistent node identity. In particular, the numeric guest handle
+is not a durable ID. The same class definition is reused across instances.
+
+`examples/order-system/reference-create.bina` is executed in the
+checked-package regression: create an order, return the reference from
+a function, update through an alias, reopen the on-disk store, and
+inspect the same object and its updated field while the previous order
+remains unchanged. Additional tests cover a two-field constructor
+and rejected transactions. Run:
+
+```sh
+cargo test -p binary-grammar-exp --test typed_reference_io --test reference_io --test graph_effects
+cargo test -p binary-storage --test lifetime
+```
+
+This is a hosted executable slice, not yet a first-class constructor
+syntax or native-machine-code effect ABI. One construction is permitted
+per invocation; existing visible values only are accepted as initial
+values. The root link retains the object identity in candidate-scoped
+raw-edge reclamation. A fact points toward its subject through a binding,
+so a forward-only raw-edge collector cannot infer all semantic ownership
+from that root. Do not sweep live property statements on the basis of
+raw reachability alone. Semantic root closure and coordinated automatic
+collection remain necessary, alongside temporary object allocation,
+first-class typed references and native/interpreted parity.

@@ -4,7 +4,8 @@ use binary_grammar_exp::{
     grammar::{FactSpec, World},
     persist,
     typed_reference_io::{
-        inspect_property, run_typed_references, FieldGrant, PropertyView, Vocabulary,
+        inspect_property, run_typed_creation, run_typed_references, CreateGrant, FieldGrant,
+        PropertyView, Vocabulary,
     },
 };
 use binary_storage::Store;
@@ -18,6 +19,9 @@ struct Fixture {
     amount_type: NodeId,
 }
 fn fixture(extra: Option<&str>) -> Fixture {
+    fixture_in(Store::in_memory(), extra)
+}
+fn fixture_in(mut store: Store, extra: Option<&str>) -> Fixture {
     let mut w = World::new();
     let vocabulary = Vocabulary {
         instance_of: w.intern("instance-of"),
@@ -40,6 +44,11 @@ fn fixture(extra: Option<&str>) -> Fixture {
     ] {
         w.assert_fact_raw(FactSpec::new(s, p, o));
     }
+    if extra == Some("second-field") {
+        let field2 = w.intern("currency");
+        w.assert_fact_raw(FactSpec::new(class, vocabulary.has_field, field2));
+        w.assert_fact_raw(FactSpec::new(field2, vocabulary.value_type, text_type));
+    }
     match extra {
         Some("duplicate-value") => {
             w.assert_fact_raw(FactSpec::new(owner, field, new));
@@ -55,7 +64,6 @@ fn fixture(extra: Option<&str>) -> Fixture {
         }
         _ => {}
     }
-    let mut store = Store::in_memory();
     persist::install(&mut store, &w).unwrap();
     Fixture {
         store,
@@ -216,4 +224,222 @@ fn ambiguous_and_qualified_contracts_rejected() {
         );
         assert_eq!(f.store.export_checkpoint().unwrap(), before);
     }
+}
+
+fn durable_root(store: &mut Store) -> NodeId {
+    let mut b = store.builder();
+    let root = b.create_node();
+    b.bind_symbol("orders-root", root);
+    store.commit(&b.build()).unwrap();
+    root
+}
+const CREATE: &str = "import refs.create(fields:Bytes)->Int;";
+#[test]
+fn constructor_return_alias_mutation_and_durable_identity() -> Result<(), String> {
+    struct Temp(std::path::PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let path = std::env::temp_dir().join(format!("bina-typed-create-{}", std::process::id()));
+    std::fs::create_dir(&path).map_err(|e| e.to_string())?;
+    let temp = Temp(path);
+    let mut f = fixture_in(Store::open(&temp.0).map_err(|e| e.to_string())?, None);
+    let root = durable_root(&mut f.store);
+    let rev = f.store.commits();
+    let p = compiler::check_source(include_str!(
+        "../../../examples/order-system/reference-create.bina"
+    ))?;
+    let p = compiler::load_compiled_package(&compiler::compile_package(&p)?)?;
+    let before = f.store.graph().next_id();
+    let r = run_typed_creation(
+        &p,
+        &mut f.store,
+        rev,
+        f.vocabulary,
+        &f.handles,
+        &[],
+        Some(CreateGrant {
+            class: f.class,
+            root,
+        }),
+        2000,
+        3,
+        1,
+    )?;
+    assert_eq!(r.value, Val::Int(6));
+    assert_eq!(r.handles.len(), 6);
+    let owner = r.handles[5];
+    assert_eq!(owner, NodeId(before));
+    assert_eq!(r.commit.unwrap().commit_id, rev + 1);
+    assert!(f.store.graph().exists(root, owner));
+    assert_eq!(
+        inspect_property(&f.store, rev + 1, f.vocabulary, owner, f.handles[1], 1000)?.value,
+        f.handles[3]
+    );
+    assert_eq!(
+        inspect_property(
+            &f.store,
+            rev + 1,
+            f.vocabulary,
+            f.handles[0],
+            f.handles[1],
+            1000
+        )?
+        .value,
+        f.handles[2]
+    );
+    let Fixture {
+        store,
+        vocabulary,
+        handles,
+        class,
+        ..
+    } = f;
+    drop(store);
+    let store = Store::open(&temp.0).map_err(|e| e.to_string())?;
+    assert_eq!(store.symbols().resolve("orders-root"), Some(root));
+    assert!(store.graph().exists(root, owner));
+    let view = inspect_property(&store, store.commits(), vocabulary, owner, handles[1], 1000)?;
+    assert_eq!(view.class, class);
+    assert_eq!(view.value, handles[3]);
+    assert!(store
+        .preview_reclaim(store.commits(), &[owner], &[], 1000)
+        .unwrap()
+        .is_empty());
+    let world = persist::load(&store).unwrap();
+    binary_grammar_exp::grammar::validate(&world).unwrap();
+    Ok(())
+}
+
+#[test]
+fn constructor_rejects_malformed_or_ungranted_operations_without_allocating() -> Result<(), String>
+{
+    let mut f = fixture(None);
+    let root = durable_root(&mut f.store);
+    let rev = f.store.commits();
+    let grant = CreateGrant {
+        class: f.class,
+        root,
+    };
+    let before = f.store.export_checkpoint().unwrap();
+    for (body, permission, calls, writes) in [
+        ("refs.create(bytes(0x02000300))", None, 2, 1),
+        ("refs.create(bytes(0x))", Some(grant), 2, 1),
+        ("refs.create(bytes(0x02000500))", Some(grant), 2, 1),
+        ("refs.create(bytes(0x01000300))", Some(grant), 2, 1),
+        ("refs.create(bytes(0x0200ff00))", Some(grant), 2, 1),
+        ("refs.create(bytes(0x0200030002000400))", Some(grant), 2, 1),
+        (
+            "let a:Int=refs.create(bytes(0x02000300)); refs.create(bytes(0x02000400))",
+            Some(grant),
+            2,
+            1,
+        ),
+        (
+            "let a:Int=refs.create(bytes(0x02000300)); byte_at(bytes(0x),0)",
+            Some(grant),
+            2,
+            1,
+        ),
+        (
+            "let a:Int=refs.create(bytes(0x02000300)); refs.get(a,2)",
+            Some(grant),
+            1,
+            1,
+        ),
+        (
+            "let a:Int=refs.create(bytes(0x02000300)); let ok:Bool=refs.set(a,2,4); a",
+            Some(grant),
+            2,
+            0,
+        ),
+        (
+            "let a:Int=refs.create(bytes(0x02000300)); let ok:Bool=refs.set(a,2,5); a",
+            Some(grant),
+            2,
+            1,
+        ),
+    ] {
+        let p = compiler::check_source(&format!("{IMPORTS} {CREATE} fn main()->Int{{{body}}}"))?;
+        assert!(
+            run_typed_creation(
+                &p,
+                &mut f.store,
+                rev,
+                f.vocabulary,
+                &f.handles,
+                &[],
+                permission,
+                2000,
+                calls,
+                writes
+            )
+            .is_err(),
+            "{body}"
+        );
+        assert_eq!(f.store.export_checkpoint().unwrap(), before);
+    }
+    Ok(())
+}
+
+#[test]
+fn all_fields_are_required_and_order_independent() -> Result<(), String> {
+    let mut f = fixture(Some("second-field"));
+    let root = durable_root(&mut f.store);
+    let mut handles = f.handles.to_vec();
+    let currency = f.store.symbols().resolve("currency").unwrap();
+    handles.push(currency);
+    let grant = CreateGrant {
+        class: f.class,
+        root,
+    };
+    let rev = f.store.commits();
+    let before = f.store.export_checkpoint().unwrap();
+    for pairs in ["02000300", "0200030002000400", "0200030006000400"] {
+        let p = compiler::check_source(&format!(
+            "{CREATE} fn main()->Int{{refs.create(bytes(0x{pairs}))}}"
+        ))?;
+        assert!(run_typed_creation(
+            &p,
+            &mut f.store,
+            rev,
+            f.vocabulary,
+            &handles,
+            &[],
+            Some(grant),
+            2000,
+            1,
+            0
+        )
+        .is_err());
+        assert_eq!(f.store.export_checkpoint().unwrap(), before);
+    }
+    let p = compiler::check_source(&format!(
+        "{CREATE} fn main()->Int{{refs.create(bytes(0x0600050002000300))}}"
+    ))?;
+    let r = run_typed_creation(
+        &p,
+        &mut f.store,
+        rev,
+        f.vocabulary,
+        &handles,
+        &[],
+        Some(grant),
+        2000,
+        1,
+        0,
+    )?;
+    assert_eq!(r.value, Val::Int(7));
+    let owner = r.handles[6];
+    assert_eq!(
+        inspect_property(&f.store, rev + 1, f.vocabulary, owner, currency, 1000)?.value,
+        handles[4]
+    );
+    assert_eq!(
+        inspect_property(&f.store, rev + 1, f.vocabulary, owner, handles[1], 1000)?.value,
+        handles[2]
+    );
+    Ok(())
 }

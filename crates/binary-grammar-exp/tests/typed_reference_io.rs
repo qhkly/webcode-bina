@@ -1246,6 +1246,7 @@ fn native_bina_contract_policy_executes_inside_graph_transaction() -> Result<(),
     assert_eq!(policy.calls_for("replacement_plan"), 1);
     assert!(policy.calls_for("decode_facts") > 0);
     assert_eq!(policy.calls_for("encode_operations"), 1);
+    assert_eq!(policy.calls_for("decode_operations"), 1);
     use binary_grammar_exp::typed_reference_io::TargetPolicy;
     let rows: Vec<u8> = (0..256)
         .flat_map(|i| (if i % 2 == 0 { u64::MAX } else { 1 }).to_le_bytes())
@@ -1285,6 +1286,41 @@ fn native_bina_contract_policy_executes_inside_graph_transaction() -> Result<(),
         }
     }
 
+    for bad in [
+        vec![0],
+        vec![5],
+        vec![1; 8],
+        vec![3; 16],
+        vec![0; 2177],
+        vec![1; 1161],
+    ] {
+        assert_eq!(
+            policy
+                .decode_operations(compiler::Bytes::new(&bad)?)?
+                .as_slice(),
+            [255]
+        );
+        assert_eq!(
+            checked
+                .decode_operations(compiler::Bytes::new(&bad)?)?
+                .as_slice(),
+            [255]
+        );
+    }
+    let rows: Vec<u8> = (0..128u64)
+        .flat_map(|i| {
+            let mut row = vec![3];
+            row.extend_from_slice(&i.to_le_bytes());
+            row.extend_from_slice(&u64::MAX.to_le_bytes());
+            row
+        })
+        .collect();
+    assert_eq!(
+        policy
+            .decode_operations(compiler::Bytes::new(&rows)?)?
+            .as_slice(),
+        rows
+    );
     exercise_fact_decoder(&mut checked)?;
     exercise_fact_decoder(&mut policy)?;
 

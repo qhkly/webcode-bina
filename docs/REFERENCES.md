@@ -507,3 +507,12 @@ without modifying the WAL or checkpoint. The existing CRC, physical
 I/O and recovery engine remain in Rust. This is an opt-in self-hosting
 step, not a performance improvement claim. Regenerate older policy
 images for the five-export contract.
+
+The sixth contract export, `decode_operations`, reverses the canonical
+graph operation encoding into bounded fixed-width rows. It rejects
+unknown tags, truncated records and batches exceeding 128 operations.
+The opt-in commit path checks the native round trip against the
+authorized input, in addition to the existing storage validation.
+This is a decoder foundation for recovery, not a replacement for WAL
+replay or CRC validation. The extra round trip is a verification cost,
+not a performance optimization. Regenerate earlier policy images.

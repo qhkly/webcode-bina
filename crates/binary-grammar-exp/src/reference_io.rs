@@ -684,6 +684,9 @@ fn encode_changes(changes: &ChangeSet, policy: &mut dyn TargetPolicy) -> R<Vec<u
             expected += if tag <= 2 { 9 } else { 17 };
         }
         let output = policy.encode_operations(Bytes::new(&rows)?)?;
+        if policy.decode_operations(output.clone())?.as_slice() != rows {
+            return Err("operation roundtrip mismatch".into());
+        }
         if output.as_slice().len() != expected {
             return Err("invalid encoded operation length".into());
         }

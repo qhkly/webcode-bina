@@ -87,4 +87,23 @@ pub fn encode_operations(rows:Bytes)->Bytes {
         if byte_at(state,0)*17==byte_len(rows){byte_slice(state,1,byte_len(state))}else{bytes(0xff)}
     }
 }
+pub fn decode_operations(data:Bytes)->Bytes {
+    if byte_len(data)>2176{bytes(0xff)}else{
+        let state:Bytes=while state:Bytes=bytes(0x0000);byte_at(state,0)+byte_at(state,1)*256<byte_len(data){
+            let pos:Int=byte_at(state,0)+byte_at(state,1)*256;
+            let tag:Int=byte_at(data,pos);
+            let size:Int=if tag==1 || tag==2{9}else{if tag==3 || tag==4{17}else{0}};
+            if size==0 || pos+size>byte_len(data) || byte_len(state)>=2178{
+                byte_push(byte_push(bytes(0x),255),255)
+            }else{
+                let next:Int=pos+size;
+                let high:Int=while n:Int=0;(n+1)*256<=next{n+1};
+                let prefix:Bytes=byte_push(byte_push(bytes(0x),next-high*256),high);
+                let row:Bytes=if size==9{byte_concat(byte_slice(data,pos,next),bytes(0x0000000000000000))}else{byte_slice(data,pos,next)};
+                byte_concat(prefix,byte_concat(byte_slice(state,2,byte_len(state)),row))
+            }
+        };
+        if byte_at(state,0)+byte_at(state,1)*256==byte_len(data){byte_slice(state,2,byte_len(state))}else{bytes(0xff)}
+    }
+}
 fn main()->Int{0}

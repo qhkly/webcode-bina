@@ -419,6 +419,9 @@ pub fn run_typed_scoped_creation(
 pub trait TargetPolicy {
     fn matching_targets(&mut self, expected: Bytes, types: Bytes) -> R<Bytes>;
     /// Return three value endpoint indices per six-endpoint fact row.
+    fn decode_operations(&mut self, _data: Bytes) -> R<Bytes> {
+        Err("operation decoder unavailable".into())
+    }
     fn encode_operations(&mut self, _rows: Bytes) -> R<Bytes> {
         Err("operation encoder unavailable".into())
     }
@@ -443,6 +446,12 @@ impl TargetPolicy for Program {
         )? {
             Val::Bytes(result) => Ok(result),
             _ => Err("invalid target policy result type".into()),
+        }
+    }
+    fn decode_operations(&mut self, data: Bytes) -> R<Bytes> {
+        match self.call_export("decode_operations", &[Val::Bytes(data)])? {
+            Val::Bytes(result) => Ok(result),
+            _ => Err("invalid operation decoder type".into()),
         }
     }
     fn encode_operations(&mut self, rows: Bytes) -> R<Bytes> {

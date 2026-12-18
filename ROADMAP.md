@@ -48,4 +48,4 @@ See [architecture and release boundaries](docs/ARCHITECTURE.md) and [local MCP p
 
 ## Reference semantics and lifetime
 
-The [first executable slice](docs/REFERENCES.md) tests shared node references, explicit mutation authority, atomic slot updates and bounded reclamation on persistent order data. Next: graph-derived field contracts, semantic lookup, typed allocation and native/interpreted parity.
+The [first executable slice](docs/REFERENCES.md) tests shared node references, explicit mutation authority, atomic slot updates and bounded reclamation on persistent order data. Graph-derived field contracts, semantic lookup and hosted typed persistent construction now have executable coverage. Next: predictable temporary lifetimes, first-class typed references, and native/interpreted parity, following the [lifetime decision](docs/LIFETIME.md). A general GC is not a milestone requirement.

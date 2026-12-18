@@ -29,3 +29,5 @@ All items above are roadmap objectives. The initial public alpha persists checke
 ## Reference and lifetime implementation
 
 See [the first executable reference/lifetime slice](REFERENCES.md) for the tested scoped reference operations, transactional updates, conservative cycle reclamation and restart verification. The first-class typed/native reference path remains a roadmap item.
+
+Lifetime and retention follow the [engineering decision](LIFETIME.md): durable data remains by default; temporary resources use predictable lifetimes first; logical deletion is distinct from safe physical reclamation.

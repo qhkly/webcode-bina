@@ -53,8 +53,9 @@ first-class reference type. The host grants slots and permitted target
 values; the compiler does not yet derive grants from graph type contracts.
 The effect adapter and collector currently run in Rust. Native-machine-code
 effect execution, a typed reference/field API, graph-backed allocation and
-return-value root management, automatic candidate discovery, and concurrent
-reader/root coordination remain to be implemented. Reclamation is explicit
+return-value lifetime management and concurrent reader/root coordination
+remain to be implemented. Automatic candidate discovery is optional and
+requires evidence under the [lifetime decision](LIFETIME.md). Reclamation is explicit
 and candidate-scoped, not automatic global GC; a trusted caller must
 supply all relevant live roots. Existing snapshots are not rewritten.
 Do not run a global destructive sweep over a mixed program/data graph.
@@ -151,6 +152,8 @@ values. The root link retains the object identity in candidate-scoped
 raw-edge reclamation. A fact points toward its subject through a binding,
 so a forward-only raw-edge collector cannot infer all semantic ownership
 from that root. Do not sweep live property statements on the basis of
-raw reachability alone. Semantic root closure and coordinated automatic
-collection remain necessary, alongside temporary object allocation,
-first-class typed references and native/interpreted parity.
+raw reachability alone. Semantic ownership must be respected whenever reclaiming explicitly
+eligible nodes. Automatic global collection is not a requirement. See the
+[lifetime decision](LIFETIME.md): prioritize predictable temporary lifetimes,
+explicit deletion and safe bounded reclamation. First-class typed
+references and native/interpreted parity remain open.

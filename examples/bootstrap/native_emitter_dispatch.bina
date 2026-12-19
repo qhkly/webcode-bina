@@ -1,3 +1,4 @@
+import driver.export_request(p:Bytes,name:Bytes)->Bytes;
 import hash.compress_blocks(state:Bytes,data:Bytes)->Bytes;
 import hash.setup(n:Int)->Bytes;
 import header.executable_filter_text_size(n:Int)->Int;
@@ -220,7 +221,8 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
         let id:Int=byte_at(op,1);
         let arena:Int=byte_at(op,2);
         if arena>1 {bytes(0x)}else{
-            if k==6 {bytes(0x42454d495437)}else{
+            if k==6 {bytes(0x42454d495438)}else{
+            if k==17 {driver.export_request(a,b)}else{
             if k==15 {hash.compress_blocks(a,b)}else{
             if k==16 {if byte_len(a)==4 {hash.setup(le32(a,0))}else{bytes(0x)}}else{
             if k==13 {executable_layout(a,id)}else{
@@ -250,6 +252,7 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
     }
     }
 }
+    }
     }
     }
     }

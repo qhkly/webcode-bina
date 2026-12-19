@@ -220,7 +220,7 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         assert!(r.status.success(), "operation {:?}: {}",op,r.status);
         r.stdout
     };
-    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT7");
+    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT8");
     let page: Vec<u8> = (0..4096).map(|i| (i * 137) as u8).collect();
     let setup = invoke([16,0,0], &[&4096u32.to_le_bytes()]);
     assert_eq!(setup.len(),96);
@@ -286,6 +286,22 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     assert!(invoke([7, 0, 0], &[&body[..body.len() - 1], &mapping]).is_empty());
     assert!(invoke([7, 0, 0], &[&body, &[1; 16]]).is_empty());
     let pkg = fs::read(&bpk).unwrap();
+    assert_eq!(invoke([17,0,0], &[&pkg,b"answer"]), [1,1,0]);
+    assert!(invoke([17,0,0], &[&pkg,b"absent"]).is_empty());
+    assert!(invoke([17,0,0], &[&pkg[..20],b"answer"]).is_empty());
+    let mut invalid = pkg.clone();
+    invalid[12] = 1;
+    assert!(invoke([17,0,0], &[&invalid,b"answer"]).is_empty());
+    let mixed = compiler::compile_package(&compiler::check_source(
+        "pub fn f(a:Bytes,b:Bool,c:Int)->Bytes{if b{a}else{byte_push(a,c)}} pub fn g()->Bool{true} fn main()->Int{0}"
+    )?)?;
+    let request = invoke([17,0,0], &[&mixed,b"f"]);
+    assert_eq!(request[0],2);
+    assert_eq!(&request[2..], &[2,1,0,2]);
+    let request = invoke([17,0,0], &[&mixed,b"g"]);
+    assert_eq!(request[0],2);
+    assert_eq!(&request[2..], &[1]);
+
     assert!(invoke([5, 1, 0], &[&pkg, &[0], &[0, 0, 255]]).is_empty());
     assert!(invoke([5, 1, 2], &[&pkg, &[0], &[]]).is_empty());
     assert!(invoke([5, 1, 0], &[&[], &[0], &[]]).is_empty());

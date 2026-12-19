@@ -87,6 +87,38 @@ fn prepare(p:Bytes,entry:Int)->Bytes {
         }
     }
 }
+pub fn export_request(p:Bytes,name:Bytes)->Bytes {
+    if byte_len(p)<=20 || byte_len(p)>65534 || byte_len(name)==0 || byte_len(name)>255 {bytes(0x)}else{
+        let n:Int=byte_at(p,8);
+        let exports:Int=byte_at(p,16);
+        if n<1 || n>254 || exports<1 || exports>24 || byte_slice(p,0,8)!=bytes(0x42494e4149523031) || byte_slice(p,9,16)!=bytes(0x00000000000000) || byte_slice(p,17,20)!=bytes(0x000000) {bytes(0x)}else{
+            let h:Bytes=while h:Bytes=body.word(20);byte_len(h)>0 && byte_len(h)<n+2 {header(p,h)};
+            if byte_len(h)!=n+2 {bytes(0x)}else{
+                let state:Bytes=while state:Bytes=byte_concat(byte_slice(h,0,2),bytes(0x0000));byte_len(state)==4 && byte_at(state,2)<exports {
+                    let pos:Int=body.read16(state,0);
+                    let end:Int=skip_export(p,pos);
+                    if end==0 {bytes(0x)}else{
+                        let id:Int=byte_at(p,end-8);
+                        let found:Int=byte_at(state,3);
+                        if byte_at(p,pos)==0 || id<1 || id>n || byte_slice(p,end-7,end)!=bytes(0x00000000000000) {bytes(0x)}else{
+                            let match_name:Bool=byte_slice(p,pos+1,end-8)==name;
+                            if match_name && found!=0 {bytes(0x)}else{
+                                byte_push(byte_push(body.word(end),byte_at(state,2)+1),if match_name{id}else{found})
+                            }
+                        }
+                    }
+                };
+                if byte_len(state)!=4 {bytes(0x)}else{
+                    let id:Int=byte_at(state,3);
+                    if id==0 {bytes(0x)}else{
+                        let pos:Int=while pos:Int=20;byte_at(p,pos)<id {pos+10+9*byte_at(p,pos+8)};
+                        byte_concat(byte_push(byte_push(bytes(0x),n),id),byte_slice(p,pos+9,pos+10+byte_at(p,pos+8)))
+                    }
+                }
+            }
+        }
+    }
+}
 fn finish(p:Bytes,funcs:Bytes,entry:Int,sig:Bytes)->Bytes {
     if byte_len(funcs)<3 || byte_at(funcs,2)!=byte_at(p,8) {bytes(0x)}else{
         let n:Int=byte_at(p,8);

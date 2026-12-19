@@ -1970,3 +1970,23 @@ handles package identity hashes, package loading/link orchestration,
 machine-code joining, chunk dispatch and file publication. Reuse the
 existing native algorithms and reduce process overhead before expanding
 this path; do not equate native signing with host-free toolchain rebuild.
+
+### Native export request decoding (BEMIT8)
+
+Operation 17 reads a named export directly from the canonical closed
+BINAIR01 package and returns function count, canonical entry ID and
+parameter/result type tags. It reuses the emitter's function-header
+validation and export record boundaries, rejects missing or repeated
+matching names, invalid IDs, imports and truncated headers. The
+standalone emitter uses this operation instead of deserializing the
+entire checked program again in Rust to recover the export request.
+Existing protocols retain their earlier behavior.
+
+This is a decoder for the already checked native export unit, not a
+general package verifier. The external image entry and linked-unit
+builder still check the complete package before emission. The
+three-generation pair test exercises actual native decoding, mixed
+parameter signatures and malformed headers, and verifies deterministic
+executables and application execution. The targeted test passed in
+approximately 85 seconds; independent linking and rebuild orchestration
+remain open.

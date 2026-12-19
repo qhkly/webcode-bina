@@ -926,7 +926,7 @@ impl StandaloneEmitter {
 
     pub(crate) fn supports_relocation(&self) -> R<bool> {
         match self.invoke([6, 0, 0], &[])?.as_slice() {
-            b"BEMIT3" | b"BEMIT4" | b"BEMIT5" | b"BEMIT6" | b"BEMIT7" => Ok(true),
+            b"BEMIT3" | b"BEMIT4" | b"BEMIT5" | b"BEMIT6" | b"BEMIT7" | b"BEMIT8" => Ok(true),
             b"BEMIT2" | b"" => Ok(false),
             _ => Err("unsupported standalone emitter protocol".into()),
         }
@@ -934,7 +934,7 @@ impl StandaloneEmitter {
 
     pub(crate) fn supports_link_graph(&self) -> R<bool> {
         match self.invoke([6, 0, 0], &[])?.as_slice() {
-            b"BEMIT4" | b"BEMIT5" | b"BEMIT6" | b"BEMIT7" => Ok(true),
+            b"BEMIT4" | b"BEMIT5" | b"BEMIT6" | b"BEMIT7" | b"BEMIT8" => Ok(true),
             b"BEMIT3" | b"BEMIT2" | b"" => Ok(false),
             _ => Err("unsupported standalone emitter protocol".into()),
         }
@@ -942,7 +942,7 @@ impl StandaloneEmitter {
 
     pub(crate) fn supports_package_writer(&self) -> R<bool> {
         match self.invoke([6, 0, 0], &[])?.as_slice() {
-            b"BEMIT5" | b"BEMIT6" | b"BEMIT7" => Ok(true),
+            b"BEMIT5" | b"BEMIT6" | b"BEMIT7" | b"BEMIT8" => Ok(true),
             b"BEMIT4" | b"BEMIT3" | b"BEMIT2" | b"" => Ok(false),
             _ => Err("unsupported standalone emitter protocol".into()),
         }
@@ -951,7 +951,7 @@ impl StandaloneEmitter {
     #[cfg(target_arch = "aarch64")]
     pub(crate) fn package_executable(&self, code: Vec<u8>, arity: u8) -> R<Vec<u8>> {
         let version = self.invoke([6, 0, 0], &[])?;
-        if version != b"BEMIT6" && version != b"BEMIT7" {
+        if version != b"BEMIT6" && version != b"BEMIT7" && version != b"BEMIT8" {
             return crate::bootstrap::pipeline_executable(code, arity);
         }
         if !(1..=8).contains(&arity) || code.len() < 4 || code.len() > 524288 || code.len() % 4 != 0 {
@@ -972,7 +972,7 @@ impl StandaloneEmitter {
         bytes.extend(code);
         bytes.resize(text_size, 0);
         let mut hashes = Vec::new();
-        if version == b"BEMIT7" {
+        if version == b"BEMIT7" || version == b"BEMIT8" {
             let setup = self.invoke([16, 0, 0], &[&4096u32.to_le_bytes()])?;
             if setup.len() != 96 {
                 return Err("invalid native signing hash setup".into());
@@ -1025,11 +1025,22 @@ impl StandaloneEmitter {
         if version.is_empty() {
             return self.emit_legacy(package, name, compiler_arena);
         }
-        if version != b"BEMIT2" && version != b"BEMIT3" && version != b"BEMIT4" && version != b"BEMIT5" && version != b"BEMIT6" && version != b"BEMIT7" {
+        if version != b"BEMIT2" && version != b"BEMIT3" && version != b"BEMIT4" && version != b"BEMIT5" && version != b"BEMIT6" && version != b"BEMIT7" && version != b"BEMIT8" {
             return Err("unsupported standalone emitter protocol".into());
         }
-        let (id, signature, count) = compiler::arm64_export_request(package, name, true)?;
-        let id = u8::try_from(id).map_err(|_| "invalid export ID")?;
+        let (id, signature, count) = if version == b"BEMIT8" {
+            let request = self.invoke([17, 0, 0], &[package, name.as_bytes()])?;
+            if !(3..=11).contains(&request.len()) || request[0] == 0
+                || request[0] > 254 || request[1] == 0 || request[1] > request[0]
+                || request[2..].iter().any(|&tag| tag > 3)
+            {
+                return Err("native export request rejected".into());
+            }
+            (request[1], request[2..].to_vec(), request[0] as usize)
+        } else {
+            let (id, signature, count) = compiler::arm64_export_request(package, name, true)?;
+            (u8::try_from(id).map_err(|_| "invalid export ID")?, signature, count)
+        };
         let mut state = Vec::new();
         let mut fragments = Vec::new();
         for i in 0..=count {

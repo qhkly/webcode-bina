@@ -2043,3 +2043,14 @@ with byte-identical binaries and application execution. This migrates
 call-edge extraction, but full checked package decoding, linker control
 and process/file IO still require the host. Earlier emitters retain the
 existing call graph path.
+
+### Native export symbol table extraction (BEMIT12)
+
+Operation 21 extracts export names, parameter and return types, and local
+function identities from bounded BINAIR01 packages. Fresh-pair linking
+uses these tables for native symbol resolution, cross-checked against the
+Rust checked IR. Older emitters retain the existing symbol table path.
+The ARM64 macOS three-generation regression passed in 89.73 seconds,
+including binary equality, application execution and malformed table tests.
+Full package verification and link orchestration remain hosted; this does
+not yet establish autonomous native rebuild.

@@ -220,7 +220,7 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         assert!(r.status.success(), "operation {:?}: {}",op,r.status);
         r.stdout
     };
-    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT11");
+    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT12");
     let expr = [3,7,0,0,0,0,0,0,0,0,1,3,9,0,0,0,0,0,0,0,0,0];
     assert_eq!(invoke([20,0,0], &[&expr]), [1,7,0,0,0,0,0,0,0,9,0,0,0,0,0,0,0]);
     assert_eq!(invoke([20,0,0], &[&[1,1]]), [1]);
@@ -309,6 +309,12 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     )?)?;
     assert_eq!(invoke([19,0,0], &[&imports]), b"\x01\x05alpha\x04beta");
     assert_eq!(invoke([19,0,0], &[&mixed]), b"\x01");
+    let symbols = invoke([21,0,0], &[&mixed]);
+    assert_eq!(symbols[0],1);
+    let key = [1,b'f',4,2,1,0,2];
+    assert_eq!(invoke([10,0,0], &[&symbols[1..],&key]).len(),8);
+    assert!(invoke([21,0,0], &[&mixed[..20]]).is_empty());
+    assert!(invoke([21,0,0], &[b"invalid"]).is_empty());
     assert!(invoke([19,0,0], &[&imports[..20]]).is_empty());
     assert!(invoke([19,0,0], &[b"invalid"]).is_empty());
     let request = invoke([17,0,0], &[&mixed,b"f"]);

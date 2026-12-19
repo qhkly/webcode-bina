@@ -297,7 +297,7 @@ pub(crate) fn link_with_leaves(
     edges:&std::collections::BTreeMap<(String,String),String>,
     leaves:&std::collections::BTreeSet<String>,
 )->R<Program>{
-    link_impl(root,programs,edges,leaves,None)
+    link_impl(root,programs,edges,leaves,None,None)
 }
 pub(crate) type LinkPolicy<'a> = dyn FnMut(u8, &[u8], &[u8])->R<Option<Vec<u8>>> + 'a;
 pub(crate) fn link_relocated(
@@ -306,7 +306,25 @@ pub(crate) fn link_relocated(
     edges:&std::collections::BTreeMap<(String,String),String>,
     relocate:&mut LinkPolicy<'_>,
 )->R<Program>{
-    link_impl(root,programs,edges,&std::collections::BTreeSet::new(),Some(relocate))
+    link_impl(root,programs,edges,&std::collections::BTreeSet::new(),Some(relocate),None)
+}
+pub(crate) fn link_relocated_with_symbols(
+    root:&str,
+    programs:std::collections::BTreeMap<String,Program>,
+    edges:&std::collections::BTreeMap<(String,String),String>,
+    relocate:&mut LinkPolicy<'_>,
+    symbols:&std::collections::BTreeMap<String,Vec<u8>>,
+)->R<Program>{
+    link_impl(root,programs,edges,&std::collections::BTreeSet::new(),Some(relocate),Some(symbols))
+}
+pub(crate) fn checked_symbol_table(p:&Program)->Vec<u8>{
+    let mut table=Vec::new();
+    for (name,id) in &p.0.exports {
+        let f=&p.0.functions[id];
+        table.extend(native_symbol_key(name,f.params.iter().map(|(_,t)|*t),f.body.ty()));
+        table.extend_from_slice(&id.0.to_le_bytes());
+    }
+    table
 }
 fn native_symbol_key(name:&str, params:impl Iterator<Item=Ty>, returns:Ty)->Vec<u8>{
     let tag=|ty|match ty{Ty::Int=>0,Ty::Bool=>1,Ty::Bytes=>2,Ty::Ref=>3};
@@ -323,6 +341,7 @@ fn link_impl(
     edges:&std::collections::BTreeMap<(String,String),String>,
     leaves:&std::collections::BTreeSet<String>,
     mut relocate:Option<&mut LinkPolicy<'_>>,
+    symbols:Option<&std::collections::BTreeMap<String,Vec<u8>>>,
 )->R<Program>{
     use binary_core::NodeId;
     use std::collections::BTreeMap;
@@ -380,12 +399,9 @@ fn link_impl(
                 .ok_or("undeclared package alias")?;
             let dep = programs.get(target).ok_or("missing linked dependency")?;
             let resolved=if let Some(policy)=relocate.as_deref_mut(){
-                let mut table=Vec::new();
-                for (name,id) in &dep.0.exports {
-                    let f=&dep.0.functions[id];
-                    table.extend(native_symbol_key(name,f.params.iter().map(|(_,t)|*t),f.body.ty()));
-                    table.extend_from_slice(&id.0.to_le_bytes());
-                }
+                let table=if let Some(tables)=symbols {
+                    tables.get(target).ok_or("missing native export table")?.clone()
+                }else{checked_symbol_table(dep)};
                 let key=native_symbol_key(&import.name,import.parameters.iter().copied(),import.returns);
                 policy(10,&table,&key)?
             }else{None};

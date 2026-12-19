@@ -959,7 +959,7 @@ fn rebuild_fresh_pair(
     let previous = fs::canonicalize(previous).map_err(|e| e.to_string())?;
     let temp = crate::native_compiler::Scratch::new(scratch)?;
     let native_imports = emitter.supports_import_aliases()?;
-    let compile = |code: &str| -> R<(compiler::Program,Vec<String>)> {
+    let compile = |code: &str| -> R<(compiler::Program,Vec<String>,Vec<u8>)> {
         let bytes = crate::native_compiler::call_standalone(&previous,&temp,code.as_bytes())?;
         let checked = compiler::load_compiled_package(&bytes)?;
         let expected: Vec<_> = checked.imports().into_iter().map(|i| i.alias).collect();
@@ -968,7 +968,12 @@ fn rebuild_fresh_pair(
             if result != expected { return Err("native import table differs from checked IR".into()); }
             result
         } else { expected };
-        Ok((checked,aliases))
+        let expected_symbols = compiler::checked_symbol_table(&checked);
+        let symbols = if let Some(native) = emitter.export_symbols(&bytes)? {
+            if native != expected_symbols { return Err("native export table differs from checked IR".into()); }
+            native
+        } else { expected_symbols };
+        Ok((checked,aliases,symbols))
     };
     let extended = emitter.supports_link_graph()?;
     let native_writer = emitter.supports_package_writer()?;
@@ -977,10 +982,12 @@ fn rebuild_fresh_pair(
                  filename: &str, extras: &[(&str,&str)]| -> R<Vec<u8>> {
         let mut programs = BTreeMap::new();
         let mut aliases = BTreeMap::new();
+        let mut symbols = BTreeMap::new();
         let mut add = |name:String, code:&str| -> R<()> {
-            let (program,imports) = compile(code).map_err(|e|format!("{name}: {e}"))?;
+            let (program,imports,exports) = compile(code).map_err(|e|format!("{name}: {e}"))?;
             if programs.insert(name.clone(),program).is_some() { return Err("duplicate fresh module".into()); }
-            aliases.insert(name,imports);
+            aliases.insert(name.clone(),imports);
+            symbols.insert(name,exports);
             Ok(())
         };
         for (name,code) in modules {
@@ -1000,7 +1007,7 @@ fn rebuild_fresh_pair(
         let (programs,edges) = link_fresh_modules(programs,deps,root,&extra_edges,
             if extended { Some(&mut policy) } else { None },Some(&aliases))?;
         let linked = if relocation {
-            compiler::link_relocated(root,programs,&edges,&mut policy)?
+            compiler::link_relocated_with_symbols(root,programs,&edges,&mut policy,&symbols)?
         } else {
             compiler::link(root,programs,&edges)?
         };

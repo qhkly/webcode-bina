@@ -1,3 +1,9 @@
+import header.executable_filter_text_size(n:Int)->Int;
+import header.executable_filter_prefix(n:Int,sig:Int)->Bytes;
+import header.executable_stage_text_size(n:Int)->Int;
+import header.executable_stage_prefix(n:Int,sig:Int,arity:Int)->Bytes;
+import sign.signature_size(n:Int)->Int;
+import sign.signature_finish(n:Int,hashes:Bytes)->Bytes;
 import output.package_batch(records:Bytes)->Bytes;
 import output.package_record(kind:Int,data:Bytes)->Bytes;
 import driver.emit_export_begin(p:Bytes,id:Int)->Bytes;
@@ -190,13 +196,31 @@ fn resolve_symbol(table:Bytes,key:Bytes)->Bytes {
     }
 }
 
+fn layout_word(n:Int)->Bytes {
+    let hi:Int=while q:Int=0;(q+1)*256<=n{q+1};
+    let upper:Int=while q:Int=0;(q+1)*256<=hi{q+1};
+    byte_push(byte_push(byte_push(byte_push(bytes(0x),n-hi*256),hi-upper*256),upper),0)
+}
+fn executable_layout(a:Bytes,arity:Int)->Bytes {
+    if byte_len(a)!=4 || arity<1 || arity>8 {bytes(0x)}else{
+        let n:Int=le32(a,0);
+        let size:Int=if arity==1 {header.executable_filter_text_size(n)}else{header.executable_stage_text_size(n)};
+        let sig:Int=sign.signature_size(size);
+        if sig==0 {bytes(0x)}else{
+            let prefix:Bytes=if arity==1 {header.executable_filter_prefix(n,sig)}else{header.executable_stage_prefix(n,sig,arity)};
+            if byte_len(prefix)==0 {bytes(0x)}else{byte_concat(layout_word(size),byte_concat(layout_word(sig),prefix))}
+        }
+    }
+}
 pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
     if byte_len(op)!=3 {bytes(0x)}else{
         let k:Int=byte_at(op,0);
         let id:Int=byte_at(op,1);
         let arena:Int=byte_at(op,2);
         if arena>1 {bytes(0x)}else{
-            if k==6 {bytes(0x42454d495435)}else{
+            if k==6 {bytes(0x42454d495436)}else{
+            if k==13 {executable_layout(a,id)}else{
+            if k==14 {if byte_len(a)==4 {sign.signature_finish(le32(a,0),b)}else{bytes(0x)}}else{
             if k==11 {output.package_batch(a)}else{
             if k==12 {if byte_len(b)==1 {output.package_record(byte_at(b,0),a)}else{bytes(0x)}}else{
             if k==10 {resolve_symbol(a,b)}else{
@@ -222,6 +246,8 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
     }
     }
 }
+    }
+    }
     }
     }
 fn main()->Int{0}

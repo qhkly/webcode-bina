@@ -1933,3 +1933,20 @@ complete host independence is claimed. The pair-rebuild test exercises
 native operations directly, rejects malformed frames, and verifies
 byte-identical compiler/emitter generations after removal of earlier
 generations.
+
+### Native executable layout and signature structure (BEMIT6)
+
+The standalone emitter now links the existing Mach-O header and signature
+policies, compiled by the preceding standalone compiler. Operation 13
+returns the executable text size, signature size and entry prefix for
+a bounded machine-code length and Bytes entry arity. Operation 14
+returns the signature structure from the page hashes. The actual pair
+rebuild uses these native operations rather than interpreting the layout
+and signature Bina sources in Rust. Older emitter protocols retain their
+previous packaging path. The host still computes page hashes, joins the
+machine code and padding, validates dimensions, links packages and
+publishes files; autonomous host-free rebuild remains open.
+
+The pair-rebuild regression exercises the native operations directly,
+rejects malformed dimensions and hash frames, and verifies byte-identical
+compiler/emitter binaries across three generations on ARM64 macOS.

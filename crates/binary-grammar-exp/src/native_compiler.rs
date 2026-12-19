@@ -926,7 +926,7 @@ impl StandaloneEmitter {
 
     pub(crate) fn supports_relocation(&self) -> R<bool> {
         match self.invoke([6, 0, 0], &[])?.as_slice() {
-            b"BEMIT3" | b"BEMIT4" | b"BEMIT5" => Ok(true),
+            b"BEMIT3" | b"BEMIT4" | b"BEMIT5" | b"BEMIT6" => Ok(true),
             b"BEMIT2" | b"" => Ok(false),
             _ => Err("unsupported standalone emitter protocol".into()),
         }
@@ -934,7 +934,7 @@ impl StandaloneEmitter {
 
     pub(crate) fn supports_link_graph(&self) -> R<bool> {
         match self.invoke([6, 0, 0], &[])?.as_slice() {
-            b"BEMIT4" | b"BEMIT5" => Ok(true),
+            b"BEMIT4" | b"BEMIT5" | b"BEMIT6" => Ok(true),
             b"BEMIT3" | b"BEMIT2" | b"" => Ok(false),
             _ => Err("unsupported standalone emitter protocol".into()),
         }
@@ -942,10 +942,44 @@ impl StandaloneEmitter {
 
     pub(crate) fn supports_package_writer(&self) -> R<bool> {
         match self.invoke([6, 0, 0], &[])?.as_slice() {
-            b"BEMIT5" => Ok(true),
+            b"BEMIT5" | b"BEMIT6" => Ok(true),
             b"BEMIT4" | b"BEMIT3" | b"BEMIT2" | b"" => Ok(false),
             _ => Err("unsupported standalone emitter protocol".into()),
         }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn package_executable(&self, code: Vec<u8>, arity: u8) -> R<Vec<u8>> {
+        if self.invoke([6, 0, 0], &[])? != b"BEMIT6" {
+            return crate::bootstrap::pipeline_executable(code, arity);
+        }
+        if !(1..=8).contains(&arity) || code.len() < 4 || code.len() > 524288 || code.len() % 4 != 0 {
+            return Err("invalid executable machine code".into());
+        }
+        let frame = self.invoke([13, arity, 0], &[&(code.len() as u32).to_le_bytes()])?;
+        let prefix_len = if arity == 1 { 1256 } else { 1344 };
+        if frame.len() != 8 + prefix_len {
+            return Err("invalid native executable layout".into());
+        }
+        let text_size = u32::from_le_bytes(frame[..4].try_into().unwrap()) as usize;
+        let sig_size = u32::from_le_bytes(frame[4..8].try_into().unwrap()) as usize;
+        if !(16384..=540672).contains(&text_size) || text_size % 16384 != 0
+            || prefix_len + code.len() > text_size || sig_size != 128 + 32 * (text_size / 4096) {
+            return Err("invalid native executable dimensions".into());
+        }
+        let mut bytes = frame[8..].to_vec();
+        bytes.extend(code);
+        bytes.resize(text_size, 0);
+        let mut hashes = Vec::new();
+        for page in bytes.chunks(4096) {
+            hashes.extend_from_slice(&Sha256::digest(page));
+        }
+        let signature = self.invoke([14, 0, 0], &[&(text_size as u32).to_le_bytes(), &hashes])?;
+        if signature.len() != sig_size {
+            return Err("invalid native executable signature".into());
+        }
+        bytes.extend(signature);
+        Ok(bytes)
     }
 
     pub(crate) fn link_operation(
@@ -973,7 +1007,7 @@ impl StandaloneEmitter {
         if version.is_empty() {
             return self.emit_legacy(package, name, compiler_arena);
         }
-        if version != b"BEMIT2" && version != b"BEMIT3" && version != b"BEMIT4" && version != b"BEMIT5" {
+        if version != b"BEMIT2" && version != b"BEMIT3" && version != b"BEMIT4" && version != b"BEMIT5" && version != b"BEMIT6" {
             return Err("unsupported standalone emitter protocol".into());
         }
         let (id, signature, count) = compiler::arm64_export_request(package, name, true)?;

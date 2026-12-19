@@ -551,7 +551,7 @@ fn package_native_pipeline(
     code: &[u8],
     output: &Path,
 ) -> R<()> {
-    let unit = link_native_controller(store, lock, scratch, code, "compile_pipeline", None, None)?;
+    let unit = link_native_controller(store, lock, scratch, code, "compile_pipeline", None, &[])?;
     use crate::native_image::{self, Entry};
     let machine = emitter.emit(&unit, "compile_pipeline", true)?;
     let image = native_image::encode(&[Entry {
@@ -601,7 +601,7 @@ fn link_native_controller(
     code: &[u8],
     entry: &str,
     relocator: Option<&crate::native_compiler::StandaloneEmitter>,
-    output_module: Option<&[u8]>,
+    extra_modules: &[(&str, &[u8])],
 ) -> R<Vec<u8>> {
     use crate::packages::LockedPackage;
     let controller = if entry == "compile_pipeline" {
@@ -630,19 +630,19 @@ fn link_native_controller(
         .insert("app".into(), controller.into())
         .ok_or("missing compiler root")?;
     let mut dependencies = std::collections::BTreeMap::from([("driver".into(), driver)]);
-    if let Some(output) = output_module {
-        let artifact = temp.0.join("package-writer.bpk");
-        packages::write_new(&artifact, output).map_err(|e| e.to_string())?;
+    for (alias, module) in extra_modules {
+        let name = format!("standalone_{alias}");
+        let artifact = temp.0.join(format!("{name}.bpk"));
+        packages::write_new(&artifact, module).map_err(|e| e.to_string())?;
         let sha256 = linked_store.publish(&artifact)?;
-        let name = "standalone_output".to_owned();
         if lock.packages.contains_key(&name) {
-            return Err("duplicate standalone package writer".into());
+            return Err("duplicate standalone dependency".into());
         }
         lock.packages.insert(name.clone(), LockedPackage {
             name: name.clone(), version: "1.0.0".into(), sha256,
             dependencies: Default::default(),
         });
-        dependencies.insert("output".into(), name);
+        dependencies.insert((*alias).into(), name);
     }
     lock.packages.insert(
         controller.into(),
@@ -694,14 +694,18 @@ pub fn build_standalone_emitter(
             source(controller_source)?.as_bytes(),
         )?;
         let dispatch = compiler::load_compiled_package(&code)?;
-        let output_module = if dispatch.imports().iter().any(|i| i.alias == "output") {
-            Some(call_standalone(
-                &fs::canonicalize(compiler_executable).map_err(|e| e.to_string())?,
-                &scratch_dir,
-                source(&controller_source.with_file_name("package_writer.bina"))?.as_bytes(),
-            )?)
-        } else { None };
-        let unit = link_native_controller(&store, lock, scratch, &code, "emit_stage", None, output_module.as_deref())?;
+        let mut extras = Vec::new();
+        for (alias, file) in [("output", "package_writer.bina"), ("header", "macho_header.bina"), ("sign", "macho_signature.bina")] {
+            if dispatch.imports().iter().any(|i| i.alias == alias) {
+                extras.push((alias, call_standalone(
+                    &fs::canonicalize(compiler_executable).map_err(|e| e.to_string())?,
+                    &scratch_dir,
+                    source(&controller_source.with_file_name(file))?.as_bytes(),
+                )?));
+            }
+        }
+        let extras: Vec<_> = extras.iter().map(|(alias, bytes)| (*alias, bytes.as_slice())).collect();
+        let unit = link_native_controller(&store, lock, scratch, &code, "emit_stage", None, &extras)?;
         let machine = emitter.emit(&unit, "emit_stage", true)?;
         let image = native_image::encode(&[Entry {
             arity: 5,
@@ -831,7 +835,7 @@ fn rebuild_native_units(
         distribution("emitter", emitter_sources(sources)?, EMITTER_DEPS)?;
     let controller = compile(&source(&sources.join("compile_pipeline.bina"))?)?;
     let compiler_unit =
-        link_native_controller(&store, lock, scratch, &controller, "compile_pipeline", relocator, None)?;
+        link_native_controller(&store, lock, scratch, &controller, "compile_pipeline", relocator, &[])?;
     let emitter_unit = if include_emitter_dispatch {
         let dispatch = compile(&source(&sources.join("native_emitter_dispatch.bina"))?)?;
         Some(link_native_controller(
@@ -841,7 +845,11 @@ fn rebuild_native_units(
             &dispatch,
             "emit_stage",
             relocator,
-            Some(&compile(&source(&sources.join("package_writer.bina"))?)?),
+            &[
+                ("output", &compile(&source(&sources.join("package_writer.bina"))?)?),
+                ("header", &compile(&source(&sources.join("macho_header.bina"))?)?),
+                ("sign", &compile(&source(&sources.join("macho_signature.bina"))?)?),
+            ],
         )?)
     } else {
         None
@@ -856,7 +864,7 @@ fn rebuild_native_units(
 }
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-fn pipeline_executable(code: Vec<u8>, arity: u8) -> R<Vec<u8>> {
+pub(crate) fn pipeline_executable(code: Vec<u8>, arity: u8) -> R<Vec<u8>> {
     use crate::native_image::{self, Entry};
     let mut types = [0; 8];
     types[..arity as usize].fill(2);
@@ -869,7 +877,8 @@ fn pipeline_executable(code: Vec<u8>, arity: u8) -> R<Vec<u8>> {
 }
 
 /// Use the previous standalone compiler and emitter for every source and
-/// machine-code stage. Linking and final packaging remain host operations.
+/// machine-code stage. Native emitters also supply executable layout and
+/// signature structure; the host still links, hashes pages and publishes files.
 pub fn rebuild_standalone_toolchain(
     sources: &Path,
     previous_compiler: &Path,
@@ -887,16 +896,14 @@ pub fn rebuild_standalone_toolchain(
         let relocator = if emitter.supports_relocation()? {Some(&emitter)}else{None};
         let (compiler_unit, emitter_unit, _lock, _store, _temp) =
             rebuild_native_units(sources, previous_compiler, scratch, true, relocator)?;
-        let compiler =
-            pipeline_executable(emitter.emit(&compiler_unit, "compile_pipeline", true)?, 1)?;
-        let machine = pipeline_executable(
-            emitter.emit(
-                &emitter_unit.ok_or("missing emitter unit")?,
-                "emit_stage",
-                true,
-            )?,
-            5,
+        let compiler_code = emitter.emit(&compiler_unit, "compile_pipeline", true)?;
+        let compiler = emitter.package_executable(compiler_code, 1)?;
+        let machine_code = emitter.emit(
+            &emitter_unit.ok_or("missing emitter unit")?,
+            "emit_stage",
+            true,
         )?;
+        let machine = emitter.package_executable(machine_code, 5)?;
         fs::create_dir(output).map_err(|e| e.to_string())?;
         let publish = || -> R<()> {
             packages::write_new_executable(&output.join("compiler.native"), &compiler)

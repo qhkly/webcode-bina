@@ -326,6 +326,38 @@ pub(crate) fn checked_symbol_table(p:&Program)->Vec<u8>{
     }
     table
 }
+/// Select an exported entry directly from the encoded symbol table.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn raw_entry_identity(mut table:&[u8],entry:&str)->R<u64>{
+    let mut found=None;
+    while !table.is_empty(){
+        let n=table[0] as usize;
+        if n==0 || n>128 || table.len()<n+2 {return Err("invalid raw entry name".into());}
+        let sig=table[n+1] as usize;
+        let end=n+2+sig;
+        if sig==0 || sig>33 || table.len()<end+8 {return Err("invalid raw entry signature".into());}
+        let id=u64::from_le_bytes(table[end..end+8].try_into().unwrap());
+        if id==0 || table[n+2..end].iter().any(|&t|t>3){return Err("invalid raw entry record".into());}
+        if &table[1..n+1]==entry.as_bytes(){
+            if found.replace(id).is_some(){return Err("duplicate raw entry".into());}
+        }
+        table=&table[end+8..];
+    }
+    found.ok_or_else(||"missing raw entry".into())
+}
+
+#[cfg(all(test,target_arch = "aarch64", target_os = "macos"))]
+#[test]
+fn encoded_entry_identity_checks_records(){
+    let mut table=vec![1,b'x',1,0];
+    table.extend_from_slice(&42u64.to_le_bytes());
+    assert_eq!(raw_entry_identity(&table,"x").unwrap(),42);
+    assert!(raw_entry_identity(&table,"y").is_err());
+    assert!(raw_entry_identity(&table[..table.len()-1],"x").is_err());
+    let duplicate=[table.clone(),table].concat();
+    assert!(raw_entry_identity(&duplicate,"x").is_err());
+}
+
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 fn raw_import_records(mut frame:&[u8])->R<Vec<(u64,String,Vec<u8>)>> {
     fn take<'a>(p:&mut &'a [u8],n:usize)->R<&'a [u8]> {
@@ -406,8 +438,10 @@ pub(crate) fn link_encoded_unit(
             imports.insert((module.clone(),id),to);
         }
     }
-    let root_id=programs.get(root).and_then(|p|p.0.exports.get(entry)).ok_or("missing raw entry")?;
-    let root_key=(root.to_owned(),root_id.0);
+    let table=symbols.get(root).ok_or("missing raw root symbol table")?;
+    let root_id=raw_entry_identity(table,entry)?;
+    let root_key=(root.to_owned(),root_id);
+    if !ids.contains_key(&root_key) {return Err("missing raw entry function".into());}
     let mut graph=Vec::new();
     let mut calls=BTreeMap::<Key,Vec<(u64,Key)>>::new();
     for (key,(_,body)) in &functions {

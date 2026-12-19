@@ -799,6 +799,7 @@ fn link_fresh_modules(
     deps: &str,
     root: &str,
     extras: &[(&str, &str)],
+    native: Option<&mut compiler::LinkPolicy<'_>>,
 ) -> R<(std::collections::BTreeMap<String, compiler::Program>,
         std::collections::BTreeMap<(String,String),String>)> {
     use std::collections::{BTreeMap, BTreeSet};
@@ -825,6 +826,44 @@ fn link_fresh_modules(
             declared.insert((root.into(),alias.into()),target.into()).is_some() {
             return Err("invalid fresh controller dependency".into());
         }
+    }
+    // Use the same native reachability operation as the function linker.
+    // Keep the legacy traversal for older emitters.
+    if let Some(policy) = native {
+        if modules.len() > 4096 { return Err("native module graph budget".into()); }
+        let ids: BTreeMap<_,_> = modules.keys().enumerate()
+            .map(|(i,name)| (name.clone(), (i+1) as u16)).collect();
+        let root_id = *ids.get(root).ok_or("missing fresh module")?;
+        let mut graph = Vec::new();
+        for (name,program) in &modules {
+            for import in program.imports() {
+                if let Some(target) = declared.get(&(name.clone(),import.alias)) {
+                    graph.extend_from_slice(&ids[name].to_be_bytes());
+                    graph.extend_from_slice(&ids[target].to_be_bytes());
+                }
+            }
+        }
+        let request = [(modules.len() as u16).to_be_bytes(),root_id.to_be_bytes()].concat();
+        let flags = policy(9,&graph,&request)?.ok_or("native module graph unavailable")?;
+        if flags.len() != modules.len() || flags[root_id as usize-1] != 1 ||
+            flags.iter().any(|&f| f > 1) || flags.iter().filter(|&&f| f == 1).count() > 128 {
+            return Err("invalid native module graph".into());
+        }
+        let mut selected = BTreeMap::new();
+        let mut edges = BTreeMap::new();
+        for (name,program) in modules {
+            if flags[ids[&name] as usize-1] == 0 { continue; }
+            for import in program.imports() {
+                let key = (name.clone(),import.alias);
+                let target = declared.get(&key).ok_or("undeclared fresh module dependency")?;
+                if flags[ids[target] as usize-1] != 1 {
+                    return Err("incomplete native module closure".into());
+                }
+                edges.insert(key,target.clone());
+            }
+            selected.insert(name,program);
+        }
+        return Ok((selected,edges));
     }
     let mut pending = vec![root.to_owned()];
     let mut seen = BTreeSet::new();
@@ -862,11 +901,30 @@ mod fresh_module_tests {
     #[test]
     fn fresh_link_selects_only_imported_modules() -> R<()> {
         let manifest = "root app driver\ndep driver leaf leaf\n";
-        let (programs,edges) = link_fresh_modules(fixture()?,manifest,"pipeline",&[])?;
+        let (programs,edges) = link_fresh_modules(fixture()?,manifest,"pipeline",&[],None)?;
         assert_eq!(programs.len(),3);
         assert!(!programs.contains_key("unused"));
         let linked = compiler::link("pipeline",programs,&edges)?;
         assert_eq!(linked.call_export("run",&[])?,compiler::Val::Int(42));
+        Ok(())
+    }
+
+    #[test]
+    fn fresh_native_module_closure_checks_response() -> R<()> {
+        let manifest = "root app driver\ndep driver leaf leaf\n";
+        let mut native = |op,a:&[u8],b:&[u8]| {
+            assert_eq!(op,9);
+            assert_eq!(a,&[0,1,0,2,0,3,0,1]);
+            assert_eq!(b,&[0,4,0,3]);
+            Ok(Some(vec![1,1,1,0]))
+        };
+        let (programs,edges) = link_fresh_modules(fixture()?,manifest,"pipeline",&[],Some(&mut native))?;
+        let linked = compiler::link("pipeline",programs,&edges)?;
+        assert_eq!(linked.call_export("run",&[])?,compiler::Val::Int(42));
+        for flags in [vec![1,0,1,0],vec![1,1,0,0],vec![1,1,1,2],vec![1]] {
+            let mut invalid = |_,_:&[u8],_:&[u8]| Ok(Some(flags.clone()));
+            assert!(link_fresh_modules(fixture()?,manifest,"pipeline",&[],Some(&mut invalid)).is_err());
+        }
         Ok(())
     }
 
@@ -878,7 +936,7 @@ mod fresh_module_tests {
             "root app driver\ndep driver leaf leaf\ndep driver leaf unused\n",
             "root app driver\nroot app leaf\n",
         ] {
-            assert!(link_fresh_modules(fixture()?,manifest,"pipeline",&[]).is_err());
+            assert!(link_fresh_modules(fixture()?,manifest,"pipeline",&[],None).is_err());
         }
         Ok(())
     }
@@ -918,11 +976,12 @@ fn rebuild_fresh_pair(
         }
         let targets: Vec<_> = extras.iter().map(|(alias,_)|(*alias,format!("standalone_{alias}"))).collect();
         let extra_edges: Vec<_> = targets.iter().map(|(alias,name)|(*alias,name.as_str())).collect();
-        let (programs,edges) = link_fresh_modules(programs,deps,root,&extra_edges)?;
         let mut policy = |op,a:&[u8],b:&[u8]| {
             if op >= 11 && !native_writer { return Ok(None); }
             emitter.link_operation(op,a,b,extended)
         };
+        let (programs,edges) = link_fresh_modules(programs,deps,root,&extra_edges,
+            if extended { Some(&mut policy) } else { None })?;
         let linked = if relocation {
             compiler::link_relocated(root,programs,&edges,&mut policy)?
         } else {

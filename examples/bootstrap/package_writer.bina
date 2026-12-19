@@ -80,9 +80,9 @@ pub fn package_record(kind: Int, data: Bytes) -> Bytes {
         }
     }
 }
-fn le32(b:Bytes,i:Int)->Int {byte_at(b,i)+256*byte_at(b,i+1)+65536*byte_at(b,i+2)+16777216*byte_at(b,i+3)}
-fn be16(b:Bytes,i:Int)->Int {byte_at(b,i)*256+byte_at(b,i+1)}
-fn word(n:Int)->Bytes {
+pub fn le32(b:Bytes,i:Int)->Int {byte_at(b,i)+256*byte_at(b,i+1)+65536*byte_at(b,i+2)+16777216*byte_at(b,i+3)}
+pub fn be16(b:Bytes,i:Int)->Int {byte_at(b,i)*256+byte_at(b,i+1)}
+pub fn word(n:Int)->Bytes {
     let hi:Int=while q:Int=0;(q+1)*256<=n{q+1};
     byte_push(byte_push(bytes(0x),hi),n-hi*256)
 }
@@ -119,7 +119,7 @@ pub fn import_aliases(p:Bytes)->Bytes {
         }
     }
 }
-fn function_offsets(p:Bytes,n:Int)->Bytes {
+pub fn function_offsets(p:Bytes,n:Int)->Bytes {
     while h:Bytes=word(20);byte_len(h)>=2 && byte_len(h)<2+2*n{
         let i:Int=be16(h,0);
         if i+10>byte_len(p) {bytes(0x)}else{
@@ -130,7 +130,7 @@ fn function_offsets(p:Bytes,n:Int)->Bytes {
         }
     }
 }
-fn after_imports(p:Bytes,start:Int,n:Int)->Bytes {
+pub fn after_imports(p:Bytes,start:Int,n:Int)->Bytes {
     while r:Bytes=byte_push(word(start),0);byte_len(r)==3 && byte_at(r,2)<n{
         let i:Int=be16(r,0)+8;
         if i>=byte_len(p) {bytes(0x)}else{
@@ -178,7 +178,7 @@ pub fn export_symbols(p:Bytes)->Bytes {
         }
     }
 }
-fn target_record(b:Bytes,i:Int)->Bytes {
+pub fn target_record(b:Bytes,i:Int)->Bytes {
     let tag:Int=byte_at(b,i);
     let size:Int=if tag==0 || tag==4 || tag==9 {9}else{
         if tag==1 || tag==5 {2}else{

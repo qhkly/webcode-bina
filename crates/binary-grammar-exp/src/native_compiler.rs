@@ -924,15 +924,19 @@ impl StandaloneEmitter {
         call_standalone(&self.path, &self.scratch, &frame)
     }
 
+    pub(crate) fn supports_raw_link(&self) -> R<bool> {
+        Ok(self.invoke([6, 0, 0], &[])? == b"BEMIT13")
+    }
+
     pub(crate) fn export_symbols(&self, package: &[u8]) -> R<Option<Vec<u8>>> {
-        if self.invoke([6, 0, 0], &[])? != b"BEMIT12" { return Ok(None); }
+        if !matches!(self.invoke([6, 0, 0], &[])?.as_slice(), b"BEMIT12" | b"BEMIT13") { return Ok(None); }
         let response = self.invoke([21, 0, 0], &[package])?;
         if response.first() != Some(&1) { return Err("native export table rejected".into()); }
         Ok(Some(response[1..].to_vec()))
     }
 
     pub(crate) fn supports_import_aliases(&self) -> R<bool> {
-        Ok(matches!(self.invoke([6, 0, 0], &[])?.as_slice(), b"BEMIT10" | b"BEMIT11" | b"BEMIT12"))
+        Ok(matches!(self.invoke([6, 0, 0], &[])?.as_slice(), b"BEMIT10" | b"BEMIT11" | b"BEMIT12" | b"BEMIT13"))
     }
 
     pub(crate) fn import_aliases(&self, package: &[u8]) -> R<Vec<String>> {
@@ -951,7 +955,7 @@ impl StandaloneEmitter {
 
     pub(crate) fn supports_relocation(&self) -> R<bool> {
         match self.invoke([6, 0, 0], &[])?.as_slice() {
-            b"BEMIT3" | b"BEMIT4" | b"BEMIT5" | b"BEMIT6" | b"BEMIT7" | b"BEMIT8" | b"BEMIT9" | b"BEMIT10" | b"BEMIT11" | b"BEMIT12" => Ok(true),
+            b"BEMIT3" | b"BEMIT4" | b"BEMIT5" | b"BEMIT6" | b"BEMIT7" | b"BEMIT8" | b"BEMIT9" | b"BEMIT10" | b"BEMIT11" | b"BEMIT12" | b"BEMIT13" => Ok(true),
             b"BEMIT2" | b"" => Ok(false),
             _ => Err("unsupported standalone emitter protocol".into()),
         }
@@ -959,7 +963,7 @@ impl StandaloneEmitter {
 
     pub(crate) fn supports_link_graph(&self) -> R<bool> {
         match self.invoke([6, 0, 0], &[])?.as_slice() {
-            b"BEMIT4" | b"BEMIT5" | b"BEMIT6" | b"BEMIT7" | b"BEMIT8" | b"BEMIT9" | b"BEMIT10" | b"BEMIT11" | b"BEMIT12" => Ok(true),
+            b"BEMIT4" | b"BEMIT5" | b"BEMIT6" | b"BEMIT7" | b"BEMIT8" | b"BEMIT9" | b"BEMIT10" | b"BEMIT11" | b"BEMIT12" | b"BEMIT13" => Ok(true),
             b"BEMIT3" | b"BEMIT2" | b"" => Ok(false),
             _ => Err("unsupported standalone emitter protocol".into()),
         }
@@ -967,7 +971,7 @@ impl StandaloneEmitter {
 
     pub(crate) fn supports_package_writer(&self) -> R<bool> {
         match self.invoke([6, 0, 0], &[])?.as_slice() {
-            b"BEMIT5" | b"BEMIT6" | b"BEMIT7" | b"BEMIT8" | b"BEMIT9" | b"BEMIT10" | b"BEMIT11" | b"BEMIT12" => Ok(true),
+            b"BEMIT5" | b"BEMIT6" | b"BEMIT7" | b"BEMIT8" | b"BEMIT9" | b"BEMIT10" | b"BEMIT11" | b"BEMIT12" | b"BEMIT13" => Ok(true),
             b"BEMIT4" | b"BEMIT3" | b"BEMIT2" | b"" => Ok(false),
             _ => Err("unsupported standalone emitter protocol".into()),
         }
@@ -976,7 +980,7 @@ impl StandaloneEmitter {
     #[cfg(target_arch = "aarch64")]
     pub(crate) fn package_executable(&self, code: Vec<u8>, arity: u8) -> R<Vec<u8>> {
         let version = self.invoke([6, 0, 0], &[])?;
-        if version != b"BEMIT6" && version != b"BEMIT7" && version != b"BEMIT8" && version != b"BEMIT9" && version != b"BEMIT10" && version != b"BEMIT11" && version != b"BEMIT12" {
+        if version != b"BEMIT6" && version != b"BEMIT7" && version != b"BEMIT8" && version != b"BEMIT9" && version != b"BEMIT10" && version != b"BEMIT11" && version != b"BEMIT12" && version != b"BEMIT13" {
             return crate::bootstrap::pipeline_executable(code, arity);
         }
         if !(1..=8).contains(&arity) || code.len() < 4 || code.len() > 524288 || code.len() % 4 != 0 {
@@ -994,7 +998,7 @@ impl StandaloneEmitter {
             return Err("invalid native executable dimensions".into());
         }
         let mut bytes = Vec::with_capacity(text_size + sig_size);
-        if version == b"BEMIT9" || version == b"BEMIT10" || version == b"BEMIT11" || version == b"BEMIT12" {
+        if version == b"BEMIT9" || version == b"BEMIT10" || version == b"BEMIT11" || version == b"BEMIT12" || version == b"BEMIT13" {
             let prefix = &frame[8..];
             for offset in (0..text_size).step_by(4096) {
                 let end = offset + 4096;
@@ -1013,7 +1017,7 @@ impl StandaloneEmitter {
             bytes.resize(text_size, 0);
         }
         let mut hashes = Vec::new();
-        if version == b"BEMIT7" || version == b"BEMIT8" || version == b"BEMIT9" || version == b"BEMIT10" || version == b"BEMIT11" || version == b"BEMIT12" {
+        if version == b"BEMIT7" || version == b"BEMIT8" || version == b"BEMIT9" || version == b"BEMIT10" || version == b"BEMIT11" || version == b"BEMIT12" || version == b"BEMIT13" {
             let setup = self.invoke([16, 0, 0], &[&4096u32.to_le_bytes()])?;
             if setup.len() != 96 {
                 return Err("invalid native signing hash setup".into());
@@ -1048,7 +1052,7 @@ impl StandaloneEmitter {
         b: &[u8],
         extended: bool,
     ) -> R<Option<Vec<u8>>> {
-        if op == 20 && !matches!(self.invoke([6, 0, 0], &[])?.as_slice(), b"BEMIT11" | b"BEMIT12") {
+        if op == 20 && !matches!(self.invoke([6, 0, 0], &[])?.as_slice(), b"BEMIT11" | b"BEMIT12" | b"BEMIT13") {
             return Ok(None);
         }
         if op != 7 && !extended {
@@ -1069,10 +1073,10 @@ impl StandaloneEmitter {
         if version.is_empty() {
             return self.emit_legacy(package, name, compiler_arena);
         }
-        if version != b"BEMIT2" && version != b"BEMIT3" && version != b"BEMIT4" && version != b"BEMIT5" && version != b"BEMIT6" && version != b"BEMIT7" && version != b"BEMIT8" && version != b"BEMIT9" && version != b"BEMIT10" && version != b"BEMIT11" && version != b"BEMIT12" {
+        if version != b"BEMIT2" && version != b"BEMIT3" && version != b"BEMIT4" && version != b"BEMIT5" && version != b"BEMIT6" && version != b"BEMIT7" && version != b"BEMIT8" && version != b"BEMIT9" && version != b"BEMIT10" && version != b"BEMIT11" && version != b"BEMIT12" && version != b"BEMIT13" {
             return Err("unsupported standalone emitter protocol".into());
         }
-        let (id, signature, count) = if version == b"BEMIT8" || version == b"BEMIT9" || version == b"BEMIT10" || version == b"BEMIT11" || version == b"BEMIT12" {
+        let (id, signature, count) = if version == b"BEMIT8" || version == b"BEMIT9" || version == b"BEMIT10" || version == b"BEMIT11" || version == b"BEMIT12" || version == b"BEMIT13" {
             let request = self.invoke([17, 0, 0], &[package, name.as_bytes()])?;
             if !(3..=11).contains(&request.len()) || request[0] == 0
                 || request[0] > 254 || request[1] == 0 || request[1] > request[0]

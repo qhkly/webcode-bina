@@ -2054,3 +2054,17 @@ The ARM64 macOS three-generation regression passed in 89.73 seconds,
 including binary equality, application execution and malformed table tests.
 Full package verification and link orchestration remain hosted; this does
 not yet establish autonomous native rebuild.
+
+### Encoded package linker (BEMIT13)
+
+Operation 22 walks canonical BINAIR01 packages and returns bounded function
+header and body ranges. The fresh-pair linker resolves imports, extracts
+call edges directly from serialized expressions, computes reachability,
+and relocates the selected encoded bodies using native Bina operations.
+It assembles the closed package without the previous Rust AST relocation
+and canonical reserialization path. The original Rust checked decoder
+still validates input and output, and the host still owns module manifest
+parsing, identity maps, output assembly, and process/file IO. The new
+ranges module shares package writer helpers to fit the existing compiler
+and emitter input limits. The ARM64 macOS paired rebuild passed three
+generations with byte-identical executables in 89.64 seconds.

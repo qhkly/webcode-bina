@@ -220,7 +220,7 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         assert!(r.status.success(), "operation {:?}: {}",op,r.status);
         r.stdout
     };
-    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT12");
+    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT13");
     let expr = [3,7,0,0,0,0,0,0,0,0,1,3,9,0,0,0,0,0,0,0,0,0];
     assert_eq!(invoke([20,0,0], &[&expr]), [1,7,0,0,0,0,0,0,0,9,0,0,0,0,0,0,0]);
     assert_eq!(invoke([20,0,0], &[&[1,1]]), [1]);
@@ -309,6 +309,20 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     )?)?;
     assert_eq!(invoke([19,0,0], &[&imports]), b"\x01\x05alpha\x04beta");
     assert_eq!(invoke([19,0,0], &[&mixed]), b"\x01");
+    let ranges = invoke([22,0,0], &[&mixed]);
+    assert_eq!(ranges.len(),17);
+    assert_eq!(ranges[0],1);
+    let span = |r:&[u8],i|u16::from_be_bytes([r[i],r[i+1]]) as usize;
+    let mut previous = 0;
+    for r in ranges[1..].chunks_exact(8) {
+        let (h,e,b,z)=(span(r,0),span(r,2),span(r,4),span(r,6));
+        assert!(h>=20 && h+10<=e && e<=b && b<z && z<=mixed.len());
+        if previous!=0 { assert_eq!(previous,b); }
+        previous=z;
+        assert_eq!(invoke([20,0,0], &[&mixed[b..z]]),[1]);
+    }
+    assert!(invoke([22,0,0], &[&mixed[..mixed.len()-1]]).is_empty());
+    assert!(invoke([22,0,0], &[b"invalid"]).is_empty());
     let symbols = invoke([21,0,0], &[&mixed]);
     assert_eq!(symbols[0],1);
     let key = [1,b'f',4,2,1,0,2];

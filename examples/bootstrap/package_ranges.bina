@@ -1,0 +1,52 @@
+import output.le32(b:Bytes,i:Int)->Int;
+import output.be16(b:Bytes,i:Int)->Int;
+import output.word(n:Int)->Bytes;
+import output.function_offsets(p:Bytes,n:Int)->Bytes;
+import output.after_imports(p:Bytes,start:Int,n:Int)->Bytes;
+import output.target_record(b:Bytes,i:Int)->Bytes;
+fn expression_end(p:Bytes,start:Int)->Bytes {
+    let r:Bytes=while r:Bytes=byte_concat(output.word(start),bytes(0x0001));byte_len(r)==4 && output.be16(r,2)>0 && output.be16(r,0)<byte_len(p){
+        let next:Bytes=output.target_record(p,output.be16(r,0));
+        if byte_len(next)<3 {bytes(0x)}else{
+            let pending:Int=output.be16(r,2)-1+byte_at(next,2);
+            if pending>65535 {bytes(0x)}else{byte_concat(byte_slice(next,0,2),output.word(pending))}
+        }
+    };
+    if byte_len(r)==4 && output.be16(r,2)==0 {byte_slice(r,0,2)}else{bytes(0x)}
+}
+pub fn function_ranges(p:Bytes)->Bytes {
+    if byte_len(p)<20 || byte_len(p)>65534 || byte_slice(p,0,8)!=bytes(0x42494e4149523031) {bytes(0x)}else{
+        let nf:Int=output.le32(p,8); let ni:Int=output.le32(p,12); let ne:Int=output.le32(p,16);
+        if nf+ni>254 || ne>nf {bytes(0x)}else{
+            let h:Bytes=output.function_offsets(p,nf);
+            if byte_len(h)!=2+2*nf {bytes(0x)}else{
+                let pos:Bytes=output.after_imports(p,output.be16(h,0),ni);
+                if byte_len(pos)!=3 {bytes(0x)}else{
+                    let ex:Bytes=while ex:Bytes=byte_push(byte_slice(pos,0,2),0);byte_len(ex)==3 && byte_at(ex,2)<ne{
+                        let i:Int=output.be16(ex,0);
+                        if i>=byte_len(p) {bytes(0x)}else{
+                            let end:Int=i+9+byte_at(p,i);
+                            if end>byte_len(p) {bytes(0x)}else{byte_push(output.word(end),byte_at(ex,2)+1)}
+                        }
+                    };
+                    if byte_len(ex)!=3 {bytes(0x)}else{
+                        let r:Bytes=while r:Bytes=byte_concat(byte_slice(ex,0,2),bytes(0x00));byte_len(r)>=3 && byte_at(r,2)<nf{
+                            let k:Int=byte_at(r,2); let start:Int=output.be16(r,0);
+                            let end:Bytes=expression_end(p,start);
+                            if byte_len(end)!=2 {bytes(0x)}else{
+                                let f:Int=output.be16(h,2+2*k);
+                                let rec:Bytes=byte_concat(output.word(f),byte_concat(output.word(f+10+9*byte_at(p,f+8)),byte_concat(output.word(start),end)));
+                                byte_concat(byte_push(end,k+1),byte_concat(byte_slice(r,3,byte_len(r)),rec))
+                            }
+                        };
+                        if byte_len(r)!=3+8*nf {bytes(0x)}else{
+                            let end:Bytes=expression_end(p,output.be16(r,0));
+                            if byte_len(end)!=2 || output.be16(end,0)!=byte_len(p) {bytes(0x)}else{byte_concat(bytes(0x01),byte_slice(r,3,byte_len(r)))}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+fn main()->Int{0}

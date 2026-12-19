@@ -326,6 +326,112 @@ pub(crate) fn checked_symbol_table(p:&Program)->Vec<u8>{
     }
     table
 }
+/// Link canonical encoded modules without reconstructing or rewriting AST bodies.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub(crate) fn link_encoded_unit(
+    root:&str, entry:&str,
+    programs:&std::collections::BTreeMap<String,Program>,
+    edges:&std::collections::BTreeMap<(String,String),String>,
+    packages:&std::collections::BTreeMap<String,Vec<u8>>,
+    symbols:&std::collections::BTreeMap<String,Vec<u8>>,
+    policy:&mut LinkPolicy<'_>,
+)->R<Vec<u8>> {
+    use std::collections::BTreeMap;
+    type Key = (String,u64);
+    let op = |policy:&mut LinkPolicy<'_>,n,a:&[u8],b:&[u8]| -> R<Vec<u8>> {
+        policy(n,a,b)?.ok_or("missing native raw linker operation".into())
+    };
+    let mut functions = BTreeMap::<Key,(&[u8],&[u8])>::new();
+    for (module,program) in programs {
+        let p=packages.get(module).ok_or("missing raw module")?;
+        let ranges=op(policy,22,p,&[])?;
+        if ranges.first()!=Some(&1) || ranges.len()!=1+8*program.0.functions.len() {
+            return Err("invalid native function ranges".into());
+        }
+        for r in ranges[1..].chunks_exact(8) {
+            let at=|i|u16::from_be_bytes([r[i],r[i+1]]) as usize;
+            let (h,e,b,z)=(at(0),at(2),at(4),at(6));
+            if h<20 || h+10>e || e>b || b>=z || z>p.len() {
+                return Err("invalid native function range".into());
+            }
+            let id=u64::from_le_bytes(p[h..h+8].try_into().unwrap());
+            if !program.0.functions.contains_key(&binary_core::NodeId(id)) ||
+                functions.insert((module.clone(),id),(&p[h..e],&p[b..z])).is_some() {
+                return Err("invalid native function identity".into());
+            }
+        }
+    }
+    if functions.is_empty() || functions.len()>4096 { return Err("raw linker function budget".into()); }
+    let ids:BTreeMap<_,_>=functions.keys().enumerate().map(|(i,k)|(k.clone(),i as u16+1)).collect();
+    let mut imports=BTreeMap::<Key,Key>::new();
+    for (module,program) in programs {
+        for (id,import) in &program.0.imports {
+            let target=edges.get(&(module.clone(),import.alias.clone())).ok_or("missing raw dependency")?;
+            let table=symbols.get(target).ok_or("missing raw symbol table")?;
+            let key=native_symbol_key(&import.name,import.parameters.iter().copied(),import.returns);
+            let resolved=op(policy,10,table,&key)?;
+            if resolved.len()!=8 { return Err("native raw symbol resolution failed".into()); }
+            let to=(target.clone(),u64::from_le_bytes(resolved.try_into().unwrap()));
+            if !ids.contains_key(&to) {return Err("missing raw export function".into());}
+            imports.insert((module.clone(),id.0),to);
+        }
+    }
+    let root_id=programs.get(root).and_then(|p|p.0.exports.get(entry)).ok_or("missing raw entry")?;
+    let root_key=(root.to_owned(),root_id.0);
+    let mut graph=Vec::new();
+    let mut calls=BTreeMap::<Key,Vec<(u64,Key)>>::new();
+    for (key,(_,body)) in &functions {
+        let frame=op(policy,20,body,&[])?;
+        if frame.first()!=Some(&1) || (frame.len()-1)%8!=0 {return Err("invalid raw call graph".into());}
+        let mut targets=BTreeMap::new();
+        for raw in frame[1..].chunks_exact(8) {
+            let id=u64::from_le_bytes(raw.try_into().unwrap());
+            let local=(key.0.clone(),id);
+            let to=imports.get(&local).cloned().unwrap_or(local);
+            let target=ids.get(&to).ok_or("missing raw call target")?;
+            if targets.insert(id,to).is_none() {
+                graph.extend_from_slice(&ids[key].to_be_bytes());
+                graph.extend_from_slice(&target.to_be_bytes());
+            }
+        }
+        calls.insert(key.clone(),targets.into_iter().collect());
+    }
+    let request=[(functions.len() as u16).to_be_bytes(),ids[&root_key].to_be_bytes()].concat();
+    let flags=op(policy,9,&graph,&request)?;
+    if flags.len()!=functions.len() || flags[ids[&root_key] as usize-1]!=1 || flags.iter().any(|&f|f>1) {
+        return Err("invalid raw reachability".into());
+    }
+    let selected:BTreeMap<_,_>=functions.keys().filter(|k|flags[ids[*k] as usize-1]==1)
+        .enumerate().map(|(i,k)|(k.clone(),i as u64+1)).collect();
+    if selected.len()>254 {return Err("raw executable function budget".into());}
+    let mut out=COMPILED_MAGIC.to_vec();
+    out.extend_from_slice(&(selected.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    let mut bodies=Vec::new();
+    for (key,id) in &selected {
+        let (header,body)=functions[key];
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&header[8..]);
+        let mut map=Vec::new();
+        for (old,to) in &calls[key] {
+            let new=selected.get(to).ok_or("raw closure incomplete")?;
+            map.extend_from_slice(&old.to_le_bytes());
+            map.extend_from_slice(&new.to_le_bytes());
+        }
+        let relocated=op(policy,7,body,&map)?;
+        if relocated.len()!=body.len() {return Err("raw body relocation failed".into());}
+        bodies.extend(relocated);
+    }
+    if entry.is_empty() || entry.len()>128 {return Err("invalid raw entry name".into());}
+    out.push(entry.len() as u8);
+    out.extend_from_slice(entry.as_bytes());
+    out.extend_from_slice(&selected[&root_key].to_le_bytes());
+    out.extend(bodies);
+    out.extend_from_slice(&[0;9]);
+    load_compiled_package(&out)?.require_linked()?;
+    Ok(out)
+}
 fn native_symbol_key(name:&str, params:impl Iterator<Item=Ty>, returns:Ty)->Vec<u8>{
     let tag=|ty|match ty{Ty::Int=>0,Ty::Bool=>1,Ty::Bytes=>2,Ty::Ref=>3};
     let sig:Vec<u8>=params.chain(std::iter::once(returns)).map(tag).collect();

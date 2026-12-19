@@ -640,7 +640,9 @@ fn link_native_controller(
         }
         lock.packages.insert(name.clone(), LockedPackage {
             name: name.clone(), version: "1.0.0".into(), sha256,
-            dependencies: Default::default(),
+            dependencies: if *alias == "ranges" {
+                std::collections::BTreeMap::from([("output".into(),"standalone_output".into())])
+            } else { Default::default() },
         });
         dependencies.insert((*alias).into(), name);
     }
@@ -695,7 +697,7 @@ pub fn build_standalone_emitter(
         )?;
         let dispatch = compiler::load_compiled_package(&code)?;
         let mut extras = Vec::new();
-        for (alias, file) in [("output", "package_writer.bina"), ("header", "macho_header.bina"), ("sign", "macho_signature.bina"), ("hash", "sha256.bina")] {
+        for (alias, file) in [("output", "package_writer.bina"), ("header", "macho_header.bina"), ("sign", "macho_signature.bina"), ("hash", "sha256.bina"), ("ranges", "package_ranges.bina")] {
             if dispatch.imports().iter().any(|i| i.alias == alias) {
                 extras.push((alias, call_standalone(
                     &fs::canonicalize(compiler_executable).map_err(|e| e.to_string())?,
@@ -828,6 +830,9 @@ fn link_fresh_modules(
             return Err("invalid fresh controller dependency".into());
         }
     }
+    if modules.contains_key("standalone_ranges") && modules.contains_key("standalone_output") {
+        declared.insert(("standalone_ranges".into(),"output".into()),"standalone_output".into());
+    }
     // Use the same native reachability operation as the function linker.
     // Keep the legacy traversal for older emitters.
     if let Some(policy) = native {
@@ -959,7 +964,7 @@ fn rebuild_fresh_pair(
     let previous = fs::canonicalize(previous).map_err(|e| e.to_string())?;
     let temp = crate::native_compiler::Scratch::new(scratch)?;
     let native_imports = emitter.supports_import_aliases()?;
-    let compile = |code: &str| -> R<(compiler::Program,Vec<String>,Vec<u8>)> {
+    let compile = |code: &str| -> R<(compiler::Program,Vec<String>,Vec<u8>,Vec<u8>)> {
         let bytes = crate::native_compiler::call_standalone(&previous,&temp,code.as_bytes())?;
         let checked = compiler::load_compiled_package(&bytes)?;
         let expected: Vec<_> = checked.imports().into_iter().map(|i| i.alias).collect();
@@ -973,21 +978,24 @@ fn rebuild_fresh_pair(
             if native != expected_symbols { return Err("native export table differs from checked IR".into()); }
             native
         } else { expected_symbols };
-        Ok((checked,aliases,symbols))
+        Ok((checked,aliases,symbols,bytes))
     };
     let extended = emitter.supports_link_graph()?;
     let native_writer = emitter.supports_package_writer()?;
     let relocation = emitter.supports_relocation()?;
+    let raw_link = emitter.supports_raw_link()?;
     let build = |modules: Vec<(&str,String)>, deps: &str, root: &str, entry: &str,
                  filename: &str, extras: &[(&str,&str)]| -> R<Vec<u8>> {
         let mut programs = BTreeMap::new();
         let mut aliases = BTreeMap::new();
         let mut symbols = BTreeMap::new();
+        let mut packages = BTreeMap::new();
         let mut add = |name:String, code:&str| -> R<()> {
-            let (program,imports,exports) = compile(code).map_err(|e|format!("{name}: {e}"))?;
+            let (program,imports,exports,bytes) = compile(code).map_err(|e|format!("{name}: {e}"))?;
             if programs.insert(name.clone(),program).is_some() { return Err("duplicate fresh module".into()); }
             aliases.insert(name.clone(),imports);
-            symbols.insert(name,exports);
+            symbols.insert(name.clone(),exports);
+            packages.insert(name,bytes);
             Ok(())
         };
         for (name,code) in modules {
@@ -1006,6 +1014,9 @@ fn rebuild_fresh_pair(
         };
         let (programs,edges) = link_fresh_modules(programs,deps,root,&extra_edges,
             if extended { Some(&mut policy) } else { None },Some(&aliases))?;
+        if raw_link {
+            return compiler::link_encoded_unit(root,entry,&programs,&edges,&packages,&symbols,&mut policy);
+        }
         let linked = if relocation {
             compiler::link_relocated_with_symbols(root,programs,&edges,&mut policy,&symbols)?
         } else {
@@ -1018,7 +1029,7 @@ fn rebuild_fresh_pair(
     let machine = build(emitter_sources(sources)?,EMITTER_DEPS,"controller","emit_stage",
         "native_emitter_dispatch.bina",&[
             ("output","package_writer.bina"),("header","macho_header.bina"),
-            ("sign","macho_signature.bina"),("hash","sha256.bina"),
+            ("sign","macho_signature.bina"),("hash","sha256.bina"),("ranges","package_ranges.bina"),
         ])?;
     Ok((compiler,machine))
 }

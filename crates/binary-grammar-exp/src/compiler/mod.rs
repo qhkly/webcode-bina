@@ -326,6 +326,30 @@ pub(crate) fn checked_symbol_table(p:&Program)->Vec<u8>{
     }
     table
 }
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn raw_import_records(mut frame:&[u8])->R<Vec<(u64,String,Vec<u8>)>> {
+    fn take<'a>(p:&mut &'a [u8],n:usize)->R<&'a [u8]> {
+        if n>p.len(){return Err("truncated raw import record".into());}
+        let (head,tail)=p.split_at(n); *p=tail; Ok(head)
+    }
+    if take(&mut frame,1)?!=[1] {return Err("native import records rejected".into());}
+    let mut out=Vec::new();
+    while !frame.is_empty(){
+        let id=u64::from_le_bytes(take(&mut frame,8)?.try_into().unwrap());
+        let n=take(&mut frame,1)?[0] as usize;
+        let alias=std::str::from_utf8(take(&mut frame,n)?).map_err(|_|"invalid raw import alias")?.to_owned();
+        let n=take(&mut frame,1)?[0] as usize;
+        let name=take(&mut frame,n)?;
+        let arity=take(&mut frame,1)?[0] as usize;
+        if id==0 || alias.is_empty() || name.is_empty() || n>128 || arity>32 {return Err("invalid raw import metadata".into());}
+        let sig=take(&mut frame,arity+1)?;
+        if sig.iter().any(|&t|t>3){return Err("invalid raw import signature".into());}
+        let mut key=vec![n as u8];key.extend_from_slice(name);key.push(sig.len() as u8);key.extend_from_slice(sig);
+        out.push((id,alias,key));
+    }
+    Ok(out)
+}
+
 /// Link canonical encoded modules without reconstructing or rewriting AST bodies.
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub(crate) fn link_encoded_unit(
@@ -365,15 +389,21 @@ pub(crate) fn link_encoded_unit(
     let ids:BTreeMap<_,_>=functions.keys().enumerate().map(|(i,k)|(k.clone(),i as u16+1)).collect();
     let mut imports=BTreeMap::<Key,Key>::new();
     for (module,program) in programs {
-        for (id,import) in &program.0.imports {
-            let target=edges.get(&(module.clone(),import.alias.clone())).ok_or("missing raw dependency")?;
+        let records=if let Some(frame)=policy(22, &packages[module], &[1])? {
+            let raw=raw_import_records(&frame)?;
+            if raw.len()!=program.0.imports.len() {return Err("raw import record count mismatch".into());}
+            raw
+        }else{
+            program.0.imports.iter().map(|(id,i)|(id.0,i.alias.clone(),native_symbol_key(&i.name,i.parameters.iter().copied(),i.returns))).collect()
+        };
+        for (id,alias,key) in records {
+            let target=edges.get(&(module.clone(),alias)).ok_or("missing raw dependency")?;
             let table=symbols.get(target).ok_or("missing raw symbol table")?;
-            let key=native_symbol_key(&import.name,import.parameters.iter().copied(),import.returns);
             let resolved=op(policy,10,table,&key)?;
             if resolved.len()!=8 { return Err("native raw symbol resolution failed".into()); }
             let to=(target.clone(),u64::from_le_bytes(resolved.try_into().unwrap()));
             if !ids.contains_key(&to) {return Err("missing raw export function".into());}
-            imports.insert((module.clone(),id.0),to);
+            imports.insert((module.clone(),id),to);
         }
     }
     let root_id=programs.get(root).and_then(|p|p.0.exports.get(entry)).ok_or("missing raw entry")?;

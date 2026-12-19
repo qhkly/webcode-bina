@@ -220,7 +220,7 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         assert!(r.status.success(), "operation {:?}: {}",op,r.status);
         r.stdout
     };
-    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT13");
+    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT14");
     let expr = [3,7,0,0,0,0,0,0,0,0,1,3,9,0,0,0,0,0,0,0,0,0];
     assert_eq!(invoke([20,0,0], &[&expr]), [1,7,0,0,0,0,0,0,0,9,0,0,0,0,0,0,0]);
     assert_eq!(invoke([20,0,0], &[&[1,1]]), [1]);
@@ -309,6 +309,12 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     )?)?;
     assert_eq!(invoke([19,0,0], &[&imports]), b"\x01\x05alpha\x04beta");
     assert_eq!(invoke([19,0,0], &[&mixed]), b"\x01");
+    let raw_imports=invoke([22,0,0], &[&imports,&[1]]);
+    assert_eq!(raw_imports[0],1);
+    assert!(raw_imports.windows(6).any(|w|w==b"\x05alpha"));
+    assert!(raw_imports.windows(5).any(|w|w==b"\x04beta"));
+    assert_eq!(invoke([22,0,0], &[&mixed,&[1]]),[1]);
+    assert!(invoke([22,0,0], &[&imports[..20],&[1]]).is_empty());
     let ranges = invoke([22,0,0], &[&mixed]);
     assert_eq!(ranges.len(),17);
     assert_eq!(ranges[0],1);

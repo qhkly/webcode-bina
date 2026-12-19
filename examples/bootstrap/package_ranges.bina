@@ -14,7 +14,7 @@ fn expression_end(p:Bytes,start:Int)->Bytes {
     };
     if byte_len(r)==4 && output.be16(r,2)==0 {byte_slice(r,0,2)}else{bytes(0x)}
 }
-pub fn function_ranges(p:Bytes)->Bytes {
+fn function_ranges(p:Bytes)->Bytes {
     if byte_len(p)<20 || byte_len(p)>65534 || byte_slice(p,0,8)!=bytes(0x42494e4149523031) {bytes(0x)}else{
         let nf:Int=output.le32(p,8); let ni:Int=output.le32(p,12); let ne:Int=output.le32(p,16);
         if nf+ni>254 || ne>nf {bytes(0x)}else{
@@ -47,6 +47,25 @@ pub fn function_ranges(p:Bytes)->Bytes {
                 }
             }
         }
+    }
+}
+fn import_records(p:Bytes)->Bytes {
+    if byte_len(p)<20 || byte_len(p)>65534 || byte_slice(p,0,8)!=bytes(0x42494e4149523031) {bytes(0x)}else{
+        let nf:Int=output.le32(p,8); let ni:Int=output.le32(p,12);
+        if nf+ni>254 {bytes(0x)}else{
+            let h:Bytes=output.function_offsets(p,nf);
+            if byte_len(h)!=2+2*nf {bytes(0x)}else{
+                let end:Bytes=output.after_imports(p,output.be16(h,0),ni);
+                if byte_len(end)!=3 {bytes(0x)}else{
+                    byte_concat(bytes(0x01),byte_slice(p,output.be16(h,0),output.be16(end,0)))
+                }
+            }
+        }
+    }
+}
+pub fn package_ranges(p:Bytes,mode:Bytes)->Bytes {
+    if byte_len(mode)==0 {function_ranges(p)}else{
+        if mode==bytes(0x01) {import_records(p)}else{bytes(0x)}
     }
 }
 fn main()->Int{0}

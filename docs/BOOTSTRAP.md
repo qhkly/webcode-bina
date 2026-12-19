@@ -2068,3 +2068,14 @@ parsing, identity maps, output assembly, and process/file IO. The new
 ranges module shares package writer helpers to fit the existing compiler
 and emitter input limits. The ARM64 macOS paired rebuild passed three
 generations with byte-identical executables in 89.64 seconds.
+
+### Encoded import records (BEMIT14)
+
+Operation 22 with mode byte 1 returns the original bounded import records
+from BINAIR01, including identities, module aliases, names and signatures.
+The raw linker uses these records for symbol resolution rather than reading
+import fields from the checked AST. Empty mode retains function ranges;
+BEMIT13 retains its previous import fallback. The paired three-generation
+regression passed in 91.73 seconds after consolidating dispatch to fit the
+self-compiler budget. Rust still checks packages, decodes the returned
+record frames, manages identity maps and orchestrates the rebuild.

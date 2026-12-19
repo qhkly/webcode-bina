@@ -578,8 +578,8 @@ pub fn rebuild_native_pipeline(
         if output.symlink_metadata().is_ok() {
             return Err("output already exists".into());
         }
-        let (compiler_unit, _emitter_unit, emitter_lock, mut emitter_store, _temp) =
-            rebuild_native_units(sources, previous, scratch, false, None)?;
+        let (compiler_unit, emitter_lock, mut emitter_store, _temp) =
+            rebuild_native_units(sources, previous, scratch)?;
         let policy = emitter_store.link(&emitter_lock, None, "app")?;
         let mut emitter = crate::native_compiler::NativeEmitter::build(&policy, scratch)?;
         let machine = emitter.emit(&compiler_unit, "compile_pipeline", true)?;
@@ -790,16 +790,163 @@ pub fn emit_with_standalone_emitter(
     }
 }
 
+// A fresh source rebuild has no external package identities to resolve.
+// Link its explicit in-memory dependency closure directly. The installed
+// distribution path continues to enforce content-addressed package locks.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn link_fresh_modules(
+    mut modules: std::collections::BTreeMap<String, compiler::Program>,
+    deps: &str,
+    root: &str,
+    extras: &[(&str, &str)],
+) -> R<(std::collections::BTreeMap<String, compiler::Program>,
+        std::collections::BTreeMap<(String,String),String>)> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut declared = BTreeMap::new();
+    let mut driver = None;
+    for line in deps.lines() {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        match fields.as_slice() {
+            ["root", "app", target] if driver.is_none() => driver = Some(*target),
+            ["dep", from, alias, to] => {
+                if !modules.contains_key(*from) || !modules.contains_key(*to) ||
+                    declared.insert((from.to_string(), alias.to_string()), to.to_string()).is_some() {
+                    return Err("invalid fresh module dependency".into());
+                }
+            }
+            _ => return Err("invalid fresh module manifest".into()),
+        }
+    }
+    let driver = driver.ok_or("missing fresh module driver")?;
+    if !modules.contains_key(driver) { return Err("missing fresh module driver".into()); }
+    declared.insert((root.to_owned(), "driver".into()),driver.into());
+    for &(alias,target) in extras {
+        if !modules.contains_key(target) ||
+            declared.insert((root.into(),alias.into()),target.into()).is_some() {
+            return Err("invalid fresh controller dependency".into());
+        }
+    }
+    let mut pending = vec![root.to_owned()];
+    let mut seen = BTreeSet::new();
+    let mut selected = BTreeMap::new();
+    let mut edges = BTreeMap::new();
+    while let Some(name) = pending.pop() {
+        if !seen.insert(name.clone()) { continue; }
+        if seen.len() > 128 { return Err("fresh module budget".into()); }
+        let program = modules.remove(&name).ok_or("missing fresh module")?;
+        for import in program.imports() {
+            let key = (name.clone(),import.alias);
+            let target = declared.get(&key).ok_or("undeclared fresh module dependency")?;
+            pending.push(target.clone());
+            edges.insert(key,target.clone());
+        }
+        selected.insert(name,program);
+    }
+    Ok((selected,edges))
+}
+
+#[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
+mod fresh_module_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn fixture() -> R<BTreeMap<String,compiler::Program>> {
+        [
+            ("pipeline","import driver.answer()->Int; pub fn run()->Int{driver.answer()} fn main()->Int{0}"),
+            ("driver","import leaf.value()->Int; pub fn answer()->Int{leaf.value()+2} fn main()->Int{0}"),
+            ("leaf","pub fn value()->Int{40} fn main()->Int{0}"),
+            ("unused","pub fn value()->Int{99} fn main()->Int{0}"),
+        ].into_iter().map(|(name,code)| Ok((name.into(),compiler::check_source(code)?))).collect()
+    }
+
+    #[test]
+    fn fresh_link_selects_only_imported_modules() -> R<()> {
+        let manifest = "root app driver\ndep driver leaf leaf\n";
+        let (programs,edges) = link_fresh_modules(fixture()?,manifest,"pipeline",&[])?;
+        assert_eq!(programs.len(),3);
+        assert!(!programs.contains_key("unused"));
+        let linked = compiler::link("pipeline",programs,&edges)?;
+        assert_eq!(linked.call_export("run",&[])?,compiler::Val::Int(42));
+        Ok(())
+    }
+
+    #[test]
+    fn fresh_link_rejects_bad_manifests() -> R<()> {
+        for manifest in [
+            "root app driver\n",
+            "root app driver\ndep driver leaf absent\n",
+            "root app driver\ndep driver leaf leaf\ndep driver leaf unused\n",
+            "root app driver\nroot app leaf\n",
+        ] {
+            assert!(link_fresh_modules(fixture()?,manifest,"pipeline",&[]).is_err());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn rebuild_fresh_pair(
+    sources: &Path,
+    previous: &Path,
+    scratch: &Path,
+    emitter: &crate::native_compiler::StandaloneEmitter,
+) -> R<(Vec<u8>,Vec<u8>)> {
+    use std::collections::BTreeMap;
+    let previous = fs::canonicalize(previous).map_err(|e| e.to_string())?;
+    let temp = crate::native_compiler::Scratch::new(scratch)?;
+    let compile = |code: &str| -> R<compiler::Program> {
+        let bytes = crate::native_compiler::call_standalone(&previous,&temp,code.as_bytes())?;
+        compiler::load_compiled_package(&bytes)
+    };
+    let extended = emitter.supports_link_graph()?;
+    let native_writer = emitter.supports_package_writer()?;
+    let relocation = emitter.supports_relocation()?;
+    let build = |modules: Vec<(&str,String)>, deps: &str, root: &str, entry: &str,
+                 filename: &str, extras: &[(&str,&str)]| -> R<Vec<u8>> {
+        let mut programs = BTreeMap::new();
+        for (name,code) in modules {
+            programs.insert(name.to_owned(),compile(&code).map_err(|e|format!("{name}: {e}"))?);
+        }
+        for &(alias,file) in extras {
+            let name = format!("standalone_{alias}");
+            if programs.insert(name,compile(&source(&sources.join(file))?)?).is_some() {
+                return Err("duplicate fresh module".into());
+            }
+        }
+        if programs.insert(root.into(),compile(&source(&sources.join(filename))?)?).is_some() {
+            return Err("duplicate fresh controller".into());
+        }
+        let targets: Vec<_> = extras.iter().map(|(alias,_)|(*alias,format!("standalone_{alias}"))).collect();
+        let extra_edges: Vec<_> = targets.iter().map(|(alias,name)|(*alias,name.as_str())).collect();
+        let (programs,edges) = link_fresh_modules(programs,deps,root,&extra_edges)?;
+        let mut policy = |op,a:&[u8],b:&[u8]| {
+            if op >= 11 && !native_writer { return Ok(None); }
+            emitter.link_operation(op,a,b,extended)
+        };
+        let linked = if relocation {
+            compiler::link_relocated(root,programs,&edges,&mut policy)?
+        } else {
+            compiler::link(root,programs,&edges)?
+        };
+        compiler::native_export_unit_with_policy(linked,entry,if extended {Some(&mut policy)} else {None})
+    };
+    let compiler = build(compiler_sources(sources)?,COMPILER_DEPS,"pipeline","compile_pipeline",
+        "compile_pipeline.bina",&[])?;
+    let machine = build(emitter_sources(sources)?,EMITTER_DEPS,"controller","emit_stage",
+        "native_emitter_dispatch.bina",&[
+            ("output","package_writer.bina"),("header","macho_header.bina"),
+            ("sign","macho_signature.bina"),("hash","sha256.bina"),
+        ])?;
+    Ok((compiler,machine))
+}
+
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 fn rebuild_native_units(
     sources: &Path,
     previous: &Path,
     scratch: &Path,
-    include_emitter_dispatch: bool,
-    relocator: Option<&crate::native_compiler::StandaloneEmitter>,
 ) -> R<(
     Vec<u8>,
-    Option<Vec<u8>>,
     PackageLock,
     PackageStore,
     crate::native_compiler::Scratch,
@@ -835,33 +982,8 @@ fn rebuild_native_units(
         distribution("emitter", emitter_sources(sources)?, EMITTER_DEPS)?;
     let controller = compile(&source(&sources.join("compile_pipeline.bina"))?)?;
     let compiler_unit =
-        link_native_controller(&store, lock, scratch, &controller, "compile_pipeline", relocator, &[])?;
-    let emitter_unit = if include_emitter_dispatch {
-        let dispatch = compile(&source(&sources.join("native_emitter_dispatch.bina"))?)?;
-        Some(link_native_controller(
-            &emitter_store,
-            emitter_lock.clone(),
-            scratch,
-            &dispatch,
-            "emit_stage",
-            relocator,
-            &[
-                ("output", &compile(&source(&sources.join("package_writer.bina"))?)?),
-                ("header", &compile(&source(&sources.join("macho_header.bina"))?)?),
-                ("sign", &compile(&source(&sources.join("macho_signature.bina"))?)?),
-                ("hash", &compile(&source(&sources.join("sha256.bina"))?)?),
-            ],
-        )?)
-    } else {
-        None
-    };
-    Ok((
-        compiler_unit,
-        emitter_unit,
-        emitter_lock,
-        emitter_store,
-        temp,
-    ))
+        link_native_controller(&store, lock, scratch, &controller, "compile_pipeline", None, &[])?;
+    Ok((compiler_unit, emitter_lock, emitter_store, temp))
 }
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -894,13 +1016,12 @@ pub fn rebuild_standalone_toolchain(
         }
         let mut emitter =
             crate::native_compiler::StandaloneEmitter::open(previous_emitter, scratch)?;
-        let relocator = if emitter.supports_relocation()? {Some(&emitter)}else{None};
-        let (compiler_unit, emitter_unit, _lock, _store, _temp) =
-            rebuild_native_units(sources, previous_compiler, scratch, true, relocator)?;
+        let (compiler_unit, emitter_unit) =
+            rebuild_fresh_pair(sources, previous_compiler, scratch, &emitter)?;
         let compiler_code = emitter.emit(&compiler_unit, "compile_pipeline", true)?;
         let compiler = emitter.package_executable(compiler_code, 1)?;
         let machine_code = emitter.emit(
-            &emitter_unit.ok_or("missing emitter unit")?,
+            &emitter_unit,
             "emit_stage",
             true,
         )?;

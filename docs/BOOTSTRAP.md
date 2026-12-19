@@ -1990,3 +1990,20 @@ parameter signatures and malformed headers, and verifies deterministic
 executables and application execution. The targeted test passed in
 approximately 85 seconds; independent linking and rebuild orchestration
 remain open.
+
+### Fresh pair rebuild without a package cache
+
+The standalone pair rebuild now links checked source-compiler outputs
+directly in memory using the explicit bootstrap module manifests.
+The installed-distribution paths still enforce their content-addressed
+locks. Fresh pair rebuild no longer creates two temporary package
+stores, hashes every package, constructs transient locks, or copies
+packages into another cache before linking. It follows actual imports,
+rejects missing or duplicate dependency declarations, and preserves
+the original deterministic package ordering and native linker policies.
+The three-generation pair regression verifies byte-identical compiler
+and emitter outputs and application execution on this path.
+
+This removes storage machinery from the standalone rebuild's critical
+path, not the Rust host itself. Checked package decoding, dependency
+closure, link orchestration, and process/file IO remain hosted.

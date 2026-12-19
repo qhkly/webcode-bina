@@ -480,6 +480,17 @@ pub(crate) fn native_export_unit_with_policy(mut program:Program,name:&str,mut p
             f.body.call_targets(&mut targets);
             targets.sort_unstable();
             targets.dedup();
+            if let Some(result) = policy(20, &compiled::expression_bytes(&f.body)?, &[])? {
+                if result.first() != Some(&1) || (result.len()-1)%8 != 0 {
+                    return Err("invalid native call target frame".into());
+                }
+                let mut native: Vec<_> = result[1..].chunks_exact(8)
+                    .map(|b| binary_core::NodeId(u64::from_le_bytes(b.try_into().unwrap()))).collect();
+                native.sort_unstable();
+                native.dedup();
+                if native != targets { return Err("native call targets differ from checked IR".into()); }
+                targets = native;
+            }
             for to in targets {
                 if to.0==0 || to.0>count as u64 {return Err("missing native unit call target".into());}
                 edges.extend_from_slice(&(from.0 as u16).to_be_bytes());

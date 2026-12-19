@@ -2030,3 +2030,16 @@ application execution. The parser lives in the existing package writer
 module to keep the controller within self-compiler limits. This is a
 migration of metadata extraction, not yet a general native IR verifier or
 an autonomous linker; the checked Rust decoder remains required.
+
+### Native expression call graph extraction (BEMIT11)
+
+Operation 20 walks a bounded serialized checked IR expression and returns
+its call targets, with a success marker distinguishing an empty call list
+from rejection. The native export linker uses these targets for its actual
+reachability graph and cross-checks them against the Rust checked AST.
+Nested calls, empty call lists, truncation and trailing data are tested.
+The ARM64 macOS three-generation pair regression passed in 89.98 seconds
+with byte-identical binaries and application execution. This migrates
+call-edge extraction, but full checked package decoding, linker control
+and process/file IO still require the host. Earlier emitters retain the
+existing call graph path.

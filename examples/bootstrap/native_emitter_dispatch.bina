@@ -1,3 +1,4 @@
+import output.call_targets(b:Bytes)->Bytes;
 import output.import_aliases(p:Bytes)->Bytes;
 import driver.export_request(p:Bytes,name:Bytes)->Bytes;
 import hash.compress_blocks(state:Bytes,data:Bytes)->Bytes;
@@ -222,7 +223,8 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
         let id:Int=byte_at(op,1);
         let arena:Int=byte_at(op,2);
         if arena>1 {bytes(0x)}else{
-            if k==6 {bytes(0x42454d49543130)}else{
+            if k==6 {bytes(0x42454d49543131)}else{
+            if k==20 {output.call_targets(a)}else{
             if k==19 {output.import_aliases(a)}else{
             if k==18 {
                 if byte_len(a)+byte_len(b)>4096 {bytes(0x)}else{
@@ -267,6 +269,7 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
     }
     }
     }
+}
 }
 }
 fn main()->Int{0}

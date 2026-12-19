@@ -855,6 +855,14 @@ pub(super) fn decode(bytes: &[u8]) -> R<Executable> {
     })
 }
 
+/// Serialize one checked expression for native linker operations.
+pub(super) fn expression_bytes(expr: &Expr) -> R<Vec<u8>> {
+    let mut writer = Writer(Vec::new());
+    let mut budget = MAX_EXPRS;
+    writer.expr(expr, 0, &mut budget)?;
+    Ok(writer.0)
+}
+
 /// Relocate the encoded expression using the native linker policy, then
 /// decode against the target signatures and original lexical environment.
 pub(super) fn relocate_expression(
@@ -924,7 +932,7 @@ mod native_identity_tests {
                     };
                     Ok(Some(bytes.as_slice().to_vec()))
                 }
-                11 => Ok(None),
+                11 | 20 => Ok(None),
                 _ => Err("unexpected operation".into()),
             }
         };

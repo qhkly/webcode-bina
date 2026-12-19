@@ -119,6 +119,44 @@ pub fn import_aliases(p:Bytes)->Bytes {
         }
     }
 }
+fn target_record(b:Bytes,i:Int)->Bytes {
+    let tag:Int=byte_at(b,i);
+    let size:Int=if tag==0 || tag==4 || tag==9 {9}else{
+        if tag==1 || tag==5 {2}else{
+            if tag==2 {10}else{
+                if tag==3 {11}else{
+                    if tag==6 || tag==8 || tag==10 {1}else{
+                        if tag==7 && i+5<=byte_len(b) {5+le32(b,i+1)}else{0}
+                    }
+                }
+            }
+        }
+    };
+    if size==0 || i+size>byte_len(b) {bytes(0x)}else{
+        let children:Int=if tag==3 {byte_at(b,i+10)}else{
+            if tag==4 || tag==5 {2}else{
+                if tag==6 || tag==9 || tag==10 {3}else{if tag==8 {1}else{0}}
+            }
+        };
+        if children>32 {bytes(0x)}else{
+            byte_concat(byte_push(word(i+size),children),if tag==3 {byte_slice(b,i+1,i+9)}else{bytes(0x)})
+        }
+    }
+}
+pub fn call_targets(b:Bytes)->Bytes {
+    if byte_len(b)==0 || byte_len(b)>65532 {bytes(0x)}else{
+        let r:Bytes=while r:Bytes=bytes(0x00000001);byte_len(r)>=4 && be16(r,2)>0 && be16(r,0)<byte_len(b){
+            let next:Bytes=target_record(b,be16(r,0));
+            if byte_len(next)<3 {bytes(0x)}else{
+                let pending:Int=be16(r,2)-1+byte_at(next,2);
+                if pending>65535 {bytes(0x)}else{
+                    byte_concat(byte_concat(byte_slice(next,0,2),word(pending)),byte_concat(byte_slice(r,4,byte_len(r)),byte_slice(next,3,byte_len(next))))
+                }
+            }
+        };
+        if byte_len(r)>=4 && be16(r,0)==byte_len(b) && be16(r,2)==0 {byte_concat(bytes(0x01),byte_slice(r,4,byte_len(r)))}else{bytes(0x)}
+    }
+}
 fn main() -> Bytes { package_record(4,bytes(0x000000000000002a)) }
 
 pub fn package_walk(pending: Bytes, children: Bytes) -> Bytes {

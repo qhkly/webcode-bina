@@ -6,6 +6,12 @@ Approved direction, 2026-12-18. This document guides language, storage, runtime,
 
 Make it easy for AI to understand, query, create, execute, modify, verify and continuously evolve a software system. Humans retain readable interfaces, control and approval of consequential changes. Measure success by correctness, ease of change and lower total development cost, not by the number of nodes or amount of generated code.
 
+## Conceptual foundation (2026-12-19)
+
+**Relationships describe the world. Classification abstracts shared characteristics. Methods abstract recurring patterns. Events embody change.**
+
+These four ideas guide the semantic model. Classes, properties, instances, methods and events are derived organizations of ordinary binary links. An event groups relevant nodes and a reusable rule; activation and execution state belong to that event, not to globally shared nodes. Preserve node identity, independent invocation state and explicit lifetime boundaries. Physical pointers are permitted implementation details, not language-level primitives. Define and validate deterministic event semantics before claiming full implementation. See [design rationale](DESIGN.md).
+
 ## First principles
 
 1. **One authoritative semantic network.** The logical foundation is nodes with stable identities and unlabeled directed binary links. Express programs, types, data, dependencies and context through this foundation. Text, indexes, compiled artifacts and native memory layouts are derived representations, not independently maintained sources of truth.

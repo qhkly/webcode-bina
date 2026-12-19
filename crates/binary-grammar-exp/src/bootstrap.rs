@@ -800,6 +800,7 @@ fn link_fresh_modules(
     root: &str,
     extras: &[(&str, &str)],
     native: Option<&mut compiler::LinkPolicy<'_>>,
+    native_aliases: Option<&std::collections::BTreeMap<String,Vec<String>>>,
 ) -> R<(std::collections::BTreeMap<String, compiler::Program>,
         std::collections::BTreeMap<(String,String),String>)> {
     use std::collections::{BTreeMap, BTreeSet};
@@ -836,8 +837,13 @@ fn link_fresh_modules(
         let root_id = *ids.get(root).ok_or("missing fresh module")?;
         let mut graph = Vec::new();
         for (name,program) in &modules {
-            for import in program.imports() {
-                if let Some(target) = declared.get(&(name.clone(),import.alias)) {
+            let aliases = if let Some(tables) = native_aliases {
+                tables.get(name).ok_or("missing native import table")?.clone()
+            } else {
+                program.imports().into_iter().map(|i| i.alias).collect()
+            };
+            for alias in aliases {
+                if let Some(target) = declared.get(&(name.clone(),alias)) {
                     graph.extend_from_slice(&ids[name].to_be_bytes());
                     graph.extend_from_slice(&ids[target].to_be_bytes());
                 }
@@ -901,7 +907,7 @@ mod fresh_module_tests {
     #[test]
     fn fresh_link_selects_only_imported_modules() -> R<()> {
         let manifest = "root app driver\ndep driver leaf leaf\n";
-        let (programs,edges) = link_fresh_modules(fixture()?,manifest,"pipeline",&[],None)?;
+        let (programs,edges) = link_fresh_modules(fixture()?,manifest,"pipeline",&[],None,None)?;
         assert_eq!(programs.len(),3);
         assert!(!programs.contains_key("unused"));
         let linked = compiler::link("pipeline",programs,&edges)?;
@@ -918,12 +924,12 @@ mod fresh_module_tests {
             assert_eq!(b,&[0,4,0,3]);
             Ok(Some(vec![1,1,1,0]))
         };
-        let (programs,edges) = link_fresh_modules(fixture()?,manifest,"pipeline",&[],Some(&mut native))?;
+        let (programs,edges) = link_fresh_modules(fixture()?,manifest,"pipeline",&[],Some(&mut native),None)?;
         let linked = compiler::link("pipeline",programs,&edges)?;
         assert_eq!(linked.call_export("run",&[])?,compiler::Val::Int(42));
         for flags in [vec![1,0,1,0],vec![1,1,0,0],vec![1,1,1,2],vec![1]] {
             let mut invalid = |_,_:&[u8],_:&[u8]| Ok(Some(flags.clone()));
-            assert!(link_fresh_modules(fixture()?,manifest,"pipeline",&[],Some(&mut invalid)).is_err());
+            assert!(link_fresh_modules(fixture()?,manifest,"pipeline",&[],Some(&mut invalid),None).is_err());
         }
         Ok(())
     }
@@ -936,7 +942,7 @@ mod fresh_module_tests {
             "root app driver\ndep driver leaf leaf\ndep driver leaf unused\n",
             "root app driver\nroot app leaf\n",
         ] {
-            assert!(link_fresh_modules(fixture()?,manifest,"pipeline",&[],None).is_err());
+            assert!(link_fresh_modules(fixture()?,manifest,"pipeline",&[],None,None).is_err());
         }
         Ok(())
     }
@@ -952,9 +958,17 @@ fn rebuild_fresh_pair(
     use std::collections::BTreeMap;
     let previous = fs::canonicalize(previous).map_err(|e| e.to_string())?;
     let temp = crate::native_compiler::Scratch::new(scratch)?;
-    let compile = |code: &str| -> R<compiler::Program> {
+    let native_imports = emitter.supports_import_aliases()?;
+    let compile = |code: &str| -> R<(compiler::Program,Vec<String>)> {
         let bytes = crate::native_compiler::call_standalone(&previous,&temp,code.as_bytes())?;
-        compiler::load_compiled_package(&bytes)
+        let checked = compiler::load_compiled_package(&bytes)?;
+        let expected: Vec<_> = checked.imports().into_iter().map(|i| i.alias).collect();
+        let aliases = if native_imports {
+            let result = emitter.import_aliases(&bytes)?;
+            if result != expected { return Err("native import table differs from checked IR".into()); }
+            result
+        } else { expected };
+        Ok((checked,aliases))
     };
     let extended = emitter.supports_link_graph()?;
     let native_writer = emitter.supports_package_writer()?;
@@ -962,18 +976,21 @@ fn rebuild_fresh_pair(
     let build = |modules: Vec<(&str,String)>, deps: &str, root: &str, entry: &str,
                  filename: &str, extras: &[(&str,&str)]| -> R<Vec<u8>> {
         let mut programs = BTreeMap::new();
+        let mut aliases = BTreeMap::new();
+        let mut add = |name:String, code:&str| -> R<()> {
+            let (program,imports) = compile(code).map_err(|e|format!("{name}: {e}"))?;
+            if programs.insert(name.clone(),program).is_some() { return Err("duplicate fresh module".into()); }
+            aliases.insert(name,imports);
+            Ok(())
+        };
         for (name,code) in modules {
-            programs.insert(name.to_owned(),compile(&code).map_err(|e|format!("{name}: {e}"))?);
+            add(name.to_owned(),&code)?;
         }
         for &(alias,file) in extras {
             let name = format!("standalone_{alias}");
-            if programs.insert(name,compile(&source(&sources.join(file))?)?).is_some() {
-                return Err("duplicate fresh module".into());
-            }
+            add(name,&source(&sources.join(file))?)?;
         }
-        if programs.insert(root.into(),compile(&source(&sources.join(filename))?)?).is_some() {
-            return Err("duplicate fresh controller".into());
-        }
+        add(root.into(),&source(&sources.join(filename))?)?;
         let targets: Vec<_> = extras.iter().map(|(alias,_)|(*alias,format!("standalone_{alias}"))).collect();
         let extra_edges: Vec<_> = targets.iter().map(|(alias,name)|(*alias,name.as_str())).collect();
         let mut policy = |op,a:&[u8],b:&[u8]| {
@@ -981,7 +998,7 @@ fn rebuild_fresh_pair(
             emitter.link_operation(op,a,b,extended)
         };
         let (programs,edges) = link_fresh_modules(programs,deps,root,&extra_edges,
-            if extended { Some(&mut policy) } else { None })?;
+            if extended { Some(&mut policy) } else { None },Some(&aliases))?;
         let linked = if relocation {
             compiler::link_relocated(root,programs,&edges,&mut policy)?
         } else {

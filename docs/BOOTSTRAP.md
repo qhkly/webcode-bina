@@ -2018,3 +2018,15 @@ in Bina; the Rust host still dispatches operations, concatenates results,
 links modules and publishes files. This is not autonomous host-free rebuild.
 The ARM64 macOS three-generation pair regression passed (78.65s), including
 byte-identical binaries, application execution and direct page boundary tests.
+
+### Native module import tables (BEMIT10)
+
+Operation 19 reads length-prefixed import aliases from a bounded BINAIR01
+package. The fresh-pair module graph uses this result, cross-checked against
+the checked Rust IR. Empty imports return a success marker, distinct from
+rejection. The actual ARM64 macOS three-generation pair regression passed
+in 82.77 seconds, including malformed-input tests, binary equality and
+application execution. The parser lives in the existing package writer
+module to keep the controller within self-compiler limits. This is a
+migration of metadata extraction, not yet a general native IR verifier or
+an autonomous linker; the checked Rust decoder remains required.

@@ -220,7 +220,7 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         assert!(r.status.success(), "operation {:?}: {}",op,r.status);
         r.stdout
     };
-    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT9");
+    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT10");
     let page: Vec<u8> = (0..4096).map(|i| (i * 137) as u8).collect();
     assert_eq!(invoke([18,0,0], &[&page[..1256], &page[1256..]]), page);
     assert_eq!(invoke([18,0,0], &[&[1,2], &[3]]), [&[1,2,3][..], &[0;4093]].concat());
@@ -299,6 +299,13 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     let mixed = compiler::compile_package(&compiler::check_source(
         "pub fn f(a:Bytes,b:Bool,c:Int)->Bytes{if b{a}else{byte_push(a,c)}} pub fn g()->Bool{true} fn main()->Int{0}"
     )?)?;
+    let imports = compiler::compile_package(&compiler::check_source(
+        "import alpha.a()->Int; import beta.b(x:Int)->Int; pub fn run()->Int{beta.b(alpha.a())} fn main()->Int{0}"
+    )?)?;
+    assert_eq!(invoke([19,0,0], &[&imports]), b"\x01\x05alpha\x04beta");
+    assert_eq!(invoke([19,0,0], &[&mixed]), b"\x01");
+    assert!(invoke([19,0,0], &[&imports[..20]]).is_empty());
+    assert!(invoke([19,0,0], &[b"invalid"]).is_empty());
     let request = invoke([17,0,0], &[&mixed,b"f"]);
     assert_eq!(request[0],2);
     assert_eq!(&request[2..], &[2,1,0,2]);

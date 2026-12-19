@@ -465,9 +465,19 @@ pub(crate) fn link_encoded_unit(
     if flags.len()!=functions.len() || flags[ids[&root_key] as usize-1]!=1 || flags.iter().any(|&f|f>1) {
         return Err("invalid raw reachability".into());
     }
-    let selected:BTreeMap<_,_>=functions.keys().filter(|k|flags[ids[*k] as usize-1]==1)
-        .enumerate().map(|(i,k)|(k.clone(),i as u64+1)).collect();
-    if selected.len()>254 {return Err("raw executable function budget".into());}
+    let reachable:Vec<_>=functions.keys().filter(|k|flags[ids[*k] as usize-1]==1).collect();
+    if reachable.len()>254 {return Err("raw executable function budget".into());}
+    let input:Vec<u8>=reachable.iter().flat_map(|k|u64::from(ids[*k]).to_le_bytes()).collect();
+    let allocated=op(policy,8,&input,&1u32.to_le_bytes())?;
+    if allocated.len()!=16*reachable.len() {return Err("invalid native raw identity allocation length".into());}
+    let mut selected=BTreeMap::new();
+    for (i,(key,record)) in reachable.into_iter().zip(allocated.chunks_exact(16)).enumerate() {
+        let old=u64::from_le_bytes(record[..8].try_into().unwrap());
+        let new=u64::from_le_bytes(record[8..].try_into().unwrap());
+        if old!=u64::from(ids[key]) || new!=i as u64+1 || selected.insert(key.clone(),new).is_some() {
+            return Err("invalid native raw identity allocation".into());
+        }
+    }
     // Reuse the native Bina package writer for canonical record encoding.
     let counts=[(selected.len() as u32).to_be_bytes(),0u32.to_be_bytes(),1u32.to_be_bytes()].concat();
     let mut out=op(policy,12,&counts,&[0])?;

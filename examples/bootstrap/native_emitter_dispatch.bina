@@ -221,7 +221,13 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
         let id:Int=byte_at(op,1);
         let arena:Int=byte_at(op,2);
         if arena>1 {bytes(0x)}else{
-            if k==6 {bytes(0x42454d495438)}else{
+            if k==6 {bytes(0x42454d495439)}else{
+            if k==18 {
+                if byte_len(a)+byte_len(b)>4096 {bytes(0x)}else{
+                    let zeros:Bytes=while z:Bytes=bytes(0x00);byte_len(z)<4096{byte_concat(z,z)};
+                    byte_concat(byte_concat(a,b),byte_slice(zeros,0,4096-byte_len(a)-byte_len(b)))
+                }
+            }else{
             if k==17 {driver.export_request(a,b)}else{
             if k==15 {hash.compress_blocks(a,b)}else{
             if k==16 {if byte_len(a)==4 {hash.setup(le32(a,0))}else{bytes(0x)}}else{
@@ -259,4 +265,5 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
     }
     }
     }
+}
 fn main()->Int{0}

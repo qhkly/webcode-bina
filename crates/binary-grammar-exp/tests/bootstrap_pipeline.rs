@@ -220,8 +220,12 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         assert!(r.status.success(), "operation {:?}: {}",op,r.status);
         r.stdout
     };
-    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT8");
+    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT9");
     let page: Vec<u8> = (0..4096).map(|i| (i * 137) as u8).collect();
+    assert_eq!(invoke([18,0,0], &[&page[..1256], &page[1256..]]), page);
+    assert_eq!(invoke([18,0,0], &[&[1,2], &[3]]), [&[1,2,3][..], &[0;4093]].concat());
+    assert_eq!(invoke([18,0,0], &[]), vec![0;4096]);
+    assert!(invoke([18,0,0], &[&page, &[1]]).is_empty());
     let setup = invoke([16,0,0], &[&4096u32.to_le_bytes()]);
     assert_eq!(setup.len(),96);
     let mut state = setup[..32].to_vec();

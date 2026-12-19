@@ -2007,3 +2007,14 @@ and emitter outputs and application execution on this path.
 This removes storage machinery from the standalone rebuild's critical
 path, not the Rust host itself. Checked package decoding, dependency
 closure, link orchestration, and process/file IO remain hosted.
+
+### Native executable page assembly (BEMIT9)
+
+Operation 18 assembles a 4096-byte executable page from two byte slices and
+zero padding, rejecting oversized input. The standalone emitter uses it for
+all executable pages, retaining the BEMIT6–8 compatibility path. Page
+assembly, layout, SHA-256 compression and signature construction now execute
+in Bina; the Rust host still dispatches operations, concatenates results,
+links modules and publishes files. This is not autonomous host-free rebuild.
+The ARM64 macOS three-generation pair regression passed (78.65s), including
+byte-identical binaries, application execution and direct page boundary tests.

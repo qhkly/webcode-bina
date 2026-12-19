@@ -1950,3 +1950,23 @@ publishes files; autonomous host-free rebuild remains open.
 The pair-rebuild regression exercises the native operations directly,
 rejects malformed dimensions and hash frames, and verifies byte-identical
 compiler/emitter binaries across three generations on ARM64 macOS.
+
+### Native signing page hashing (BEMIT7)
+
+The previous standalone emitter now also provides SHA-256 setup (operation
+16) and bounded compression (operation 15, 32-byte state and one to four
+complete 64-byte blocks). The actual pair rebuild obtains every Mach-O
+signing page hash through these native operations, with no Rust SHA-256
+calculation on this path. Older BEMIT6 emitters retain their compatibility
+path. A full-page single-call experiment exceeded the working execution
+budget; bounded compression succeeds without increasing resource limits.
+
+The three-generation pair regression verifies native page hashing against
+SHA-256, rejects malformed input, and verifies byte-identical executables.
+The complete signing path took approximately 79 seconds in the targeted
+pair-rebuild test, compared with 43 seconds before enabling it. This is
+a functional migration, not a performance improvement. The host still
+handles package identity hashes, package loading/link orchestration,
+machine-code joining, chunk dispatch and file publication. Reuse the
+existing native algorithms and reduce process overhead before expanding
+this path; do not equate native signing with host-free toolchain rebuild.

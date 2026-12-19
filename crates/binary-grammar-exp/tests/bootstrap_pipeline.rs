@@ -1,4 +1,5 @@
 #![cfg(all(target_arch = "aarch64", target_os = "macos"))]
+use sha2::Digest;
 use binary_grammar_exp::{bootstrap, compiler};
 use std::{
     fs,
@@ -216,10 +217,20 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         }
         drop(input);
         let r = child.wait_with_output().unwrap();
-        assert!(r.status.success());
+        assert!(r.status.success(), "operation {:?}: {}",op,r.status);
         r.stdout
     };
-    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT6");
+    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT7");
+    let page: Vec<u8> = (0..4096).map(|i| (i * 137) as u8).collect();
+    let setup = invoke([16,0,0], &[&4096u32.to_le_bytes()]);
+    assert_eq!(setup.len(),96);
+    let mut state = setup[..32].to_vec();
+    for block in page.chunks_exact(256).chain(std::iter::once(&setup[32..])) {
+        state = invoke([15,0,0], &[&state,block]);
+        assert_eq!(state.len(),32);
+    }
+    assert_eq!(state, sha2::Sha256::digest(&page).to_vec());
+    assert!(invoke([15,0,0], &[&state,&[0;65]]).is_empty());
     let layout = invoke([13,1,0], &[&4u32.to_le_bytes()]);
     assert_eq!(layout.len(), 8+1256);
     assert_eq!(&layout[..4], &16384u32.to_le_bytes());

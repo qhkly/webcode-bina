@@ -695,7 +695,7 @@ pub fn build_standalone_emitter(
         )?;
         let dispatch = compiler::load_compiled_package(&code)?;
         let mut extras = Vec::new();
-        for (alias, file) in [("output", "package_writer.bina"), ("header", "macho_header.bina"), ("sign", "macho_signature.bina")] {
+        for (alias, file) in [("output", "package_writer.bina"), ("header", "macho_header.bina"), ("sign", "macho_signature.bina"), ("hash", "sha256.bina")] {
             if dispatch.imports().iter().any(|i| i.alias == alias) {
                 extras.push((alias, call_standalone(
                     &fs::canonicalize(compiler_executable).map_err(|e| e.to_string())?,
@@ -849,6 +849,7 @@ fn rebuild_native_units(
                 ("output", &compile(&source(&sources.join("package_writer.bina"))?)?),
                 ("header", &compile(&source(&sources.join("macho_header.bina"))?)?),
                 ("sign", &compile(&source(&sources.join("macho_signature.bina"))?)?),
+                ("hash", &compile(&source(&sources.join("sha256.bina"))?)?),
             ],
         )?)
     } else {

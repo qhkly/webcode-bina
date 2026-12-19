@@ -926,7 +926,7 @@ impl StandaloneEmitter {
 
     pub(crate) fn supports_relocation(&self) -> R<bool> {
         match self.invoke([6, 0, 0], &[])?.as_slice() {
-            b"BEMIT3" | b"BEMIT4" | b"BEMIT5" | b"BEMIT6" => Ok(true),
+            b"BEMIT3" | b"BEMIT4" | b"BEMIT5" | b"BEMIT6" | b"BEMIT7" => Ok(true),
             b"BEMIT2" | b"" => Ok(false),
             _ => Err("unsupported standalone emitter protocol".into()),
         }
@@ -934,7 +934,7 @@ impl StandaloneEmitter {
 
     pub(crate) fn supports_link_graph(&self) -> R<bool> {
         match self.invoke([6, 0, 0], &[])?.as_slice() {
-            b"BEMIT4" | b"BEMIT5" | b"BEMIT6" => Ok(true),
+            b"BEMIT4" | b"BEMIT5" | b"BEMIT6" | b"BEMIT7" => Ok(true),
             b"BEMIT3" | b"BEMIT2" | b"" => Ok(false),
             _ => Err("unsupported standalone emitter protocol".into()),
         }
@@ -942,7 +942,7 @@ impl StandaloneEmitter {
 
     pub(crate) fn supports_package_writer(&self) -> R<bool> {
         match self.invoke([6, 0, 0], &[])?.as_slice() {
-            b"BEMIT5" | b"BEMIT6" => Ok(true),
+            b"BEMIT5" | b"BEMIT6" | b"BEMIT7" => Ok(true),
             b"BEMIT4" | b"BEMIT3" | b"BEMIT2" | b"" => Ok(false),
             _ => Err("unsupported standalone emitter protocol".into()),
         }
@@ -950,7 +950,8 @@ impl StandaloneEmitter {
 
     #[cfg(target_arch = "aarch64")]
     pub(crate) fn package_executable(&self, code: Vec<u8>, arity: u8) -> R<Vec<u8>> {
-        if self.invoke([6, 0, 0], &[])? != b"BEMIT6" {
+        let version = self.invoke([6, 0, 0], &[])?;
+        if version != b"BEMIT6" && version != b"BEMIT7" {
             return crate::bootstrap::pipeline_executable(code, arity);
         }
         if !(1..=8).contains(&arity) || code.len() < 4 || code.len() > 524288 || code.len() % 4 != 0 {
@@ -971,8 +972,25 @@ impl StandaloneEmitter {
         bytes.extend(code);
         bytes.resize(text_size, 0);
         let mut hashes = Vec::new();
-        for page in bytes.chunks(4096) {
-            hashes.extend_from_slice(&Sha256::digest(page));
+        if version == b"BEMIT7" {
+            let setup = self.invoke([16, 0, 0], &[&4096u32.to_le_bytes()])?;
+            if setup.len() != 96 {
+                return Err("invalid native signing hash setup".into());
+            }
+            for page in bytes.chunks_exact(4096) {
+                let mut state = setup[..32].to_vec();
+                for chunk in page.chunks_exact(256).chain(std::iter::once(&setup[32..])) {
+                    state = self.invoke([15, 0, 0], &[&state, chunk])?;
+                    if state.len() != 32 {
+                        return Err("invalid native signing hash state".into());
+                    }
+                }
+                hashes.extend_from_slice(&state);
+            }
+        } else {
+            for page in bytes.chunks(4096) {
+                hashes.extend_from_slice(&Sha256::digest(page));
+            }
         }
         let signature = self.invoke([14, 0, 0], &[&(text_size as u32).to_le_bytes(), &hashes])?;
         if signature.len() != sig_size {
@@ -1007,7 +1025,7 @@ impl StandaloneEmitter {
         if version.is_empty() {
             return self.emit_legacy(package, name, compiler_arena);
         }
-        if version != b"BEMIT2" && version != b"BEMIT3" && version != b"BEMIT4" && version != b"BEMIT5" && version != b"BEMIT6" {
+        if version != b"BEMIT2" && version != b"BEMIT3" && version != b"BEMIT4" && version != b"BEMIT5" && version != b"BEMIT6" && version != b"BEMIT7" {
             return Err("unsupported standalone emitter protocol".into());
         }
         let (id, signature, count) = compiler::arm64_export_request(package, name, true)?;

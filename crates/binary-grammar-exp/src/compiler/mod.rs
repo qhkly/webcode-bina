@@ -468,14 +468,16 @@ pub(crate) fn link_encoded_unit(
     let selected:BTreeMap<_,_>=functions.keys().filter(|k|flags[ids[*k] as usize-1]==1)
         .enumerate().map(|(i,k)|(k.clone(),i as u64+1)).collect();
     if selected.len()>254 {return Err("raw executable function budget".into());}
-    let mut out=COMPILED_MAGIC.to_vec();
-    out.extend_from_slice(&(selected.len() as u32).to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&1u32.to_le_bytes());
+    // Reuse the native Bina package writer for canonical record encoding.
+    let counts=[(selected.len() as u32).to_be_bytes(),0u32.to_be_bytes(),1u32.to_be_bytes()].concat();
+    let mut out=op(policy,12,&counts,&[0])?;
+    if out.len()!=20 || !out.starts_with(COMPILED_MAGIC) {return Err("invalid native raw package header".into());}
     let mut bodies=Vec::new();
     for (key,id) in &selected {
         let (header,body)=functions[key];
-        out.extend_from_slice(&id.to_le_bytes());
+        let encoded_id=op(policy,12,&id.to_be_bytes(),&[1])?;
+        if encoded_id.len()!=8 {return Err("invalid native raw function identity".into());}
+        out.extend(encoded_id);
         out.extend_from_slice(&header[8..]);
         let mut map=Vec::new();
         for (old,to) in &calls[key] {
@@ -487,10 +489,12 @@ pub(crate) fn link_encoded_unit(
         if relocated.len()!=body.len() {return Err("raw body relocation failed".into());}
         bodies.extend(relocated);
     }
-    if entry.is_empty() || entry.len()>128 {return Err("invalid raw entry name".into());}
-    out.push(entry.len() as u8);
-    out.extend_from_slice(entry.as_bytes());
-    out.extend_from_slice(&selected[&root_key].to_le_bytes());
+    let encoded_name=op(policy,12,entry.as_bytes(),&[2])?;
+    if encoded_name.is_empty() || encoded_name.len()!=entry.len()+1 {return Err("invalid raw entry name".into());}
+    out.extend(encoded_name);
+    let encoded_entry=op(policy,12,&selected[&root_key].to_be_bytes(),&[1])?;
+    if encoded_entry.len()!=8 {return Err("invalid native raw entry identity".into());}
+    out.extend(encoded_entry);
     out.extend(bodies);
     out.extend_from_slice(&[0;9]);
     load_compiled_package(&out)?.require_linked()?;

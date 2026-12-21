@@ -1550,9 +1550,18 @@ impl StandaloneEmitter {
             self.check_identity()?;
             let native_ranges = package.len() > 65_534 && self.invoke([22,0,0], &[&[], &[2]]).map_err(|e|format!("probe native body scan: {e}"))? == [2];
             let native_header = native_ranges && self.invoke([22,0,0], &[&[], &[3]])? == [3];
+            let checked_calls = native_header && self.invoke([22,0,0], &[&[], &[4]])? == [4];
+            let call_table=if checked_calls {
+                let table=self.invoke([22,0,0], &[&package[..65_534], &[4]])?;
+                if table.first()!=Some(&4) || table.len()%10!=1 {
+                    return Err("native emitter rejected package call signatures".into());
+                }
+                table
+            }else{Vec::new()};
             let scan = |window: &[u8], mode: u8| {
                 if mode==3 && !native_header {return Ok(Vec::new());}
-                let reply = self.invoke([22,0,0], &[window, &[mode]])
+                let request=if mode==2 && checked_calls {5}else{mode};
+                let reply = self.invoke([22,0,0], &[window, &[request], &call_table])
                     .map_err(|e|format!("scan native package bytes (mode {mode}, {} bytes): {e}",window.len()))?;
                 if mode==3 && reply.is_empty() {return Err("native emitter rejected package header".into());}
                 Ok(reply)

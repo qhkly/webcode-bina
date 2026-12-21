@@ -116,6 +116,10 @@ Three independent products for the AI era:
 - [**WebCode AI Studio**](https://ai-studio.qhkly.com/) — The best programming IDE for the AI era. Bina’s first IDE (integration in development), amplifying individual developers through multi-agent collaboration.
 - [**WebClaw**](https://webclaw.qhkly.com/) — The best personal operating system for the AI era. Give everyone’s AI an independent, secure computer of its own.
 
-Bina's language, compiler, runtime, necessary graph storage, standard library and public extension interfaces are intended to be open. WebCode AI Studio is a separate commercial IDE; using it will not be required. The current preview is MIT-licensed.
+Bina's language, compiler, runtime, necessary graph storage, standard library and public extension interfaces are source-available. WebCode AI Studio is a separate commercial IDE and is not required.
+
+## License
+
+This version is available under [MIT + NO CLAUDE (MITNC-1.0)](LICENSE), a source-available license distinct from the standard MIT License. It grants no license to Anthropic, PBC or other excluded parties defined in the license. This change does not revoke MIT permissions already granted for earlier versions.
 
 We welcome reproducible issues, small language examples and design discussion.

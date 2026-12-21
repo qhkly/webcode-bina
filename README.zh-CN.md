@@ -77,3 +77,7 @@ Bina 希望为 AI 时代的软件建立新的基础：以稳定的节点身份�
 - [**WebCode Bina**](https://bina.qhkly.com/) — AI 时代最佳编程语言。让 AI 更容易理解、编写和修改程序，加快软件迭代。
 - [**WebCode AI Studio**](https://ai-studio.qhkly.com/) — AI 时代最佳编程 IDE。Bina 的首个 IDE（集成研发中），通过多智能体协作放大个人研发能力。
 - [**WebClaw**](https://webclaw.qhkly.com/) — AI 时代最佳个人操作系统。为每个人的 AI 提供独立、安全、可自主操作的电脑。
+
+## 许可证
+
+此版本采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)，源码可见，但不是标准 MIT 许可证。该许可证不向 Anthropic, PBC 或其中定义的其他排除对象授予使用权。此前版本已经按 MIT 授予的许可不受此次变更影响。

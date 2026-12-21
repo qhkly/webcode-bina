@@ -2,7 +2,7 @@
 name = "binary-pattern"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [dependencies]
 binary-core = { path = "../binary-core" }

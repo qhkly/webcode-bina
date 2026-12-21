@@ -2,7 +2,7 @@
 name = "binary-grammar-exp"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish = false
 default-run = "bina"
 

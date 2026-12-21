@@ -647,10 +647,14 @@ fn link_native_controller(
                 std::collections::BTreeMap::from([("driver".into(), driver.clone())])
             } else if *alias == "ranges" {
                 let mut deps = std::collections::BTreeMap::from([("output".into(),"standalone_output".into())]);
-                if extra_modules.iter().any(|(name,_)| *name=="rules") {
+                if extra_modules.iter().any(|(name,_)| *name=="type_scan") {
+                    deps.insert("type_scan".into(),"standalone_type_scan".into());
+                } else if extra_modules.iter().any(|(name,_)| *name=="rules") {
                     deps.insert("rules".into(),"standalone_rules".into());
                 }
                 deps
+            } else if *alias == "type_scan" {
+                std::collections::BTreeMap::from([("output".into(),"standalone_output".into()),("rules".into(),"standalone_rules".into())])
             } else { Default::default() },
         });
         dependencies.insert((*alias).into(), name);
@@ -706,7 +710,7 @@ pub fn build_standalone_emitter(
         )?;
         let dispatch = compiler::load_compiled_package(&code)?;
         let mut extras = Vec::new();
-        for (alias, file) in [("output", "package_writer.bina"), ("header", "macho_header.bina"), ("sign", "macho_signature.bina"), ("hash", "sha256.bina"), ("ranges", "package_ranges.bina"), ("window", "emitter_windows.bina"), ("symbols", "link_symbols.bina"), ("rules", "type_rules.bina")] {
+        for (alias, file) in [("output", "package_writer.bina"), ("header", "macho_header.bina"), ("sign", "macho_signature.bina"), ("hash", "sha256.bina"), ("ranges", "package_ranges.bina"), ("window", "emitter_windows.bina"), ("symbols", "link_symbols.bina"), ("rules", "type_rules.bina"), ("type_scan", "native_type_scan.bina")] {
             if dispatch.imports().iter().any(|i| i.alias == alias) {
                 let bytes = call_standalone(
                     &fs::canonicalize(compiler_executable).map_err(|e| e.to_string())?,
@@ -846,7 +850,18 @@ fn fresh_dependencies(
             return Err("duplicate fresh ranges output edge".into());
         }
     }
-    if has_module("standalone_ranges") && has_module("standalone_rules") {
+    if has_module("standalone_type_scan") {
+        for (module,alias,target) in [
+            ("standalone_ranges","type_scan","standalone_type_scan"),
+            ("standalone_type_scan","rules","standalone_rules"),
+            ("standalone_type_scan","output","standalone_output"),
+        ] {
+            if !has_module(module) || !has_module(target) ||
+                declared.insert((module.into(),alias.into()),target.into()).is_some() {
+                return Err("invalid fresh type scan edge".into());
+            }
+        }
+    } else if has_module("standalone_ranges") && has_module("standalone_rules") {
         if declared.insert(("standalone_ranges".into(),"rules".into()),"standalone_rules".into()).is_some() {
             return Err("duplicate fresh ranges type rules edge".into());
         }
@@ -1284,7 +1299,7 @@ fn rebuild_fresh_target(
             "native_emitter_dispatch.bina",&[
                 ("output","package_writer.bina"),("header","macho_header.bina"),
                 ("sign","macho_signature.bina"),("hash","sha256.bina"),("ranges","package_ranges.bina"),
-                ("window","emitter_windows.bina"),("symbols","link_symbols.bina"),("rules","type_rules.bina"),
+                ("window","emitter_windows.bina"),("symbols","link_symbols.bina"),("rules","type_rules.bina"),("type_scan","native_type_scan.bina"),
             ]),
     }
 }

@@ -1,0 +1,102 @@
+import rules.type_rule(rule:Int,actual:Bytes,expected:Bytes)->Bool;
+import output.be16(b:Bytes,i:Int)->Int;
+import output.word(n:Int)->Bytes;
+import output.target_record(b:Bytes,i:Int)->Bytes;
+fn argument_end(p:Bytes,start:Int)->Bytes {
+    let state:Bytes=while s:Bytes=byte_concat(output.word(start),bytes(0x000100));byte_len(s)==5 && output.be16(s,2)>0 && output.be16(s,0)<byte_len(p) && byte_at(s,4)<128{
+        let next:Bytes=output.target_record(p,output.be16(s,0));
+        if byte_len(next)<3 {bytes(0x)}else{
+            let pending:Int=output.be16(s,2)-1+byte_at(next,2);
+            byte_concat(byte_slice(next,0,2),byte_push(output.word(pending),byte_at(s,4)+1))
+        }
+    };
+    if byte_len(state)==5 && output.be16(state,2)==0 {byte_slice(state,0,2)}else{bytes(0x)}
+}
+fn argument_type(p:Bytes,pos:Int)->Int {
+    let tag:Int=byte_at(p,pos);
+    if tag==0 || tag==8 {0}else{if tag==1 {1}else{if tag==7 || tag==10 {2}else{
+        if (tag==2 || tag==3) && pos+10<=byte_len(p) {byte_at(p,pos+9)}else{
+            if tag==5 && pos+2<=byte_len(p) {
+                let op:Int=byte_at(p,pos+1);
+                if op<3 || op==11 {0}else{if op<=10 {1}else{if op<=13 {2}else{255}}}
+            }else{255}
+        }
+    }}}
+}
+fn check_arguments(p:Bytes,start:Int,types:Bytes)->Bool {
+    let n:Int=byte_len(types);
+    let result:Bytes=while st:Bytes=byte_push(output.word(start),0);byte_len(st)==3 && byte_at(st,2)<n{
+        let pos:Int=output.be16(st,0);
+        let arg:Int=byte_at(st,2);
+        if pos>=byte_len(p) {bytes(0x)}else{
+            let actual:Int=argument_type(p,pos);
+            if actual!=255 && byte_at(types,arg)!=actual {bytes(0x)}else{
+                let end:Bytes=argument_end(p,pos);
+                if byte_len(end)==2 {byte_push(end,arg+1)}else{byte_push(output.word(pos),n)}
+            }
+        }
+    };
+    byte_len(result)==3 && byte_at(result,2)==n
+}
+fn checked_call(p:Bytes,i:Int,table:Bytes)->Bool {
+    if byte_len(table)==0 || byte_at(p,i)!=3 {true}else{
+        let id:Bytes=byte_slice(p,i+1,i+9);
+        let at:Int=while at:Int=1;at+10<=byte_len(table) && byte_slice(table,at,at+8)!=id{at+10+byte_at(table,at+8)};
+        if at+10>byte_len(table) {false}else{
+            let count:Int=byte_at(table,at+8);
+            let after:Int=at+10+count;
+            after<=byte_len(table) && count==byte_at(p,i+10) && byte_at(table,at+9)==byte_at(p,i+9) &&
+                check_arguments(p,i+11,byte_slice(table,at+10,after))
+        }
+    }
+}
+fn similar(a:Int,b:Int)->Bool {a==255 || b==255 || a==b}
+fn second_position(p:Bytes,a:Int)->Int {
+    let e:Bytes=argument_end(p,a);
+    if byte_len(e)!=2 {byte_len(p)}else{output.be16(e,0)}
+}
+fn check_three(p:Bytes,start:Int,tag:Int)->Bool {
+    if start>=byte_len(p) {false}else{
+        let a:Int=argument_type(p,start);
+        let j:Int=second_position(p,start);
+        if j>=byte_len(p) {
+            if tag==6 {similar(a,1)}else{if tag==10 {similar(a,2)}else{true}}
+        }else{
+            let b:Int=argument_type(p,j);
+            let k:Int=second_position(p,j);
+            let c:Int=if k<byte_len(p) {argument_type(p,k)}else{255};
+            if tag==6 {similar(a,1) && similar(b,c)}else{
+                if tag==9 {similar(b,1) && similar(a,c)}else{similar(a,2) && similar(b,0) && similar(c,0)}
+            }
+        }
+    }
+}
+fn checked_operator(p:Bytes,pos:Int)->Bool {
+    let tag:Int=byte_at(p,pos);
+    if tag==5 {
+        let op:Int=byte_at(p,pos+1);
+        if op>13 || pos+2>=byte_len(p) {false}else{
+            let left:Int=argument_type(p,pos+2);
+            let next:Int=second_position(p,pos+2);
+            if next>=byte_len(p) {true}else{
+                let right:Int=argument_type(p,next);
+                if left==255 || right==255 {true}else{
+                    rules.type_rule(op+5,byte_push(byte_push(bytes(0x),left),right),bytes(0x))
+                }
+            }
+        }
+    }else{
+        if tag==6 || tag==10 {check_three(p,pos+1,tag)}else{
+            if tag==9 {check_three(p,pos+9,tag)}else{
+                if tag==8 && pos+1<byte_len(p) {similar(argument_type(p,pos+1),2)}else{true}
+            }
+        }
+    }
+}
+pub fn check_node(p:Bytes,pos:Int,table:Bytes)->Bool {
+    if pos>=byte_len(p) {false}else{
+        let node:Bytes=output.target_record(p,pos);
+        byte_len(node)>=3 && checked_operator(p,pos) && checked_call(p,pos,table)
+    }
+}
+fn main()->Int{0}

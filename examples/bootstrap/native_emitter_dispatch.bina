@@ -1,3 +1,4 @@
+import type_scan.check_node(p:Bytes,pos:Int,table:Bytes)->Bool;
 import rules.type_rule(rule:Int,actual:Bytes,expected:Bytes)->Bool;
 import symbols.resolve_symbols(table:Bytes,keys:Bytes)->Bytes;
 import symbols.resolve_symbol(table:Bytes,key:Bytes)->Bytes;
@@ -179,7 +180,7 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
                     }
                 }
             }else{
-            if k==22 {if b==bytes(0x05) {ranges.typed_body_ranges(a,c)}else{if b==bytes(0x06) && byte_len(a)==1 {if rules.type_rule(byte_at(a,0),c,d) {bytes(0x01)}else{bytes(0x)}}else{ranges.package_ranges(a,b)}}}else{
+            if k==22 {if b==bytes(0x05) {ranges.typed_body_ranges(a,c)}else{if b==bytes(0x07) {if type_scan.check_node(a,0,c) {bytes(0x01)}else{bytes(0x)}}else{if b==bytes(0x06) && byte_len(a)==1 {if rules.type_rule(byte_at(a,0),c,d) {bytes(0x01)}else{bytes(0x)}}else{ranges.package_ranges(a,b)}}}}else{
             if k==21 {output.export_symbols(a)}else{
             if k==20 {if b==bytes(0x0000) {bytes(0x03)}else{if byte_len(b)==0 {output.call_targets(a)}else{symbols.bind_calls(output.call_targets(a),b)}}}else{
             if k==19 {output.import_aliases(a)}else{

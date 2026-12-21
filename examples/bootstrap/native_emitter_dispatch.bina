@@ -181,7 +181,7 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
         let id:Int=byte_at(op,1);
         let arena:Int=byte_at(op,2);
         if arena>1 {bytes(0x)}else{
-            if k<6 {window.dispatch_emission(op,a,b,c,d)}else{
+            if k<6 || k==25 {window.dispatch_emission(op,a,b,c,d)}else{
             if k==6 {
                 if id==0 {bytes(0x42454d4954313702040103)}else{
                     let plan:Bytes=bytes(0x02040103);

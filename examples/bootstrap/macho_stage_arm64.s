@@ -319,7 +319,7 @@ Lpackage:
   cmp w11, #7
   b.hi Lfail
   str x9, [x20]
-  str xzr, [x20, #40]
+  stp xzr, xzr, [x20, #40]
   mov x11, #4
   str x11, [sp, #16]
   str w9, [sp, #24]
@@ -334,7 +334,7 @@ Lpackage:
   cmp x21, #8
   b.ls Lfail
   sub x22, x21, #8
-  cmp x22, #1, lsl #12
+  cmp x22, #2, lsl #12
   b.hi Lfail
   ldp w9, w10, [x19, #8]
   cmp w9, #4, lsl #12
@@ -368,14 +368,23 @@ Lpackage:
   cmp x21, #96
   b.ne Lfail
   add x0, x19, #40
-  add x1, x20, #3, lsl #12
+  add x1, x20, #4, lsl #12
   add x1, x1, #640
   mov x2, #64
   bl Lpack_copy
 Lpack_page:
-  ldr x22, [x20, #8]
+  ldr x10, [x20, #8]
+  mov x9, #4096
+  cmp x10, x9
+  csel x22, x10, x9, lo
+  sub x10, x10, x22
+  str x10, [x20, #8]
   str x22, [sp, #16]
+  ldr x10, [x20, #48]
   add x0, x20, #256
+  add x0, x0, x10
+  add x10, x10, x22
+  str x10, [x20, #48]
   add x1, sp, #24
   mov x2, x22
   bl Lpack_copy
@@ -386,7 +395,6 @@ Lpack_page:
   csel x22, x10, x9, lo
   sub x10, x10, x22
   str x10, [x20]
-  str xzr, [x20, #8]
   add x9, sp, #2, lsl #12
   str x22, [x9]
   add x1, x9, #8
@@ -402,7 +410,7 @@ Lpack_page:
   mov x2, #4096
   bl Lpack_write
   add x0, x19, #8
-  add x1, x20, #1, lsl #12
+  add x1, x20, #2, lsl #12
   add x1, x1, #256
   mov x2, #4096
   bl Lpack_copy
@@ -419,7 +427,7 @@ Lpack_digest:
   ldr x10, [x20, #64]
   cmp x10, #1, lsl #12
   b.eq Lpack_padding
-  add x0, x20, #1, lsl #12
+  add x0, x20, #2, lsl #12
   add x0, x0, #256
   add x0, x0, x10
   add x10, x10, #512
@@ -427,7 +435,7 @@ Lpack_digest:
   mov x2, #512
   b Lpack_digest_call
 Lpack_padding:
-  add x0, x20, #3, lsl #12
+  add x0, x20, #4, lsl #12
   add x0, x0, #640
   mov x2, #64
   add x10, x10, #64
@@ -446,7 +454,7 @@ Lpack_digest_call:
   cmp x10, #1, lsl #12
   b.ls Lpack_digest
   ldr x10, [x20, #40]
-  add x1, x20, #2, lsl #12
+  add x1, x20, #3, lsl #12
   add x1, x1, #256
   add x1, x1, x10
   mov x2, #32
@@ -474,7 +482,7 @@ Lpack_digest_call:
   add x9, sp, #2, lsl #12
   str x2, [x9]
   add x1, x9, #8
-  add x0, x20, #2, lsl #12
+  add x0, x20, #3, lsl #12
   add x0, x0, #256
   bl Lpack_copy
   mov w9, #14
@@ -565,7 +573,9 @@ Lemit_machine:
   cmp w24, #1
   b.hi Lfail
   ldrh w9, [x20, #134]
-  cbnz w9, Lfail
+  cmp w9, #254
+  b.hi Lfail
+  str x9, [x20, #80]
   add x9, sp, #32, lsl #12
   add x9, x9, #32
   str x23, [x9]
@@ -578,6 +588,8 @@ Lemit_machine:
   add x1, x9, #8
   mov x2, x22
   bl Lread_exact
+  ldr x9, [x20, #80]
+  cbnz x9, Lemit_store_root
   mov x0, #0
   add x1, x20, #136
   mov x2, #1
@@ -585,12 +597,25 @@ Lemit_machine:
   svc #0x80
   b.cs Lfail
   cbnz x0, Lfail
+  b Lemit_prepare
+Lemit_store_root:
+  // Save the tables and main body in a separate read-only argument slot.
+  add x0, sp, #16, lsl #12
+  add x0, x0, #16
+  add x1, sp, #64, lsl #12
+  add x1, x1, #64
+  add x2, x22, #8
+  bl Lpack_copy
+Lemit_prepare:
   add x9, sp, #48, lsl #12
   add x9, x9, #48
   str xzr, [x9]
   add x9, sp, #64, lsl #12
   add x9, x9, #64
+  ldr x10, [x20, #80]
+  cbnz x10, Lemit_prepare_state
   str xzr, [x9]
+Lemit_prepare_state:
   str xzr, [x20, #8]
   str xzr, [x20, #32]
   mov w9, #17
@@ -607,6 +632,11 @@ Lemit_machine:
   cbz w23, Lfail
   cmp w23, w22
   b.hi Lfail
+  ldr x9, [x20, #80]
+  cbz x9, Lemit_count_ok
+  cmp x9, x22
+  b.ne Lfail
+Lemit_count_ok:
   str x22, [x20, #16]
   ldrb w24, [x20, #133]
   mov w9, #5
@@ -626,8 +656,61 @@ Lemit_machine:
   add x1, x9, #8
   mov x2, x23
   bl Lpack_copy
-Lemit_next:
+  ldr x9, [x20, #80]
+  cbz x9, Lemit_next
   ldr w9, [x20, #24]
+  bic w9, w9, #255
+  bl Lemit_call
+  ldr x9, [x20, #16]
+  add x9, x9, #2
+  cmp x21, x9
+  b.ne Lfail
+  ldrh w9, [x19, #8]
+  strh w9, [x20, #96]
+  add x0, x19, #8
+  add x1, sp, #32, lsl #12
+  add x1, x1, #32
+  str x21, [x1], #8
+  mov x2, x21
+  bl Lpack_copy
+  add x9, sp, #48, lsl #12
+  add x9, x9, #48
+  mov x10, #3
+  str x10, [x9]
+  strb wzr, [x9, #10]
+Lemit_next:
+  ldr x9, [x20, #80]
+  cbnz x9, Lemit_window
+  ldr w9, [x20, #24]
+  b Lemit_fragment_call
+Lemit_window:
+  ldr x9, [x20, #8]
+  ldr x10, [x20, #16]
+  cmp x9, x10
+  b.eq Lemit_window_prefix
+  add x1, x20, #136
+  mov x2, #4
+  bl Lread_exact
+  ldr w22, [x20, #136]
+  cbz w22, Lfail
+  mov w9, #65533
+  cmp w22, w9
+  b.hi Lfail
+  add x9, x22, #1
+  str x9, [x20, #88]
+  add x1, sp, #16, lsl #12
+  add x1, x1, #16
+  str x9, [x1]
+  strb wzr, [x1, #8]
+  add x1, x1, #9
+  mov x2, x22
+  bl Lread_exact
+  add x9, sp, #48, lsl #12
+  add x9, x9, #48
+  mov w10, #256
+  strh w10, [x9, #8]
+  mov w9, #25
+Lemit_fragment_call:
   bl Lemit_call
   cmp x21, #6
   b.lo Lfail
@@ -659,6 +742,15 @@ Lemit_next:
   ldrb w11, [x19, #12]
   cmp w11, w27
   b.ne Lfail
+  ldr x10, [x20, #80]
+  cbz x10, Lemit_fragment_checked
+  ldrb w10, [x19, #10]
+  ldrb w11, [x19, #11]
+  orr w10, w11, w10, lsl #8
+  ldr x11, [x20, #88]
+  cmp x10, x11
+  b.ne Lfail
+Lemit_fragment_checked:
   str x27, [x20, #8]
   str x9, [x20, #32]
   add x11, sp, #48, lsl #12
@@ -676,14 +768,62 @@ Lemit_next:
   mov x2, x23
   bl Lpack_copy
   b Lemit_next
+Lemit_window_prefix:
+  // Finish with the saved tables and root body, not the final function.
+  mov x0, #0
+  add x1, x20, #136
+  mov x2, #1
+  mov x16, #3
+  svc #0x80
+  b.cs Lfail
+  cbnz x0, Lfail
+  add x0, sp, #64, lsl #12
+  add x0, x0, #64
+  ldr x2, [x0]
+  add x2, x2, #8
+  add x1, sp, #16, lsl #12
+  add x1, x1, #16
+  bl Lpack_copy
+  add x0, sp, #48, lsl #12
+  add x0, x0, #48
+  ldrh w9, [x20, #96]
+  strh w9, [x0, #8]
+  ldr x2, [x0]
+  add x2, x2, #8
+  add x1, sp, #32, lsl #12
+  add x1, x1, #32
+  bl Lpack_copy
+  add x0, x20, #145
+  ldrb w2, [x20, #144]
+  add x1, sp, #48, lsl #12
+  add x1, x1, #48
+  str x2, [x1], #8
+  bl Lpack_copy
+  ldr w9, [x20, #24]
+  bic w9, w9, #255
+  orr w9, w9, #4
+  bl Lemit_call
+  cmp x21, #4
+  b.lo Lfail
+  tst x21, #3
+  b.ne Lfail
+  ldr x24, [x20, #32]
+  add x9, x24, x21
+  cmp x9, #128, lsl #12
+  b.hi Lfail
+  mov x23, x21
+  mov x22, #8
+  b Lemit_write
 Lemit_prefix:
   cmp x27, x10
   b.ne Lfail
+  mov x22, #10
+Lemit_write:
   ldrb w2, [x20, #144]
   add x2, x2, #1
   add x1, x20, #144
   bl Lpack_write
-  add x1, x19, #10
+  add x1, x19, x22
   mov x2, x23
   bl Lpack_write
   add x1, sp, #144, lsl #12
@@ -728,7 +868,7 @@ Lemit_machine_flag:
 Lsession_flag:
   .asciz "session"
 .p2align 3
-  .ascii "BINASR05"
+  .ascii "BINASR06"
 Larity:
   .quad 0
 Lbody:

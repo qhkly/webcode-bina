@@ -860,6 +860,42 @@ pub(crate) fn arm64_export_profile(program: &Program, name: &str, general: bool)
     Ok((id,signature,program.0.functions.len()))
 }
 
+/// Serialize a checked package as a single native-emission request. For
+/// oversized IR, the host indexes the original bodies once, then the
+/// emitter owns the scan/lower/emit loop over the bounded stream.
+pub(crate) fn arm64_emission_frame(package: &[u8], name: &str, arena: bool) -> R<Vec<u8>> {
+    if name.is_empty() || name.len() > 128 { return Err("invalid native export name".into()); }
+    let mut frame = Vec::new();
+    if package.len() <= 65_534 {
+        frame.extend_from_slice(&(package.len() as u32).to_le_bytes());
+        frame.extend_from_slice(&[name.len() as u8, u8::from(arena), 0, 0]);
+        frame.extend_from_slice(name.as_bytes());
+        frame.extend_from_slice(package);
+    } else {
+        let (program, ranges) = compiled::decode_with_body_ranges(package)?;
+        let (_, _, count) = arm64_export_profile(&Program(program), name, true)?;
+        let main = ranges.last().ok_or("missing ARM64 root body")?.clone();
+        let header_end = ranges[0].start;
+        let root_len = header_end + main.len();
+        if count == 0 || count > 254 || ranges.len() != count + 1 ||
+            root_len > 65_534 || ranges[..count].iter().any(|r| r.is_empty() || r.len() > 65_533)
+        {
+            return Err("ARM64 body window exceeds its input budget".into());
+        }
+        frame.extend_from_slice(&(root_len as u32).to_le_bytes());
+        frame.extend_from_slice(&[name.len() as u8, u8::from(arena)]);
+        frame.extend_from_slice(&(count as u16).to_le_bytes());
+        frame.extend_from_slice(name.as_bytes());
+        frame.extend_from_slice(&package[..header_end]);
+        frame.extend_from_slice(&package[main]);
+        for range in &ranges[..count] {
+            frame.extend_from_slice(&(range.len() as u32).to_le_bytes());
+            frame.extend_from_slice(&package[range.clone()]);
+        }
+    }
+    Ok(frame)
+}
+
 pub(crate) fn emit_arm64_export_dispatch(package:&[u8],name:&str,general:bool,compiler_arena:bool,invoke:&mut dyn FnMut(&str,&[Val])->R<Val>)->R<Vec<u8>> {
     let (profile, windows, input) = if package.len() > 65_534 {
         let (program, ranges) = compiled::decode_with_body_ranges(package)?;

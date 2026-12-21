@@ -2319,3 +2319,13 @@ returned machine code and rejects malformed or truncated requests. A
 capable normal rebuild uses this path instead of iterating emitter chunks
 in Rust. Larger linked packages still use the checked per-function window
 adapter; removing that adapter and the linking work are separate tasks.
+
+The next native stage ABI also accepts oversized linked input for
+`emit-machine`. The checked adapter indexes the original IR once and
+streams the unchanged header/main and ordered length-prefixed bodies in
+one request. The emitter advances function windows, collects fragments,
+and emits the original function table layout itself. It checks that each
+window is consumed exactly and that the stream ends after the declared
+function count. Previous emitters retain their existing function-window
+adapter. The checked host still validates and indexes the input before
+launching this mode.

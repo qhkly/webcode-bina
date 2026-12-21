@@ -2329,6 +2329,13 @@ for full package semantic validation or a single-command executable builder.
 The existing `package-machine` interface still packages that machine code
 separately. The framed/windowed path remains available for oversized input.
 
+On stage ABI 8, `emitter.native emit-executable <linked-package-file> <export>`
+combines bounded file emission with the existing packager for the same
+Bytes-only export shapes as `package-machine`. It writes the complete Mach-O
+image to stdout only after generation and packaging succeed. There is no
+intermediate file. This command still takes trusted regular linked files of
+at most 65,534 bytes; it does not run the linker or replace semantic validation.
+
 The next native stage ABI also accepts oversized linked input for
 `emit-machine`. The checked adapter indexes the original IR once and
 streams the unchanged header/main and ordered length-prefixed bodies in

@@ -29,8 +29,16 @@ _start:
   b Lflag_start
 Lemit_file_flag_start:
   mov x27, x1
+  ldr x9, [x27, #8]
+  ldrb w9, [x9, #5]
+  cmp w9, #101
+  b.eq Lemit_executable_flag_start
   adr x10, Lemit_machine_flag
   mov x28, #5
+  b Lflag_start
+Lemit_executable_flag_start:
+  adr x10, Lemit_executable_flag
+  mov x28, #6
   b Lflag_start
 Lemit_flag_start:
   adr x10, Lemit_machine_flag
@@ -52,6 +60,10 @@ Lflag_check:
   b.ne Lfail
   cbnz w12, Lflag_check
 Lsetup:
+  cmp x28, #6
+  b.ne Lsetup_emit
+  sub sp, sp, #264, lsl #12
+Lsetup_emit:
   cmp x28, #4
   b.lo Lbase_setup
   sub sp, sp, #128, lsl #12
@@ -65,7 +77,7 @@ Lbase_setup:
   cmp x28, #4
   b.eq Lemit_machine
   cmp x28, #5
-  b.eq Lemit_file
+  b.hs Lemit_file
   add x20, sp, #128, lsl #12
   add x20, x20, #128
   str x28, [x20, #72]
@@ -318,6 +330,7 @@ Lpackage:
   mov x2, #8
   bl Lread_exact
   ldp w9, w10, [x20, #128]
+Lpack_begin:
   cmp w9, #4
   b.lo Lfail
   cmp w9, #128, lsl #12
@@ -408,7 +421,19 @@ Lpack_page:
   str x22, [x9]
   add x1, x9, #8
   mov x2, x22
+  cmp x28, #6
+  b.eq Lpack_page_memory
   bl Lread_exact
+  b Lpack_page_ready
+Lpack_page_memory:
+  ldr x11, [x20, #104]
+  add x0, sp, #272, lsl #12
+  add x0, x0, #224
+  add x0, x0, x11
+  add x11, x11, x22
+  str x11, [x20, #104]
+  bl Lpack_copy
+Lpack_page_ready:
   mov w9, #23
   bl Lpack_call
   mov x9, #4096
@@ -476,6 +501,8 @@ Lpack_digest_call:
   b.ne Lpack_page
   ldr x9, [x20]
   cbnz x9, Lfail
+  cmp x28, #6
+  b.eq Lpack_sign
   mov x0, #0
   add x1, x20, #128
   mov x2, #1
@@ -483,6 +510,7 @@ Lpack_digest_call:
   svc #0x80
   b.cs Lfail
   cbnz x0, Lfail
+Lpack_sign:
   mov x9, #4
   str x9, [sp, #16]
   ldr w9, [x20, #16]
@@ -501,6 +529,17 @@ Lpack_digest_call:
   b.ne Lfail
   add x1, x19, #8
   mov x2, x21
+  bl Lpack_write
+  cmp x28, #6
+  b.ne Lsuccess
+  ldp x9, x10, [x20, #16]
+  add x9, x9, x10
+  ldr x2, [x20, #112]
+  cmp x2, x9
+  b.ne Lfail
+  add x1, sp, #400, lsl #12
+  add x1, x1, #224
+  mov x28, #0
   bl Lpack_write
   b Lsuccess
 Lpack_call:
@@ -537,7 +576,20 @@ Lpack_copy_byte:
   b.ne Lpack_copy_byte
 Lpack_copied:
   ret
+Lpack_buffer:
+  ldr x10, [x20, #112]
+  add x11, x10, x2
+  cmp x11, #136, lsl #12
+  b.hi Lfail
+  str x11, [x20, #112]
+  mov x0, x1
+  add x1, sp, #400, lsl #12
+  add x1, x1, #224
+  add x1, x1, x10
+  b Lpack_copy
 Lpack_write:
+  cmp x28, #6
+  b.eq Lpack_buffer
   mov x25, x1
   mov x26, x2
 Lpack_write_loop:
@@ -899,6 +951,8 @@ Lemit_prefix:
   b.ne Lfail
   mov x22, #10
 Lemit_write:
+  cmp x28, #6
+  b.eq Lemit_package
   ldrb w2, [x20, #144]
   add x2, x2, #1
   add x1, x20, #144
@@ -911,6 +965,33 @@ Lemit_write:
   mov x2, x24
   bl Lpack_write
   b Lsuccess
+// Assemble a supported Bytes-only export using the existing packager.
+Lemit_package:
+  ldrb w10, [x20, #144]
+  sub w10, w10, #1
+  sub w11, w10, #1
+  cmp w11, #7
+  b.hi Lfail
+  add x11, x20, #145
+  mov w12, w10
+Lemit_package_signature:
+  ldrb w9, [x11], #1
+  cmp w9, #2
+  b.ne Lfail
+  subs w12, w12, #1
+  b.pl Lemit_package_signature
+  add x0, x19, x22
+  add x1, sp, #272, lsl #12
+  add x1, x1, #224
+  mov x2, x23
+  bl Lpack_copy
+  add x0, sp, #144, lsl #12
+  add x0, x0, #224
+  mov x2, x24
+  bl Lpack_copy
+  stp xzr, xzr, [x20, #104]
+  add x9, x23, x24
+  b Lpack_begin
 Lemit_call:
   str x30, [x20, #56]
   str w9, [sp, #8]
@@ -941,6 +1022,8 @@ Lemit_call:
   ldr x21, [x19]
   ldr x30, [x20, #56]
   ret
+Lemit_executable_flag:
+  .asciz "emit-executable"
 Lemit_machine_flag:
   .asciz "emit-machine"
   .p2align 2
@@ -948,7 +1031,7 @@ Lemit_machine_flag:
 Lsession_flag:
   .asciz "session"
 .p2align 3
-  .ascii "BINASR07"
+  .ascii "BINASR08"
 Larity:
   .quad 0
 Lbody:

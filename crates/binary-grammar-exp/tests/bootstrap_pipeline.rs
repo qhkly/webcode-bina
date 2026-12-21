@@ -427,8 +427,19 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         package.extend_from_slice(code);
         let image = run("package-machine", &package);
         assert!(image.status.success());
+        let emit_executable = |path: &Path, name: &str| Command::new(&emitter)
+            .arg("emit-executable").arg(path).arg(name).env_clear()
+            .stdin(Stdio::null()).output().unwrap();
+        let combined = emit_executable(&linked, "identity");
+        assert!(combined.status.success(), "native executable from linked file: {}", combined.status);
+        assert_eq!(combined.stdout, image.stdout);
+        for (path, name) in [(&linked, "not_present"), (&malformed, "identity")] {
+            let failure = emit_executable(path, name);
+            assert!(!failure.status.success());
+            assert!(failure.stdout.is_empty());
+        }
         let binary = root.join("test-native-emission");
-        fs::write(&binary, image.stdout).unwrap();
+        fs::write(&binary, combined.stdout).unwrap();
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
         let mut child = Command::new(&binary).env_clear()

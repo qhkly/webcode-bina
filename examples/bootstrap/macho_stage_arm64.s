@@ -876,15 +876,37 @@ Lemit_file_path:
   cmp x1, x21
   b.hs Lfail
   ldrb w9, [x20, #136]
+  cmp w9, #5
+  b.eq Lscan_seek
   sub w9, w9, #2
   cmp w9, #1
   b.hi Lfail
+Lscan_seek:
   mov x0, x27
   mov x2, #0
   mov x16, #199
   svc #0x80
   b.cs Lfail
   mov x21, #65533
+  ldrb w9, [x20, #136]
+  cmp w9, #5
+  b.ne Lemit_file_buffer
+  add x1, x20, #138
+  mov x2, #4
+  bl Lread_exact
+  ldrh w21, [x20, #138]
+  cbz w21, Lfail
+  mov w9, #65533
+  cmp w21, w9
+  b.hi Lfail
+  ldrh w2, [x20, #140]
+  cbz w2, Lfail
+  cmp w2, #4, lsl #12
+  b.hi Lfail
+  add x1, sp, #48, lsl #12
+  add x1, x1, #48
+  str x2, [x1], #8
+  bl Lread_exact
   b Lemit_file_buffer
 Lemit_whole_file:
   mov x21, #65535
@@ -923,8 +945,11 @@ Lscan_file_window:
   str x10, [x9]
   ldrb w10, [x20, #136]
   strb w10, [x9, #8]
+  cmp w10, #5
+  b.eq Lscan_args_ready
   add x9, sp, #48, lsl #12
   str xzr, [x9, #48]
+Lscan_args_ready:
   add x9, sp, #64, lsl #12
   str xzr, [x9, #64]
   mov w9, #22
@@ -1212,7 +1237,7 @@ Lemit_machine_flag:
 Lsession_flag:
   .asciz "session"
 .p2align 3
-  .ascii "BINASR11"
+  .ascii "BINASR12"
 Larity:
   .quad 0
 Lbody:

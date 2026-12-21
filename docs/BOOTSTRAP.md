@@ -2360,7 +2360,12 @@ the corresponding in-memory scan; a body-window reply of just byte 2 means
 no complete expression fits. For a private staged oversized package, the
 rebuild worker uses this entry for the directory boundary on ABI 11 or later
 and fails if that scan is invalid. The worker still validates the full
-program, scans checked body windows, and streams the emission frame.
+program and streams the emission frame. On ABI 12, scan mode 5 also reads
+checked body windows directly from disk. Its offset and mode are followed
+by the window length and call-table length as little-endian u16 values,
+then the table. It uses the same Bina call/signature checks as the earlier
+in-memory scanner. Rust still chooses window offsets and sizes and
+performs full semantic validation.
 
 The next native stage ABI also accepts oversized linked input for
 `emit-machine`. The checked adapter indexes the original IR once and

@@ -1239,7 +1239,7 @@ impl Drop for ResidentStage {
 pub(crate) fn native_stage_abi(path: &Path) -> R<u8> {
     use std::io::{Seek, SeekFrom};
     let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
-    for (offset, expected, abi) in [(5504, b"BINASR11", 11), (5408, b"BINASR10", 10), (4896, b"BINASR09", 9), (4832, b"BINASR08", 8), (4536, b"BINASR07", 7), (4240, b"BINASR06", 6), (3728, b"BINASR05", 5), (2976, b"BINASR04", 4), (2032, b"BINASR03", 3), (1920, b"BINASR02", 2), (1480, b"BINASR01", 1)] {
+    for (offset, expected, abi) in [(5600, b"BINASR12", 12), (5504, b"BINASR11", 11), (5408, b"BINASR10", 10), (4896, b"BINASR09", 9), (4832, b"BINASR08", 8), (4536, b"BINASR07", 7), (4240, b"BINASR06", 6), (3728, b"BINASR05", 5), (2976, b"BINASR04", 4), (2032, b"BINASR03", 3), (1920, b"BINASR02", 2), (1480, b"BINASR01", 1)] {
         file.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
         let mut marker = [0; 8];
         match file.read_exact(&mut marker) {
@@ -1441,6 +1441,7 @@ impl StandaloneEmitter {
             (2..=8, 4920) => 4912, // Direct executable file input with explicit arena.
             (2..=8, 5432) => 5424, // Native staging and ordinary emit supervision.
             (2..=8, 5528) => 5520, // Native bounded window file reader.
+            (2..=8, 5624) => 5616, // Checked body windows from disk.
             _ => return Err("invalid native executable layout".into()),
         };
         let text_size = u32::from_le_bytes(frame[..4].try_into().unwrap()) as usize;
@@ -1621,6 +1622,23 @@ impl StandaloneEmitter {
                             return Err("invalid native linked file directory".into());
                         }
                         return Ok(directory);
+                    }
+                }
+                if mode==2 && checked_calls && stage_abi>=12 {
+                    if let Some(path) = &linked_path {
+                        // All body windows borrow slices of this staged package.
+                        let offset = (window.as_ptr() as usize).checked_sub(package.as_ptr() as usize)
+                            .filter(|&offset| offset <= package.len().saturating_sub(window.len()))
+                            .ok_or("invalid native disk body window")?;
+                        let mut request = (offset as u64).to_le_bytes().to_vec();
+                        request.push(5);
+                        request.extend_from_slice(&(window.len() as u16).to_le_bytes());
+                        request.extend_from_slice(&(call_table.len() as u16).to_le_bytes());
+                        request.extend_from_slice(&call_table);
+                        return call_standalone_with_limited_output(
+                            &self.path, &self.scratch, Stdio::piped(), Some(&request),
+                            &[std::ffi::OsStr::new("scan-linked-window"), path.as_os_str()], 17,
+                        ).map_err(|e|format!("scan linked file bodies at {offset}: {e}"));
                     }
                 }
                 if mode==8 && !native_scope {return Ok(vec![2]);}

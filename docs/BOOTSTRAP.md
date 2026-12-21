@@ -2133,3 +2133,11 @@ instance. Later linker and packager decisions reuse the version rather
 than starting another process just to rediscover it; a changed executable
 invalidates the cached identity and stops the rebuild. This changes
 transport overhead, not native artifact bytes or the host boundary.
+
+Paired standalone publication uses the entry signature already returned by
+the native emitter to pick the executable wrapper's argument count. The
+host no longer repeats the compiler and emitter arities as separate build
+constants. The wrapper still rejects zero or more than eight parameters,
+non-Bytes parameters and non-Bytes results; older emitter protocols derive
+the same signature from checked IR. This does not move the build order or
+filesystem publication out of the host.

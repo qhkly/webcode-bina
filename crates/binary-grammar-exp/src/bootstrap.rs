@@ -1298,14 +1298,8 @@ fn rebuild_standalone_toolchain_with_policy(
             crate::native_compiler::StandaloneEmitter::open(previous_emitter, scratch)?;
         let (compiler_unit, emitter_unit) =
             rebuild_fresh_pair(sources, previous_compiler, scratch, &emitter, require_native_link)?;
-        let compiler_code = emitter.emit(&compiler_unit, "compile_pipeline", true)?;
-        let compiler = emitter.package_executable(compiler_code, 1)?;
-        let machine_code = emitter.emit(
-            &emitter_unit,
-            "emit_stage",
-            true,
-        )?;
-        let machine = emitter.package_executable(machine_code, 5)?;
+        let compiler = emitter.emit_executable(&compiler_unit, "compile_pipeline")?;
+        let machine = emitter.emit_executable(&emitter_unit, "emit_stage")?;
         fs::create_dir(output).map_err(|e| e.to_string())?;
         let publish = || -> R<()> {
             packages::write_new_executable(&output.join("compiler.native"), &compiler)

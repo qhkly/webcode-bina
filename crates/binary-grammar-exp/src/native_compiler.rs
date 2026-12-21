@@ -540,6 +540,24 @@ impl NativeSha256 {
     }
 }
 
+// The standalone wrapper transports Bytes parameters and a Bytes result.
+fn executable_bytes_arity(signature: &[u8]) -> R<u8> {
+    if !(2..=9).contains(&signature.len()) || signature.iter().any(|&tag| tag != 2) {
+        return Err("standalone executable requires a Bytes-to-Bytes signature".into());
+    }
+    Ok((signature.len() - 1) as u8)
+}
+
+#[cfg(test)]
+#[test]
+fn standalone_executable_arity_checks_parameter_and_result_types() {
+    assert_eq!(executable_bytes_arity(&[2, 2]).unwrap(), 1);
+    assert_eq!(executable_bytes_arity(&[2; 6]).unwrap(), 5);
+    for invalid in [&[][..], &[2][..], &[2; 10][..], &[0, 2][..], &[2, 0][..]] {
+        assert!(executable_bytes_arity(invalid).is_err());
+    }
+}
+
 // An explicitly trusted prepared executable is not a sandbox or a signature.
 // Bind the runner to its checked compiler lock, protocol and host platform.
 const MAX_PREPARED_BYTES: u64 = 64 * 1024 * 1024;
@@ -1155,9 +1173,25 @@ impl StandaloneEmitter {
     }
 
     pub(crate) fn emit(&mut self, package: &[u8], name: &str, compiler_arena: bool) -> R<Vec<u8>> {
+        self.emit_with_signature(package, name, compiler_arena, false)
+            .map(|(code, _)| code)
+    }
+
+    pub(crate) fn emit_executable(&mut self, package: &[u8], name: &str) -> R<Vec<u8>> {
+        let (code, arity) = self.emit_with_signature(package, name, true, true)?;
+        self.package_executable(code, arity)
+    }
+
+    fn emit_with_signature(
+        &mut self, package: &[u8], name: &str, compiler_arena: bool, executable: bool,
+    ) -> R<(Vec<u8>, u8)> {
         let version = self.protocol()?;
         if version.is_empty() {
-            return self.emit_legacy(package, name, compiler_arena);
+            let arity = if executable {
+                let (_, signature, _) = compiler::arm64_export_request(package, name, true)?;
+                executable_bytes_arity(&signature)?
+            } else { 0 };
+            return self.emit_legacy(package, name, compiler_arena).map(|code| (code, arity));
         }
         if version != b"BEMIT2" && version != b"BEMIT3" && version != b"BEMIT4" && version != b"BEMIT5" && version != b"BEMIT6" && version != b"BEMIT7" && version != b"BEMIT8" && version != b"BEMIT9" && version != b"BEMIT10" && version != b"BEMIT11" && version != b"BEMIT12" && version != b"BEMIT13" && version != b"BEMIT14" {
             return Err("unsupported standalone emitter protocol".into());
@@ -1175,6 +1209,7 @@ impl StandaloneEmitter {
             let (id, signature, count) = compiler::arm64_export_request(package, name, true)?;
             (u8::try_from(id).map_err(|_| "invalid export ID")?, signature, count)
         };
+        let arity = if executable { executable_bytes_arity(&signature)? } else { 0 };
         let mut state = Vec::new();
         let mut fragments = Vec::new();
         for i in 0..=count {
@@ -1200,7 +1235,7 @@ impl StandaloneEmitter {
                 }
                 let mut output = code.to_vec();
                 output.extend(fragments);
-                return Ok(output);
+                return Ok((output, arity));
             }
             if i == count || n != 3 + 2 * (i + 1) || next[2] as usize != i + 1 {
                 return Err("invalid emission progress".into());

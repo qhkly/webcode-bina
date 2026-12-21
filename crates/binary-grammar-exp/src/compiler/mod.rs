@@ -1007,22 +1007,27 @@ pub(crate) struct Arm64EmissionFrame<'a> {
 
 impl Arm64EmissionFrame<'_> {
     pub(crate) fn write_to(&self, pipe: impl std::io::Write) -> std::io::Result<()> {
-        self.write_request(pipe, false)
+        self.write_request(pipe, 0)
     }
 
-    pub(crate) fn write_disk_request(&self, pipe: impl std::io::Write) -> std::io::Result<()> {
-        self.write_request(pipe, true)
+    pub(crate) fn write_disk_request(&self, abi: u8, pipe: impl std::io::Write) -> std::io::Result<()> {
+        self.write_request(pipe, abi)
     }
 
-    fn write_request(&self, mut pipe: impl std::io::Write, disk: bool) -> std::io::Result<()> {
+    fn write_request(&self, mut pipe: impl std::io::Write, disk_abi: u8) -> std::io::Result<()> {
+        let disk = disk_abi >= 13;
         if disk && self.bodies.is_empty() {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "no disk body windows"));
         }
         pipe.write_all(&self.header)?;
         pipe.write_all(self.name.as_bytes())?;
-        pipe.write_all(&self.package[..self.header_end])?;
+        if disk_abi >= 14 {
+            pipe.write_all(&(self.header_end as u32).to_le_bytes())?;
+        } else {
+            pipe.write_all(&self.package[..self.header_end])?;
+        }
         pipe.write_all(&self.package[self.root.clone()])?;
-        if disk {
+        if disk_abi == 13 {
             pipe.write_all(&(self.header_end as u32).to_le_bytes())?;
         }
         for body in &self.bodies {
@@ -1253,7 +1258,8 @@ fn oversized_native_frame_requires_return_check_for_every_function() {
             assert_eq!(frame.err().as_deref(),Some("native emitter rejected function return type"));
         }else{
             let mut streamed=Vec::new();
-            frame.unwrap().write_to(&mut streamed).unwrap();
+            let frame=frame.unwrap();
+            frame.write_to(&mut streamed).unwrap();
             let root=bodies.last().unwrap().clone();
             let header_end=bodies[0].start;
             let mut legacy=((header_end+root.len()) as u32).to_le_bytes().to_vec();
@@ -1266,6 +1272,19 @@ fn oversized_native_frame_requires_return_check_for_every_function() {
                 legacy.extend_from_slice(&package[body.clone()]);
             }
             assert_eq!(streamed,legacy);
+            for abi in [13,14] {
+                let mut disk=Vec::new();
+                frame.write_disk_request(abi,&mut disk).unwrap();
+                let mut expected=legacy[..13].to_vec();
+                if abi==14 {expected.extend_from_slice(&(header_end as u32).to_le_bytes());}
+                else {expected.extend_from_slice(&package[..header_end]);}
+                expected.extend_from_slice(&package[frame.root.clone()]);
+                if abi==13 {expected.extend_from_slice(&(header_end as u32).to_le_bytes());}
+                for body in &bodies[..2] {
+                    expected.extend_from_slice(&(body.len() as u32).to_le_bytes());
+                }
+                assert_eq!(disk,expected);
+            }
         }
     }
 }

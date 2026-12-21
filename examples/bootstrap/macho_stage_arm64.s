@@ -831,11 +831,32 @@ Lemit_machine:
   add x1, x9, #8
   mov x2, x23
   bl Lread_exact
+  cmp x28, #9
+  b.ne Lemit_root_slot
+  add x1, x20, #136
+  mov x2, #4
+  bl Lread_exact
+Lemit_root_slot:
   add x9, sp, #16, lsl #12
   add x9, x9, #16
   str x22, [x9]
   add x1, x9, #8
   mov x2, x22
+  cmp x28, #9
+  b.ne Lemit_read_main
+  // The first disk read leaves the cursor at the first function body.
+  ldr w23, [x20, #136]
+  cmp w23, #20
+  b.lo Lfail
+  cmp w23, w22
+  b.hs Lfail
+  mov x2, x23
+  ldr x0, [x20, #120]
+  bl Lread_exact_fd
+  mov x1, x25
+  sub x2, x22, x23
+  ldrb w23, [x20, #132]
+Lemit_read_main:
   bl Lread_exact
   ldr x9, [x20, #80]
   cbnz x9, Lemit_store_root
@@ -973,14 +994,6 @@ Lemit_store_root:
   add x1, x1, #64
   add x2, x22, #8
   bl Lpack_copy
-  cmp x28, #9
-  b.ne Lemit_prepare
-  add x1, x20, #136
-  mov x2, #4
-  bl Lread_exact
-  ldr w1, [x20, #136]
-  ldr x0, [x20, #120]
-  bl Lseek_file
 Lemit_prepare:
   add x9, sp, #48, lsl #12
   add x9, x9, #48
@@ -1260,7 +1273,7 @@ Lemit_machine_flag:
 Lsession_flag:
   .asciz "session"
 .p2align 3
-  .ascii "BINASR13"
+  .ascii "BINASR14"
 Larity:
   .quad 0
 Lbody:

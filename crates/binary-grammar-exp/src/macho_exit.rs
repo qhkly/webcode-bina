@@ -285,7 +285,7 @@ fn from_image_with_policy(
             232,
         )
     } else if *arity >= 2 && *result == 2 && types[..*arity as usize].iter().all(|&t| t == 2) {
-        ("executable_stage_text_size", "executable_stage_prefix", 4672)
+        ("executable_stage_text_size", "executable_stage_prefix", 4712)
     } else if *arity != 0 {
         return Err("executable requires a zero-argument export or Bytes -> Bytes filter".into());
     } else if *result == 2 {
@@ -314,7 +314,7 @@ fn from_image_with_policy(
             if bytes.as_slice().len() == ENTRY_OFFSET + stub_len
                 || (prefix_export == "executable_filter_prefix"
                     && matches!(bytes.as_slice().len().checked_sub(ENTRY_OFFSET), Some(324 | 412 | 528 | 704 | 768 | 928 | 980)))
-                || (prefix_export == "executable_stage_prefix" && matches!(bytes.as_slice().len().checked_sub(ENTRY_OFFSET), Some(320 | 472 | 912 | 1024 | 1968 | 2720 | 3232 | 3528 | 3824 | 3888 | 4400 | 4496 | 4592 | 4760))) =>
+                || (prefix_export == "executable_stage_prefix" && matches!(bytes.as_slice().len().checked_sub(ENTRY_OFFSET), Some(320 | 472 | 912 | 1024 | 1968 | 2720 | 3232 | 3528 | 3824 | 3888 | 4400 | 4496 | 4592 | 4672 | 4760))) =>
         {
             bytes.as_slice().to_vec()
         }

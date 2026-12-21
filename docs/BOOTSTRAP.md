@@ -2378,6 +2378,12 @@ offset and the ordered body lengths instead of the body contents. The
 emitter opens and reads those functions directly from the staged file;
 Rust still validates the package and supplies the root and window plan.
 
+Stage ABI 14 sends the directory length before the entry function bytes
+instead of sending the directory and then seeking past it. The emitter
+reads the directory and then the function bodies from one staged file
+cursor. Rust still supplies the entry body and window plan and runs the
+complete semantic checks. ABI 13 keeps its original request format.
+
 The next native stage ABI also accepts oversized linked input for
 `emit-machine`. The checked adapter indexes the original IR once and
 streams the unchanged header/main and ordered length-prefixed bodies in

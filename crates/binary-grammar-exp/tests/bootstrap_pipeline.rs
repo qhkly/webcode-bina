@@ -608,17 +608,15 @@ fn oversized_linked_emitter_runs_with_function_windows() -> Result<(), String> {
     assert!(!out_of_order.status.success());
     assert!(String::from_utf8_lossy(&out_of_order.stderr).contains("missing linked unit"));
     assert!(!ready.join("emitter.native").exists());
-    let run = |worker: &Path| Command::new(&executable)
+    let run = |worker: &Path, output: &Path| Command::new(&executable)
         .arg("rebuild-phases").arg(worker).arg(&sources).arg(&compiler).arg(&staged)
-        .stdin(Stdio::null()).output().unwrap();
-    assert!(!run(&root.join("missing-phase-worker")).status.success());
+        .arg(output).stdin(Stdio::null()).output().unwrap();
+    assert!(!run(&root.join("missing-phase-worker"), &next).status.success());
+    assert!(!next.exists());
     assert_eq!(fs::read_dir(&ready).unwrap().count(), 0);
-    let result = run(Path::new(env!("CARGO_BIN_EXE_bina")));
+    let result = run(Path::new(env!("CARGO_BIN_EXE_bina")), &next);
     assert!(result.status.success(), "native phase supervisor: {}", String::from_utf8_lossy(&result.stderr));
-    assert!(!phase(2).status.success());
-    let published = Command::new(&compiler).arg("publish-pair").arg(&ready).arg(&next)
-        .stdin(Stdio::null()).output().unwrap();
-    assert!(published.status.success());
+    assert!(!ready.exists());
     assert_eq!(fs::read(next.join("compiler.native")).unwrap(), fs::read(&compiler).unwrap());
     assert_eq!(fs::read(next.join("emitter.native")).unwrap(), fs::read(&executable).unwrap());
     let executable = next.join("emitter.native");

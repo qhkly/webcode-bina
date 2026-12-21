@@ -2293,9 +2293,11 @@ the pair. This isolates the Rust effect worker; it does not yet replace it
 with a host-free native rebuild.
 
 On macOS ARM64, the generated emitter also accepts
-`rebuild-phases <trusted-worker> <sources> <previous-compiler> <workspace>`.
+`rebuild-phases <trusted-worker> <sources> <previous-compiler> <workspace> [output]`.
 It asks the Bina continuation for each phase, starts the explicit worker
 without a shell, waits for success, and confirms that the plan is complete
-after four distinct operations. It stops immediately on worker failure.
-The worker currently performs the underlying effects in Rust; the native
+after four distinct operations. It stops immediately on worker failure. With an output path it publishes
+`workspace/ready` with one exclusive rename after all four phases succeed.
+The strict rebuild CLI selects that path for capable emitters and retains
+the old strict loop for compatibility. The worker currently performs the underlying effects in Rust; the native
 supervisor owns the outer loop but this is not yet Rust-free self-hosting.

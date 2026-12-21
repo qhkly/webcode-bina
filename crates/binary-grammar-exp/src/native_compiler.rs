@@ -1221,20 +1221,20 @@ impl Drop for ResidentStage {
 }
 
 #[cfg(target_os = "macos")]
-fn supports_resident_stage(path: &Path) -> R<bool> {
+pub(crate) fn native_stage_abi(path: &Path) -> R<u8> {
     use std::io::{Seek, SeekFrom};
     let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
-    for (offset, expected) in [(1920, b"BINASR02"), (1480, b"BINASR01")] {
+    for (offset, expected, abi) in [(2032, b"BINASR03", 3), (1920, b"BINASR02", 2), (1480, b"BINASR01", 1)] {
         file.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
         let mut marker = [0; 8];
         match file.read_exact(&mut marker) {
-            Ok(()) if &marker == expected => return Ok(true),
+            Ok(()) if &marker == expected => return Ok(abi),
             Ok(()) => (),
             Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => (),
             Err(error) => return Err(error.to_string()),
         }
     }
-    Ok(false)
+    Ok(0)
 }
 
 #[cfg(target_os = "macos")]
@@ -1252,7 +1252,7 @@ impl StandaloneEmitter {
         let path = fs::canonicalize(path).map_err(|e| e.to_string())?;
         let identity = Self::identity_of(&path)?;
         let scratch = Scratch::new(scratch_parent)?;
-        let resident = if supports_resident_stage(&path)? {
+        let resident = if native_stage_abi(&path)? >= 1 {
             Some(std::cell::RefCell::new(ResidentStage::open(&path, &scratch)?))
         } else { None };
         Ok(Self { resident, identity, path, scratch, protocol_version: std::cell::OnceCell::new() })
@@ -1403,6 +1403,7 @@ impl StandaloneEmitter {
             (2..=8, 1352) => 1344, // Legacy single-request stage.
             (2..=8, 1504) => 1496, // Resident-capable stage.
             (2..=8, 1944) => 1936, // Native phase supervisor.
+            (2..=8, 2056) => 2048, // Native supervisor and atomic publication.
             _ => return Err("invalid native executable layout".into()),
         };
         let text_size = u32::from_le_bytes(frame[..4].try_into().unwrap()) as usize;

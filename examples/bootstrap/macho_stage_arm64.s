@@ -12,6 +12,8 @@ _start:
   b.eq Lsetup
   cmp w0, #6
   b.eq Lplan_flag_start
+  cmp w0, #7
+  b.eq Lplan_flag_start
   cmp w0, #2
   b.ne Lfail
   adr x10, Lsession_flag
@@ -165,6 +167,8 @@ Lplan_setup:
   stp xzr, xzr, [x20, #64]
   str xzr, [x20, #80]
   str xzr, [x20, #96]
+  ldp x9, x10, [x1, #40]
+  stp x9, x10, [x20, #112]
   stp xzr, xzr, [sp, #16]
   str xzr, [sp, #32]
 Lplan_next:
@@ -238,7 +242,36 @@ Lplan_child_done:
 Lplan_done:
   cmp x21, #4
   b.ne Lfail
+  add x20, sp, #96, lsl #12
+  ldp x9, x3, [x20, #112]
+  cbz x3, Lsuccess
+  // Form <workspace>/ready inside the private staging workspace.
+  add x1, x20, #128
+  mov x10, x1
+  mov x11, #4089
+Lplan_path:
+  ldrb w12, [x9], #1
+  cbz w12, Lplan_suffix
+  cbz x11, Lfail
+  strb w12, [x10], #1
+  sub x11, x11, #1
+  b Lplan_path
+Lplan_suffix:
+  adr x9, Lready_suffix
+Lplan_suffix_copy:
+  ldrb w12, [x9], #1
+  strb w12, [x10], #1
+  cbnz w12, Lplan_suffix_copy
+  // Publish only a completed pair, and never overwrite the destination.
+  mov x0, #-2
+  mov x2, x0
+  mov x4, #4
+  mov x16, #488
+  svc #0x80
+  b.cs Lfail
   b Lsuccess
+Lready_suffix:
+  .asciz "/ready"
 Lplan_flag:
   .asciz "rebuild-phases"
 Lphase_command:
@@ -248,7 +281,7 @@ Lphase_trust:
 Lsession_flag:
   .asciz "session"
 .p2align 3
-  .ascii "BINASR02"
+  .ascii "BINASR03"
 Larity:
   .quad 0
 Lbody:

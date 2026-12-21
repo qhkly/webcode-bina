@@ -101,9 +101,14 @@ fn cli() -> R<()> {
             return Err("usage: bina bootstrap-standalone-rebuild --trust-native <sources-dir> <compiler-native> <emitter-native> <scratch-dir> <new-directory> [--require-native-link|--require-native-plan]".into());
         };
         if trust != "--trust-native" {return Err("only trusted local executables may be run".into());}
-        let rebuild = if require_native_plan {
-            binary_grammar_exp::bootstrap::rebuild_standalone_toolchain_native_plan
-        } else if require_native_link {
+        if require_native_plan {
+            let worker = std::env::current_exe().map_err(|e| e.to_string())?;
+            return binary_grammar_exp::bootstrap::rebuild_standalone_toolchain_supervised(
+                Path::new(sources), Path::new(compiler), Path::new(emitter), Path::new(scratch),
+                Path::new(output), &worker,
+            );
+        }
+        let rebuild = if require_native_link {
             binary_grammar_exp::bootstrap::rebuild_standalone_toolchain_native_link
         } else {
             binary_grammar_exp::bootstrap::rebuild_standalone_toolchain

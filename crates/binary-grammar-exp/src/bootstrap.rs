@@ -1444,6 +1444,49 @@ pub fn apply_standalone_rebuild_phase(
     }
 }
 
+/// CLI entry for the strict rebuild. A capable emitter drives and
+/// publishes the four phases itself; earlier emitters retain the strict
+/// host loop. The explicit worker still supplies individual Rust effects.
+pub fn rebuild_standalone_toolchain_supervised(
+    sources: &Path,
+    previous_compiler: &Path,
+    previous_emitter: &Path,
+    scratch: &Path,
+    output: &Path,
+    worker: &Path,
+) -> R<()> {
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    {
+        use crate::native_compiler::{self, Scratch};
+        if native_compiler::native_stage_abi(previous_emitter)? >= 3 {
+            if output.symlink_metadata().is_ok() { return Err("output already exists".into()); }
+            let output = std::path::absolute(output).map_err(|e| e.to_string())?;
+            let parent = output.parent().ok_or("missing output parent")?;
+            let workspace = Scratch::new(parent)?;
+            fs::create_dir(workspace.0.join("ready")).map_err(|e| e.to_string())?;
+            let absolute = |path: &Path| std::path::absolute(path).map_err(|e| e.to_string());
+            let result = std::process::Command::new(absolute(previous_emitter)?)
+                .arg("rebuild-phases").arg(absolute(worker)?).arg(absolute(sources)?)
+                .arg(absolute(previous_compiler)?).arg(&workspace.0).arg(&output)
+                .env_clear().current_dir(scratch).stdin(std::process::Stdio::null())
+                .output().map_err(|e| e.to_string())?;
+            if !result.status.success() {
+                return Err(format!("native rebuild supervisor failed: {}", String::from_utf8_lossy(&result.stderr).trim()));
+            }
+            if workspace.0.join("ready").exists() ||
+                !["compiler.native", "emitter.native"].iter().all(|file| output.join(file).is_file())
+            {
+                return Err("native supervisor did not publish both executables".into());
+            }
+            fs::File::open(parent).and_then(|dir| dir.sync_all())
+                .map_err(|e| format!("toolchain published but directory sync failed: {e}"))?;
+            return Ok(());
+        }
+    }
+    let _ = worker;
+    rebuild_standalone_toolchain_native_plan(sources, previous_compiler, previous_emitter, scratch, output)
+}
+
 // Stage on the destination filesystem. A reader sees either no directory
 // or the entire pair. Exclusive rename also protects a concurrent publisher.
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]

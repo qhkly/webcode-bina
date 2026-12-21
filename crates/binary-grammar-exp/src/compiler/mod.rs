@@ -524,17 +524,9 @@ pub(crate) fn link_encoded_unit(
             return Err("invalid native raw identity allocation".into());
         }
     }
-    // Reuse the native Bina package writer for canonical record encoding.
-    let counts=[(selected.len() as u32).to_be_bytes(),0u32.to_be_bytes(),1u32.to_be_bytes()].concat();
-    let mut out=op(policy,12,&counts,&[0])?;
-    if out.len()!=20 || !out.starts_with(COMPILED_MAGIC) {return Err("invalid native raw package header".into());}
     let mut bodies=Vec::new();
-    for (key,id) in &selected {
-        let (header,body)=functions[key];
-        let encoded_id=op(policy,12,&id.to_be_bytes(),&[1])?;
-        if encoded_id.len()!=8 {return Err("invalid native raw function identity".into());}
-        out.extend(encoded_id);
-        out.extend_from_slice(&header[8..]);
+    for key in selected.keys() {
+        let (_,body)=functions[key];
         let mut map=Vec::new();
         for (old,to) in &calls[key] {
             let new=selected.get(to).ok_or("raw closure incomplete")?;
@@ -545,14 +537,14 @@ pub(crate) fn link_encoded_unit(
         if relocated.len()!=body.len() {return Err("raw body relocation failed".into());}
         bodies.extend(relocated);
     }
-    let encoded_name=op(policy,12,entry.as_bytes(),&[2])?;
-    if encoded_name.is_empty() || encoded_name.len()!=entry.len()+1 {return Err("invalid raw entry name".into());}
-    out.extend(encoded_name);
-    let encoded_entry=op(policy,12,&selected[&root_key].to_be_bytes(),&[1])?;
-    if encoded_entry.len()!=8 {return Err("invalid native raw entry identity".into());}
-    out.extend(encoded_entry);
-    out.extend(bodies);
-    out.extend_from_slice(&[0;9]);
+    let out=compiled::write_raw_native_link(
+        selected.len(),
+        selected.iter().map(|(key,id)| (*id,&functions[key].0[8..])),
+        entry,
+        selected[&root_key],
+        &bodies,
+        policy,
+    )?;
     load_compiled_package(&out)?.require_linked()?;
     Ok(out)
 }

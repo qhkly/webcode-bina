@@ -345,6 +345,97 @@ fn write_with_native(p: &Executable, policy: &mut super::LinkPolicy<'_>) -> R<Ve
         bytes: Vec::new(), policy: RecordPolicy::Native(policy), batch: Some(Vec::new()),
     })
 }
+/// Package a linked raw program using the same native record writer as the
+/// checked path. Function headers and relocated expressions are already
+/// canonical; record 7 lets Bina join them without interpreting them again.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub(super) fn write_raw_native_link<'h>(
+    function_count: usize,
+    functions: impl Iterator<Item = (u64, &'h [u8])>,
+    entry: &str,
+    entry_id: u64,
+    bodies: &[u8],
+    policy: &mut super::LinkPolicy<'_>,
+) -> R<Vec<u8>> {
+    const RAW_CHUNK: usize = 8192;
+    let mut w = BinaWriter {
+        bytes: Vec::new(),
+        policy: RecordPolicy::Native(policy),
+        batch: Some(Vec::new()),
+    };
+    let count = u32::try_from(function_count).map_err(|_| "IR count overflow")?;
+    let counts = [count.to_be_bytes(), 0u32.to_be_bytes(), 1u32.to_be_bytes()].concat();
+    w.record(0, &counts)?;
+    let mut written = 0usize;
+    for (id, tail) in functions {
+        w.id(NodeId(id))?;
+        w.record(7, tail)?;
+        written += 1;
+    }
+    if written != function_count {
+        return Err("raw package function count mismatch".into());
+    }
+    w.name(entry)?;
+    w.id(NodeId(entry_id))?;
+    for chunk in bodies.chunks(RAW_CHUNK) {
+        w.record(7, chunk)?;
+    }
+    // The existing paired image has a deterministic Int(0) top-level body.
+    w.record(4, &0i64.to_be_bytes())?;
+    w.flush()?;
+    Ok(w.bytes)
+}
+
+#[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
+#[test]
+fn raw_native_packager_batches_semantic_records_and_bounds_raw_fragments() {
+    fn encode(kind: u8, bytes: &[u8]) -> Vec<u8> {
+        match kind {
+            0 => {
+                let mut out = COMPILED_MAGIC.to_vec();
+                for n in bytes.chunks_exact(4) {
+                    out.extend(n.iter().rev().copied());
+                }
+                out
+            }
+            1 => bytes.iter().rev().copied().collect(),
+            2 => [vec![bytes.len() as u8], bytes.to_vec()].concat(),
+            4 => [vec![0], bytes.iter().rev().copied().collect()].concat(),
+            7 => bytes.to_vec(),
+            _ => panic!("unexpected package record kind {kind}"),
+        }
+    }
+    let mut calls = Vec::new();
+    let mut policy = |op: u8, a: &[u8], b: &[u8]| {
+        calls.push((op, a.len()));
+        match op {
+            11 => {
+                assert!(a.len() <= 256);
+                let mut data = a;
+                let mut out = vec![1];
+                while !data.is_empty() {
+                    let len = u16::from_be_bytes([data[1], data[2]]) as usize;
+                    out.extend(encode(data[0], &data[3..3 + len]));
+                    data = &data[3 + len..];
+                }
+                Ok(Some(out))
+            }
+            12 => Ok(Some(encode(b[0], a))),
+            _ => Err("unexpected package writer operation".into()),
+        }
+    };
+    let bodies = vec![7; 8193];
+    let tail = [1, 2];
+    let output = write_raw_native_link(1, [(42, tail.as_slice())].into_iter(), "run", 42, &bodies, &mut policy).unwrap();
+    let expected = [
+        COMPILED_MAGIC.to_vec(), 1u32.to_le_bytes().to_vec(), 0u32.to_le_bytes().to_vec(),
+        1u32.to_le_bytes().to_vec(), 42u64.to_le_bytes().to_vec(), tail.to_vec(),
+        vec![3, b'r', b'u', b'n'], 42u64.to_le_bytes().to_vec(), bodies, vec![0; 9],
+    ].concat();
+    assert_eq!(output.len(), expected.len());
+    assert!(output == expected);
+    assert_eq!(calls.iter().filter(|(op,_)| *op == 12).copied().collect::<Vec<_>>(), [(12, 8192)]);
+}
 fn write_records(p: &Executable, mut w: BinaWriter<'_, '_>) -> R<Vec<u8>> {
     let mut header = Vec::new();
     for n in [p.functions.len(),p.imports.len(),p.exports.len()] {

@@ -2098,3 +2098,11 @@ fixed Bytes ABIs and the emitter's existing typed symbol-table operation.
 Missing, ambiguous, and ABI-incompatible entries fail; no new bytecode is
 added to the emitter. Strict acceptance requires this native lookup. The
 host still prepares files and schedules the overall rebuild.
+
+The raw linker now sends its linked headers, export, and already-relocated
+body fragments through the existing native package writer. Bina writes the
+canonical record stream, including the final zero expression; Rust supplies
+the sequence and validates the result independently. Large raw fragments
+use bounded chunks, and the writer batches small records rather than
+starting an emitter call for every identity. This does not make the
+file/process orchestration self-hosted.

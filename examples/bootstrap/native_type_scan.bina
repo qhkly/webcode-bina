@@ -1,3 +1,5 @@
+import output.le32(b:Bytes,i:Int)->Int;
+import output.function_offsets(p:Bytes,n:Int)->Bytes;
 import rules.type_rule(rule:Int,actual:Bytes,expected:Bytes)->Bool;
 import output.be16(b:Bytes,i:Int)->Int;
 import output.word(n:Int)->Bytes;
@@ -113,9 +115,24 @@ fn scope_binding(p:Bytes,pos:Int,env:Bytes)->Bytes {
         }
     }
 }
-pub fn main_scope(p:Bytes)->Bytes {
-    if byte_len(p)==0 {bytes(0x08)}else{
-        let state:Bytes=while s:Bytes=bytes(0x00000001);byte_len(s)>=4 && output.be16(s,2)>0 && output.be16(s,0)<byte_len(p){
+fn seed_scope(ids:Bytes,end:Int)->Bytes {
+    let out:Bytes=while st:Bytes=bytes(0x0000);byte_len(st)>=2 && output.be16(st,0)<byte_len(ids){
+        let i:Int=output.be16(st,0);
+        if i+8>byte_len(ids) {bytes(0x)}else{
+            let id:Bytes=byte_slice(ids,i,i+8);
+            let env:Bytes=byte_slice(st,2,byte_len(st));
+            if active_binding(env,id,0) {bytes(0x)}else{
+                byte_concat(output.word(i+8),byte_concat(env,byte_concat(id,byte_concat(bytes(0x0000),output.word(end)))))
+            }
+        }
+    };
+    if byte_len(out)>=2 && output.be16(out,0)==byte_len(ids){byte_concat(bytes(0x01),byte_slice(out,2,byte_len(out)))}else{bytes(0x)}
+}
+pub fn body_scope(p:Bytes,ids:Bytes)->Bytes {
+    if byte_len(p)==0 {bytes(0x09)}else{
+        let seed:Bytes=seed_scope(ids,byte_len(p));
+        if byte_len(seed)==0 {bytes(0x)}else{
+        let state:Bytes=while s:Bytes=byte_concat(bytes(0x00000001),byte_slice(seed,1,byte_len(seed)));byte_len(s)>=4 && output.be16(s,2)>0 && output.be16(s,0)<byte_len(p){
             let at:Int=output.be16(s,0);
             let next:Bytes=output.target_record(p,at);
             if byte_len(next)<3 {bytes(0x)}else{
@@ -135,6 +152,28 @@ pub fn main_scope(p:Bytes)->Bytes {
         };
         if state==bytes(0x02) {state}else{
             if byte_len(state)>=4 && output.be16(state,0)==byte_len(p) && output.be16(state,2)==0 {bytes(0x01)}else{bytes(0x)}
+        }
+    }}
+}
+pub fn main_scope(p:Bytes)->Bytes {
+    if byte_len(p)==0 {bytes(0x08)}else{body_scope(p,bytes(0x))}
+}
+pub fn function_seeds(p:Bytes)->Bytes {
+    if byte_len(p)<20 || byte_slice(p,0,8)!=bytes(0x42494e4149523031) || output.le32(p,12)!=0 {bytes(0x)}else{
+        let n:Int=output.le32(p,8);
+        if n>254 {bytes(0x)}else{
+            let h:Bytes=output.function_offsets(p,n);
+            if byte_len(h)!=2+2*n {bytes(0x)}else{
+                let out:Bytes=while out:Bytes=bytes(0x00);byte_len(out)>0 && byte_at(out,0)<n{
+                    let k:Int=byte_at(out,0);
+                    let i:Int=output.be16(h,2+2*k);
+                    let count:Int=byte_at(p,i+8);
+                    let start:Int=i+10+count;
+                    let row:Bytes=byte_concat(byte_push(bytes(0x),count),byte_slice(p,start,start+8*count));
+                    byte_concat(byte_push(bytes(0x),k+1),byte_concat(byte_slice(out,1,byte_len(out)),row))
+                };
+                byte_concat(bytes(0x0a),byte_slice(out,1,byte_len(out)))
+            }
         }
     }
 }

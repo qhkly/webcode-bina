@@ -976,7 +976,7 @@ fn native_body_windows(
 
 pub(crate) fn arm64_emission_frame(
     package: &[u8], name: &str, arena: bool,
-    scanner: Option<&dyn Fn(&[u8],u8) -> R<Vec<u8>>>,
+    scanner: Option<&dyn Fn(&[u8],u8,&[u8]) -> R<Vec<u8>>>,
 ) -> R<Vec<u8>> {
     if name.is_empty() || name.len() > 128 { return Err("invalid native export name".into()); }
     let mut frame = Vec::new();
@@ -987,7 +987,7 @@ pub(crate) fn arm64_emission_frame(
         frame.extend_from_slice(package);
     } else {
         let (count,ranges)=if let Some(scan)=scanner {
-            let profile=scan(&package[..65_534],3)?;
+            let profile=scan(&package[..65_534],3,&[])?;
             let (program,start)=if profile.is_empty() {
                 compiled::decode_with_body_start(package)?
             }else{
@@ -997,7 +997,7 @@ pub(crate) fn arm64_emission_frame(
                 (compiled::decode(package)?,start)
             };
             let (_,_,count)=arm64_export_profile(&Program(program),name,true)?;
-            (count,native_body_windows(package,start,count+1,&|window|scan(window,2))?)
+            (count,native_body_windows(package,start,count+1,&|window|scan(window,2,&[]))?)
         }else{
             let (program,ranges)=compiled::decode_with_body_ranges(package)?;
             let (_,_,count)=arm64_export_profile(&Program(program),name,true)?;
@@ -1014,9 +1014,24 @@ pub(crate) fn arm64_emission_frame(
         if let Some(scan)=scanner {
             // [2] means a scope exceeded the bounded native diagnostic; Rust's
             // full lexical validation above continues to own those cases.
-            let checked=scan(&package[main.clone()],8)?;
+            let checked=scan(&package[main.clone()],8,&[])?;
             if checked!=[1] && checked!=[2] {
                 return Err("native emitter rejected top-level variable scope".into());
+            }
+            let seeds=scan(&package[..header_end],10,&[])?;
+            if !seeds.is_empty() {
+                let mut left=seeds.strip_prefix(&[10]).ok_or("invalid native parameter table")?;
+                for range in &ranges[..count] {
+                    let (&arity,ids)=left.split_first().ok_or("missing native parameters")?;
+                    let n=usize::from(arity)*8;
+                    let row=ids.get(..n).ok_or("truncated native parameter table")?;
+                    let checked=scan(&package[range.clone()],9,row)?;
+                    if checked!=[1] && checked!=[2] {
+                        return Err("native emitter rejected function variable scope".into());
+                    }
+                    left=&ids[n..];
+                }
+                if !left.is_empty() {return Err("trailing native parameter table".into());}
             }
         }
         frame.extend_from_slice(&(root_len as u32).to_le_bytes());

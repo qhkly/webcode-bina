@@ -8,10 +8,18 @@
 .p2align 2
 _start:
   mov x28, #0
+  mov x25, #0
   cmp w0, #1
   b.eq Lsetup
   cmp w0, #6
-  b.eq Lplan_flag_start
+  b.ne Lskip_emit_destination
+  ldr x9, [x1, #8]
+  ldrb w9, [x9]
+  cmp w9, #101
+  b.ne Lplan_flag_start
+  ldr x25, [x1, #40]
+  b Lemit_arena_flag_start
+Lskip_emit_destination:
   cmp w0, #7
   b.eq Lplan_flag_start
   cmp w0, #5
@@ -272,10 +280,14 @@ Lplan_next:
   strb w22, [x9, x21]
   add w22, w22, #48
   strb w22, [x20, #80]
-  add x0, x20, #88
+  cmp w22, #51
+  b.hs Lplan_emit_candidate
+Lplan_worker:
   ldr x1, [x20]
-  mov x2, #0
   mov x3, x20
+Lplan_spawn:
+  add x0, x20, #88
+  mov x2, #0
   add x4, x20, #72
   mov x16, #244
   svc #0x80
@@ -297,6 +309,77 @@ Lplan_child_done:
   add x21, x21, #1
   str x21, [sp, #16]
   b Lplan_next
+// For an ordinary linked unit, only Bina runs the emit operation.
+Lplan_emit_candidate:
+  ldr x9, [x20, #112]
+  add x10, x20, #256
+  add x11, x10, #1, lsl #12
+  mov w12, #4000
+Lplan_emit_base:
+  ldrb w13, [x9], #1
+  cbz w13, Lplan_emit_suffix
+  cbz w12, Lfail
+  sub w12, w12, #1
+  strb w13, [x10], #1
+  strb w13, [x11], #1
+  b Lplan_emit_base
+Lplan_emit_suffix:
+  cmp w22, #51
+  b.ne Lplan_emitter_suffix
+  adr x9, Lcompiler_unit
+  adr x12, Lcompiler_destination
+  adr x13, Lcompiler_export
+  b Lplan_emit_suffixes
+Lplan_emitter_suffix:
+  adr x9, Lemitter_unit
+  adr x12, Lemitter_destination
+  adr x13, Lemitter_export
+Lplan_emit_suffixes:
+  str x13, [x20, #152]
+Lplan_emit_unit_path:
+  ldrb w13, [x9], #1
+  strb w13, [x10], #1
+  cbnz w13, Lplan_emit_unit_path
+Lplan_emit_dest_path:
+  ldrb w13, [x12], #1
+  strb w13, [x11], #1
+  cbnz w13, Lplan_emit_dest_path
+  add x0, x20, #256
+  mov x1, #260
+  mov x2, #0
+  mov x16, #5
+  svc #0x80
+  b.cs Lfail
+  mov x27, x0
+  sub sp, sp, #160
+  mov x1, sp
+  mov x16, #339
+  svc #0x80
+  b.cs Lfail
+  ldrh w9, [sp, #4]
+  ldr x25, [sp, #96]
+  add sp, sp, #160
+  and w9, w9, #0xf000
+  cmp w9, #8, lsl #12
+  b.ne Lfail
+  mov x0, x27
+  mov x16, #6
+  svc #0x80
+  b.cs Lfail
+  mov x9, #65534
+  cmp x25, x9
+  b.hi Lplan_worker
+  ldr x1, [x20, #40]
+  adr x9, Lemit_executable_flag
+  stp x1, x9, [x20, #128]
+  add x9, x20, #256
+  str x9, [x20, #144]
+  adr x10, Lemit_arena_flag
+  add x9, x9, #1, lsl #12
+  stp x10, x9, [x20, #160]
+  str xzr, [x20, #176]
+  add x3, x20, #128
+  b Lplan_spawn
 Lplan_done:
   cmp x21, #4
   b.ne Lfail
@@ -336,6 +419,19 @@ Lphase_command:
   .asciz "bootstrap-standalone-phase"
 Lphase_trust:
   .asciz "--trust-native"
+Lcompiler_unit:
+  .asciz "/compiler.bpk"
+Lemitter_unit:
+  .asciz "/emitter.bpk"
+Lcompiler_destination:
+  .asciz "/ready/compiler.native"
+Lemitter_destination:
+  .asciz "/ready/emitter.native"
+Lcompiler_export:
+  .asciz "compile_pipeline"
+Lemitter_export:
+  .asciz "emit_stage"
+  .p2align 2
 // Package one trusted stream of machine code using Bina's layout, page,
 // digest, and signature stages. stdout is private until the caller sees
 // success. The normal stage argument and output slots are reused.
@@ -554,9 +650,38 @@ Lpack_sign:
   b.ne Lfail
   add x1, sp, #400, lsl #12
   add x1, x1, #224
+  ldr x24, [x20, #120]
+  cbnz x24, Lstage_image
   mov x28, #0
   bl Lpack_write
   b Lsuccess
+Lstage_image:
+  mov x28, #7
+  mov x0, x24
+  mov x1, #2561
+  mov x2, #448
+  mov x16, #5
+  svc #0x80
+  b.cs Lfail
+  mov x27, x0
+  ldr x2, [x20, #112]
+  add x1, sp, #400, lsl #12
+  add x1, x1, #224
+  bl Lpack_write_fd
+  mov x0, x27
+  mov x16, #95
+  svc #0x80
+  b.cs Lstage_image_fail
+  mov x0, x27
+  mov x16, #6
+  svc #0x80
+  b.cs Lstage_image_fail
+  b Lsuccess
+Lstage_image_fail:
+  mov x0, x24
+  mov x16, #10
+  svc #0x80
+  b Lfail
 Lpack_call:
   str x30, [x20, #56]
   str w9, [sp, #8]
@@ -605,22 +730,28 @@ Lpack_buffer:
 Lpack_write:
   cmp x28, #6
   b.eq Lpack_buffer
+  mov x27, #1
+Lpack_write_fd:
   mov x25, x1
   mov x26, x2
 Lpack_write_loop:
   cbz x26, Lreturn
-  mov x0, #1
+  mov x0, x27
   mov x1, x25
   mov x2, x26
   mov x16, #4
   svc #0x80
-  b.cs Lfail
-  cbz x0, Lfail
+  b.cs Lpack_write_failed
+  cbz x0, Lpack_write_failed
   cmp x0, x26
-  b.hi Lfail
+  b.hi Lpack_write_failed
   add x25, x25, x0
   sub x26, x26, x0
   b Lpack_write_loop
+Lpack_write_failed:
+  cmp x28, #7
+  b.eq Lstage_image_fail
+  b Lfail
 Lpackage_flag:
   .asciz "package-machine"
   .p2align 2
@@ -681,6 +812,7 @@ Lemit_file:
   b.ne Lfail
   add x20, sp, #96, lsl #12
   strb w26, [x20, #133]
+  str x25, [x20, #120]
   str xzr, [x20, #80]
   mov x24, #0
   ldr x10, [x27, #24]
@@ -1048,7 +1180,7 @@ Lemit_machine_flag:
 Lsession_flag:
   .asciz "session"
 .p2align 3
-  .ascii "BINASR09"
+  .ascii "BINASR10"
 Larity:
   .quad 0
 Lbody:

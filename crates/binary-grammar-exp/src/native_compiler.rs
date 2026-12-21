@@ -1230,7 +1230,7 @@ impl Drop for ResidentStage {
 pub(crate) fn native_stage_abi(path: &Path) -> R<u8> {
     use std::io::{Seek, SeekFrom};
     let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
-    for (offset, expected, abi) in [(4896, b"BINASR09", 9), (4832, b"BINASR08", 8), (4536, b"BINASR07", 7), (4240, b"BINASR06", 6), (3728, b"BINASR05", 5), (2976, b"BINASR04", 4), (2032, b"BINASR03", 3), (1920, b"BINASR02", 2), (1480, b"BINASR01", 1)] {
+    for (offset, expected, abi) in [(5408, b"BINASR10", 10), (4896, b"BINASR09", 9), (4832, b"BINASR08", 8), (4536, b"BINASR07", 7), (4240, b"BINASR06", 6), (3728, b"BINASR05", 5), (2976, b"BINASR04", 4), (2032, b"BINASR03", 3), (1920, b"BINASR02", 2), (1480, b"BINASR01", 1)] {
         file.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
         let mut marker = [0; 8];
         match file.read_exact(&mut marker) {
@@ -1430,6 +1430,7 @@ impl StandaloneEmitter {
             (2..=8, 4560) => 4552, // Direct linked-package file input.
             (2..=8, 4856) => 4848, // Direct executable file input.
             (2..=8, 4920) => 4912, // Direct executable file input with explicit arena.
+            (2..=8, 5432) => 5424, // Native staging and ordinary emit supervision.
             _ => return Err("invalid native executable layout".into()),
         };
         let text_size = u32::from_le_bytes(frame[..4].try_into().unwrap()) as usize;

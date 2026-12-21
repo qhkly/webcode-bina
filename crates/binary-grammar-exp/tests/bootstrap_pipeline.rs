@@ -476,9 +476,59 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
             String::from_utf8_lossy(&staged.stderr));
         assert_eq!(fs::read(arena_ready.join("compiler.native")).unwrap(), expected_arena.stdout);
 
+        let file_phase = root.join("bina-only-emit-phase");
+        let phase_sources = file_phase.join("fixtures");
+        let phase_stage = file_phase.join("stage");
+        let pair = file_phase.join("pair");
+        fs::create_dir_all(&phase_sources).unwrap();
+        fs::create_dir_all(phase_stage.join("ready")).unwrap();
+        let phases = [
+            ("compiler", "compile_pipeline", "value:Bytes", "value"),
+            ("emitter", "emit_stage", "a:Bytes,b:Bytes,c:Bytes,d:Bytes,e:Bytes", "a"),
+        ];
+        let mut expected_pair = Vec::new();
+        for (role, export, params, result) in phases {
+            let text = format!("pub fn {export}({params})->Bytes{{{result}}} fn main()->Int{{0}}");
+            let bytes = compiler::compile_package(&compiler::check_source(&text)?)?;
+            let fixture = phase_sources.join(format!("{role}.bpk"));
+            fs::write(&fixture, bytes).unwrap();
+            let direct = Command::new(&emitter).arg("emit-executable").arg(&fixture)
+                .args([export,"--arena"]).output().unwrap();
+            assert!(direct.status.success(), "native {role} fixture: {}", direct.status);
+            expected_pair.push((role, direct.stdout));
+        }
+        let link_only = file_phase.join("link-only");
+        fs::write(&link_only, r#"#!/bin/sh
+case "$7" in
+  1) /bin/cp "$3/compiler.bpk" "$6/compiler.bpk" ;;
+  2) /bin/cp "$3/emitter.bpk" "$6/emitter.bpk" ;;
+  *) exit 42 ;;
+esac
+"#).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&link_only, fs::Permissions::from_mode(0o700)).unwrap();
+        let supervise = |stage: &Path, target: &Path| Command::new(&emitter)
+            .arg("rebuild-phases").arg(&link_only).arg(&phase_sources).arg(&compiler)
+            .arg(stage).arg(target).env_clear().stdin(Stdio::null()).output().unwrap();
+        let preexisting = phase_stage.join("ready/compiler.native");
+        fs::write(&preexisting,b"keep existing output").unwrap();
+        assert!(!supervise(&phase_stage,&pair).status.success());
+        assert!(!pair.exists());
+        assert_eq!(fs::read(&preexisting).unwrap(), b"keep existing output");
+        assert!(phase_stage.join("ready/emitter.native").is_file(),
+            "native emitter phase completed before the expected compiler output conflict");
+        let fresh_stage = file_phase.join("fresh-stage");
+        fs::create_dir_all(fresh_stage.join("ready")).unwrap();
+        let result = supervise(&fresh_stage,&pair);
+        assert!(result.status.success(), "Bina-only emit phases: {}", result.status);
+        for (role, expected) in expected_pair {
+            let target = pair.join(format!("{role}.native"));
+            assert_eq!(fs::read(&target).unwrap(), expected);
+            assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+
         let binary = root.join("test-native-emission");
         fs::write(&binary, combined.stdout).unwrap();
-        use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
         let mut child = Command::new(&binary).env_clear()
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();

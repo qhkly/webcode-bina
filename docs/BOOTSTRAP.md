@@ -2343,6 +2343,14 @@ old emitters and oversized input retain the existing path. If the selected
 native command fails, the worker reports its failure without falling back or
 creating a staged executable.
 
+Stage ABI 10 lets the rebuild supervisor run an ordinary emit phase
+without the Rust worker. After checking a regular linked file fits the
+bounded file mode, it invokes Bina to generate, exclusively create, and
+sync the complete staged executable. Existing files are not overwritten
+and a failed emit is not retried through Rust. Only after both tools are
+ready does the supervisor publish the pair. Link phases and oversized
+packages retain their existing worker.
+
 The next native stage ABI also accepts oversized linked input for
 `emit-machine`. The checked adapter indexes the original IR once and
 streams the unchanged header/main and ordered length-prefixed bodies in

@@ -886,47 +886,95 @@ pub(crate) fn compile_standalone_stages(
 /// Execute a bounded Bytes-only frame on a trusted standalone Mach-O.
 #[cfg(target_os = "macos")]
 pub(crate) fn call_standalone(path: &Path, scratch: &Scratch, frame: &[u8]) -> R<Vec<u8>> {
+    call_standalone_with_input(path, scratch, Stdio::piped(), Some(frame))
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub(crate) fn compile_standalone_source_file(
+    path: &Path, scratch: &Scratch, source: &Path,
+) -> R<Vec<u8>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    // O_NONBLOCK prevents a replaced FIFO from hanging before metadata is checked.
+    let input = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK)
+        .open(source).map_err(|e| format!("{}: {e}", source.display()))?;
+    let metadata = input.metadata().map_err(|e| e.to_string())?;
+    if !metadata.is_file() || metadata.len() > compiler::MAX_SOURCE_BYTES as u64 {
+        return Err(format!("invalid source file {}", source.display()));
+    }
+    // The native filter bounds bytes it reads even if the file grows after open.
+    // The native lexer validates UTF-8 before a checked package can be produced.
+    call_standalone_with_input(path, scratch, Stdio::from(input), None)
+}
+
+fn call_standalone_with_input(
+    path: &Path, scratch: &Scratch, stdin: Stdio, frame: Option<&[u8]>,
+) -> R<Vec<u8>> {
     const MAX_OUTPUT: usize = 65536;
     let mut child = Command::new(path)
         .env_clear()
         .current_dir(&scratch.0)
-        .stdin(Stdio::piped())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| e.to_string())?;
-    let (Some(mut input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+    let Some(output) = child.stdout.take() else {
         let _ = child.kill();
         let _ = child.wait();
-        return Err("missing standalone I/O pipe".into());
+        return Err("missing standalone output pipe".into());
     };
     std::thread::scope(|scope| {
-        // Drain output while writing: either frame can fill an OS pipe buffer.
-        // Closing stdin at the end of this task delivers EOF to the native CLI.
-        let sender = match std::thread::Builder::new().spawn_scoped(scope, move || input.write_all(frame)) {
-            Ok(sender) => sender,
-            Err(error) => {
+        let sender = if let Some(frame) = frame {
+            let Some(mut input) = child.stdin.take() else {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(error.to_string());
+                return Err("missing standalone input pipe".into());
+            };
+            // Drain output while writing: either frame can fill an OS pipe buffer.
+            let thread = std::thread::Builder::new().spawn_scoped(scope, move || input.write_all(frame));
+            match thread {
+                Ok(sender) => Some(sender),
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error.to_string());
+                }
             }
-        };
+        } else { None };
         let mut result = Vec::new();
         let read = output.take((MAX_OUTPUT + 1) as u64).read_to_end(&mut result);
         if read.is_err() || result.len() > MAX_OUTPUT {
             let _ = child.kill();
             let _ = child.wait();
-            let _ = sender.join();
+            if let Some(sender) = sender { let _ = sender.join(); }
             return Err("invalid standalone output".into());
         }
         let exit = child.wait().map_err(|e| e.to_string());
-        let sent = sender.join().map_err(|_| "standalone input writer failed".to_string())?;
+        let sent = sender.map(|sender| sender.join()
+            .map_err(|_| "standalone input writer failed".to_string()))
+            .transpose()?;
         if !exit?.success() {
             return Err("standalone executable failed".into());
         }
-        sent.map_err(|e| format!("standalone input: {e}"))?;
+        if let Some(sent) = sent { sent.map_err(|e| format!("standalone input: {e}"))?; }
         Ok(result)
     })
+}
+
+#[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
+#[test]
+fn standalone_source_descriptor_rejects_oversized_and_nonregular_input() -> R<()> {
+    let dir = Scratch::new(&std::env::temp_dir())?;
+    let file = dir.0.join("source");
+    fs::write(&file, b"hello").map_err(|e| e.to_string())?;
+    assert_eq!(compile_standalone_source_file(Path::new("/bin/cat"), &dir, &file)?, b"hello");
+    fs::OpenOptions::new().write(true).open(&file).and_then(|f| f.set_len(65535))
+        .map_err(|e| e.to_string())?;
+    assert!(compile_standalone_source_file(Path::new("/bin/cat"), &dir, &file)
+        .unwrap_err().contains("invalid source file"));
+    assert!(compile_standalone_source_file(Path::new("/bin/cat"), &dir, &dir.0)
+        .unwrap_err().contains("invalid source file"));
+    Ok(())
 }
 
 #[cfg(all(test, target_os = "macos"))]

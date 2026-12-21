@@ -2150,3 +2150,11 @@ and emitting the images. Earlier emitters can still use the old
 compiler-first order if the descriptor has no order bytes. There is no second
 source manifest. The host still maps the two target IDs to checked recipes,
 performs file and process operations, and publishes validated outputs.
+
+During native paired rebuild, standalone source files are passed as opened
+stdin descriptors instead of being copied into Rust strings and written
+back through a pipe. The host still opens each selected path, rejects
+non-regular or oversized files, and validates each compiler output. The
+native filter bounds bytes read and its lexer rejects invalid UTF-8. The
+composite lexer still uses the host's source assembly and the existing pipe.
+This removes redundant source copying, not host file-open/process duties.

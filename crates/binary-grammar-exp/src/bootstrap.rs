@@ -52,12 +52,12 @@ fn without_main(text: &str) -> R<&str> {
 }
 
 #[derive(Clone, Copy)]
-enum SourceRecipe {
-    File(&'static str),
+enum SourceRecipe<'a> {
+    File(&'a str),
     Lexer,
 }
 
-impl SourceRecipe {
+impl SourceRecipe<'_> {
     fn load(self, dir: &Path) -> R<String> {
         match self {
             Self::File(file) => source(&dir.join(file)),
@@ -71,7 +71,7 @@ impl SourceRecipe {
     }
 }
 
-type SourceRecipes = Vec<(&'static str, SourceRecipe)>;
+type SourceRecipes = Vec<(&'static str, SourceRecipe<'static>)>;
 
 fn compiler_source_recipes() -> SourceRecipes {
     core::iter::once(("lexer", SourceRecipe::Lexer))
@@ -1141,8 +1141,7 @@ fn rebuild_fresh_pair(
     if require_native_link && !(native_imports && extended && native_writer && relocation && raw_link) {
         return Err("native-link acceptance requires the full native emitter linker protocol".into());
     }
-    let compile = |code: &str| -> R<(compiler::Program,Vec<String>,Vec<u8>,Vec<u8>)> {
-        let bytes = crate::native_compiler::call_standalone(&previous,&temp,code.as_bytes())?;
+    let verify = |bytes: Vec<u8>| -> R<(compiler::Program,Vec<String>,Vec<u8>,Vec<u8>)> {
         let checked = compiler::load_compiled_package(&bytes)?;
         let expected: Vec<_> = checked.imports().into_iter().map(|i| i.alias).collect();
         let aliases = if native_imports {
@@ -1187,21 +1186,29 @@ fn rebuild_fresh_pair(
         } else {
             names
         };
-        let mut add = |name:String, code:&str| -> R<()> {
-            let (program,imports,exports,bytes) = compile(code).map_err(|e|format!("{name}: {e}"))?;
+        let mut add = |name:String, recipe:SourceRecipe| -> R<()> {
+            let compiled = match recipe {
+                SourceRecipe::File(file) => crate::native_compiler::compile_standalone_source_file(
+                    &previous, &temp, &sources.join(file),
+                ),
+                SourceRecipe::Lexer => recipe.load(sources).and_then(|code|
+                    crate::native_compiler::call_standalone(&previous,&temp,code.as_bytes())),
+            };
+            let (program,imports,exports,bytes) = compiled.and_then(&verify)
+                .map_err(|e|format!("{name}: {e}"))?;
             if programs.insert(name.clone(),program).is_some() { return Err("duplicate fresh module".into()); }
             aliases.insert(name.clone(),imports);
             symbols.insert(name.clone(),exports);
             packages.insert(name,bytes);
             Ok(())
         };
-        for (name,code) in load_sources(sources, modules, |name| planned.contains(name))? {
-            add(name.to_owned(),&code)?;
+        for (name,recipe) in modules {
+            if planned.contains(name) { add(name.to_owned(),recipe)?; }
         }
         for ((_,file),(_,name)) in extras.iter().zip(targets) {
-            if planned.contains(&name) { add(name,&source(&sources.join(file))?)?; }
+            if planned.contains(&name) { add(name,SourceRecipe::File(file))?; }
         }
-        add(root.into(),&source(&sources.join(filename))?)?;
+        add(root.into(),SourceRecipe::File(filename))?;
         // Verify the loaded modules' actual imports; a stale declared graph
         // must not silently change which functions are linked into the output.
         let (programs,edges) = link_fresh_module_plan(programs,root,declared,

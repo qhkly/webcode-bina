@@ -574,22 +574,44 @@ pub(crate) fn link_encoded_unit(
     }
     let reachable:Vec<_>=functions.keys().filter(|k|flags[ids[*k] as usize-1]==1).collect();
     if reachable.len()>254 {return Err("raw executable function budget".into());}
-    let input:Vec<u8>=reachable.iter().flat_map(|k|u64::from(ids[*k]).to_le_bytes()).collect();
-    let allocated=op(policy,8,&input,&1u32.to_le_bytes())?;
-    if allocated.len()!=16*reachable.len() {return Err("invalid native raw identity allocation length".into());}
-    let mut selected=BTreeMap::new();
-    for (i,(key,record)) in reachable.into_iter().zip(allocated.chunks_exact(16)).enumerate() {
-        let old=u64::from_le_bytes(record[..8].try_into().unwrap());
-        let new=u64::from_le_bytes(record[8..].try_into().unwrap());
-        if old!=u64::from(ids[key]) || new!=i as u64+1 || selected.insert(key.clone(),new).is_some() {
-            return Err("invalid native raw identity allocation".into());
-        }
-    }
     let native_renumber=native_calls && op(policy,20,&[],&[0,0])?==[3];
-    let mut final_ids=vec![0u8;ids.len()];
-    if native_renumber {
-        for (key,id) in &selected {final_ids[usize::from(ids[key])-1]=*id as u8;}
-    }
+    let mut selected=BTreeMap::new();
+    let final_ids=if native_renumber && flags.len()<=4096 && op(policy,20,&[],&[0,0,0])?==[4] {
+        let frame=op(policy,20,&flags,&[0,0,0])?;
+        if frame.len()!=flags.len()+1 || frame[0]!=4 {
+            return Err("invalid native dense function table".into());
+        }
+        let map=&frame[1..];
+        let mut ordinal=0u64;
+        for (index,key) in functions.keys().enumerate() {
+            if flags[index]==0 {
+                if map[index]!=0 {return Err("native dense table includes unreachable function".into());}
+            }else{
+                ordinal+=1;
+                if u64::from(map[index])!=ordinal {
+                    return Err("invalid native dense function ordinal".into());
+                }
+                selected.insert(key.clone(),ordinal);
+            }
+        }
+        map.to_vec()
+    }else{
+        let input:Vec<u8>=reachable.iter().flat_map(|k|u64::from(ids[*k]).to_le_bytes()).collect();
+        let allocated=op(policy,8,&input,&1u32.to_le_bytes())?;
+        if allocated.len()!=16*reachable.len() {return Err("invalid native raw identity allocation length".into());}
+        for (i,(key,record)) in reachable.into_iter().zip(allocated.chunks_exact(16)).enumerate() {
+            let old=u64::from_le_bytes(record[..8].try_into().unwrap());
+            let new=u64::from_le_bytes(record[8..].try_into().unwrap());
+            if old!=u64::from(ids[key]) || new!=i as u64+1 || selected.insert(key.clone(),new).is_some() {
+                return Err("invalid native raw identity allocation".into());
+            }
+        }
+        let mut map=vec![0u8;ids.len()];
+        if native_renumber {
+            for (key,id) in &selected {map[usize::from(ids[key])-1]=*id as u8;}
+        }
+        map
+    };
     let mut bodies=Vec::new();
     for key in selected.keys() {
         let (_,body)=functions[key];

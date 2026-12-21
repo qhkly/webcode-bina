@@ -10,6 +10,7 @@ import symbols.resolve_symbols(table:Bytes,keys:Bytes)->Bytes;
 import symbols.resolve_symbol(table:Bytes,key:Bytes)->Bytes;
 import symbols.bind_calls(raw:Bytes,table:Bytes)->Bytes;
 import symbols.relocation_map(frame:Bytes)->Bytes;
+import symbols.dense_ids(flags:Bytes)->Bytes;
 import ranges.package_ranges(p:Bytes,mode:Bytes)->Bytes;
 import ranges.typed_body_ranges(p:Bytes,table:Bytes)->Bytes;
 import output.export_symbols(p:Bytes)->Bytes;
@@ -188,7 +189,7 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
             }else{
             if k==22 {if b==bytes(0x0d) {type_scan.return_type(a,c)}else{if b==bytes(0x0b) {type_scan.typed_seeds(a)}else{if b==bytes(0x0c) {type_scan.typed_scope(a,c)}else{if b==bytes(0x09) {type_scan.body_scope(a,c)}else{if b==bytes(0x0a) {type_scan.function_seeds(a)}else{if b==bytes(0x08) {type_scan.main_scope(a)}else{if b==bytes(0x05) {ranges.typed_body_ranges(a,c)}else{if b==bytes(0x07) {if type_scan.check_node(a,0,c) {bytes(0x01)}else{bytes(0x)}}else{if b==bytes(0x06) && byte_len(a)==1 {if rules.type_rule(byte_at(a,0),c,d) {bytes(0x01)}else{bytes(0x)}}else{ranges.package_ranges(a,b)}}}}}}}}}}else{
             if k==21 {output.export_symbols(a)}else{
-            if k==20 {if b==bytes(0x0000) {bytes(0x03)}else{if byte_len(b)==0 {output.call_targets(a)}else{symbols.bind_calls(output.call_targets(a),b)}}}else{
+            if k==20 {if b==bytes(0x000000) {symbols.dense_ids(a)}else{if b==bytes(0x0000) {bytes(0x03)}else{if byte_len(b)==0 {output.call_targets(a)}else{symbols.bind_calls(output.call_targets(a),b)}}}}else{
             if k==19 {output.import_aliases(a)}else{
             if k==18 {image_page(a,b)}else{
             if k==23 {checked_page(a,b)}else{

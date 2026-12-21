@@ -88,4 +88,18 @@ pub fn relocation_map(frame:Bytes)->Bytes {
         }
     }
 }
+pub fn dense_ids(flags:Bytes)->Bytes {
+    if byte_len(flags)>4096 {bytes(0x)}else{
+        let state:Bytes=while s:Bytes=bytes(0x00000004);byte_len(s)>=4 && be16(s,0)<byte_len(flags){
+            let i:Int=be16(s,0);
+            let flag:Int=byte_at(flags,i);
+            let n:Int=byte_at(s,2)+flag;
+            if flag>1 || n>254 {bytes(0x)}else{
+                let ids:Bytes=byte_slice(s,3,byte_len(s));
+                byte_concat(byte_push(word(i+1),n),byte_push(ids,if flag==0 {0}else{n}))
+            }
+        };
+        if byte_len(state)==4+byte_len(flags) {byte_slice(state,3,byte_len(state))}else{bytes(0x)}
+    }
+}
 fn main()->Int{0}

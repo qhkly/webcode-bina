@@ -756,6 +756,10 @@ esac
     bound.extend_from_slice(&bindings);
     assert_eq!(invoke([20, 0, 0], &[&repeated, &bindings]), bound);
     assert_eq!(invoke([20, 0, 0], &[&[], &[0, 0]]), [3]);
+    assert_eq!(invoke([20, 0, 0], &[&[], &[0, 0, 0]]), [4]);
+    assert_eq!(invoke([20, 0, 0], &[&[0,1,0,1,1], &[0, 0, 0]]), [4,0,1,0,2,3]);
+    assert!(invoke([20, 0, 0], &[&[0,2,1], &[0, 0, 0]]).is_empty());
+    assert!(invoke([20, 0, 0], &[&[1;255], &[0, 0, 0]]).is_empty());
     let mut relocation = vec![183, 0, 10];
     relocation.extend_from_slice(&bindings);
     relocation.extend_from_slice(&[0; 41]);

@@ -1553,7 +1553,7 @@ impl StandaloneEmitter {
             let checked_calls = native_header && self.invoke([22,0,0], &[&[], &[4]])? == [4];
             let call_table=if checked_calls {
                 let table=self.invoke([22,0,0], &[&package[..65_534], &[4]])?;
-                if table.first()!=Some(&4) || table.len()%10!=1 {
+                if table.first()!=Some(&4) || table.len()>1+254*42 {
                     return Err("native emitter rejected package call signatures".into());
                 }
                 table

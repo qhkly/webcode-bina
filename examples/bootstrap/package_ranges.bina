@@ -4,11 +4,36 @@ import output.word(n:Int)->Bytes;
 import output.function_offsets(p:Bytes,n:Int)->Bytes;
 import output.after_imports(p:Bytes,start:Int,n:Int)->Bytes;
 import output.target_record(b:Bytes,i:Int)->Bytes;
+fn literal_arguments(p:Bytes,start:Int,types:Bytes)->Bool {
+    let n:Int=byte_len(types);
+    let result:Bytes=while st:Bytes=byte_push(output.word(start),0);byte_len(st)==3 && byte_at(st,2)<n{
+        let pos:Int=output.be16(st,0);
+        let arg:Int=byte_at(st,2);
+        if pos>=byte_len(p) {bytes(0x)}else{
+            let tag:Int=byte_at(p,pos);
+            if tag!=0 && tag!=1 && tag!=7 {byte_push(output.word(pos),n)}else{
+                let want:Int=if tag==0 {0}else{if tag==1 {1}else{2}};
+                let end:Int=if tag==0 {pos+9}else{if tag==1 {pos+2}else{
+                    if pos+5<=byte_len(p) {pos+5+output.le32(p,pos+1)}else{byte_len(p)+1}
+                }};
+                if byte_at(types,arg)!=want || end>byte_len(p) {bytes(0x)}else{
+                    byte_push(output.word(end),arg+1)
+                }
+            }
+        }
+    };
+    byte_len(result)==3 && byte_at(result,2)==n
+}
 fn checked_call(p:Bytes,i:Int,table:Bytes)->Bool {
     if byte_len(table)==0 || byte_at(p,i)!=3 {true}else{
         let id:Bytes=byte_slice(p,i+1,i+9);
-        let at:Int=while at:Int=1;at+10<=byte_len(table) && byte_slice(table,at,at+8)!=id{at+10};
-        at+10<=byte_len(table) && byte_at(table,at+8)==byte_at(p,i+10) && byte_at(table,at+9)==byte_at(p,i+9)
+        let at:Int=while at:Int=1;at+10<=byte_len(table) && byte_slice(table,at,at+8)!=id{at+10+byte_at(table,at+8)};
+        if at+10>byte_len(table) {false}else{
+            let count:Int=byte_at(table,at+8);
+            let after:Int=at+10+count;
+            after<=byte_len(table) && count==byte_at(p,i+10) && byte_at(table,at+9)==byte_at(p,i+9) &&
+                literal_arguments(p,i+11,byte_slice(table,at+10,after))
+        }
     }
 }
 fn expression_end(p:Bytes,start:Int,table:Bytes)->Bytes {
@@ -112,11 +137,11 @@ fn closed_call_table(p:Bytes)->Bytes {
                     let count:Int=byte_at(p,i+8);
                     let result:Int=byte_at(p,i+9+count);
                     if result>3 {bytes(0x)}else{
-                        let row:Bytes=byte_concat(byte_slice(p,i,i+9),byte_push(bytes(0x),result));
+                        let row:Bytes=byte_concat(byte_slice(p,i,i+9),byte_concat(byte_push(bytes(0x),result),byte_slice(p,i+9,i+9+count)));
                         byte_concat(byte_push(bytes(0x),k+1),byte_concat(byte_slice(out,1,byte_len(out)),row))
                     }
                 };
-                if byte_len(out)!=1+10*n {bytes(0x)}else{byte_concat(bytes(0x04),byte_slice(out,1,byte_len(out)))}
+                if byte_len(out)==0 || byte_at(out,0)!=n {bytes(0x)}else{byte_concat(bytes(0x04),byte_slice(out,1,byte_len(out)))}
             }
         }
     }

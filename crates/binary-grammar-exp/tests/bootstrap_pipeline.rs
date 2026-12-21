@@ -484,7 +484,7 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     header.extend_from_slice(&77u64.to_le_bytes());
     let mut signature=vec![4];
     signature.extend_from_slice(&19u64.to_le_bytes());
-    signature.extend_from_slice(&[1,1]);
+    signature.extend_from_slice(&[1,1,2]);
     assert_eq!(invoke([22,0,0], &[&header,&[4]]), signature);
     assert_eq!(invoke([22,0,0], &[&call,&[5],&call_table]), [2,0,11]);
     let mut wrong_arity=call.clone();
@@ -494,6 +494,16 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     let mut wrong_type=call.clone();
     wrong_type[9]=1;
     assert_eq!(invoke([22,0,0], &[&wrong_type,&[5],&call_table]), [2]);
+    let mut typed_call=call.clone();
+    typed_call[10]=2;
+    typed_call.extend_from_slice(&literal);
+    typed_call.extend_from_slice(&[1,0]);
+    let mut typed_signature=call_table.clone();
+    typed_signature[9]=2;
+    typed_signature.extend_from_slice(&[0,1]);
+    assert_eq!(invoke([22,0,0], &[&typed_call,&[5],&typed_signature]), [2,0,22]);
+    *typed_signature.last_mut().unwrap()=2;
+    assert_eq!(invoke([22,0,0], &[&typed_call,&[5],&typed_signature]), [2]);
     let mut repeated = vec![5, 0];
     repeated.extend_from_slice(&call);
     repeated.extend_from_slice(&call);

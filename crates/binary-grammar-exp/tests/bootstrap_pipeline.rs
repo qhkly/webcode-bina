@@ -545,6 +545,44 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     let mut bad_slice=vec![10,7,0,0,0,0,1,0];
     bad_slice.extend_from_slice(&literal);
     assert_eq!(invoke([22,0,0], &[&bad_slice,&[5],&[4]]), [2]);
+    let mut good_loop=bad_loop[..20].to_vec();
+    good_loop.extend_from_slice(&literal);
+    let mut good_slice=vec![10,7,0,0,0,0];
+    good_slice.extend_from_slice(&literal);
+    good_slice.extend_from_slice(&literal);
+    let truncated=&good_if[..good_if.len()-1];
+    let verdicts=|body:&[u8]| {
+        let mut package=empty_tables.to_vec();
+        package.extend_from_slice(body);
+        let rust=binary_grammar_exp::compiler::load_compiled_package(&package).is_ok();
+        let table=invoke([22,0,0], &[&package,&[4]]);
+        let start=invoke([22,0,0], &[&package,&[3]]);
+        assert_eq!(start,[3,0,20]);
+        let range=invoke([22,0,0], &[&package[20..],&[5],&table]);
+        let native=range.len()==3 && range[0]==2 &&
+            u16::from_be_bytes([range[1],range[2]]) as usize==body.len();
+        (rust,native)
+    };
+    for (name,body,accept) in [
+        ("integer addition",good_add.as_slice(),true),
+        ("boolean passed to addition",bad_add.as_slice(),false),
+        ("matching branches",good_if.as_slice(),true),
+        ("non-boolean condition",bad_branch.as_slice(),false),
+        ("different branch types",bad_if.as_slice(),false),
+        ("loop keeps state type",good_loop.as_slice(),true),
+        ("loop changes state type",bad_loop.as_slice(),false),
+        ("byte slice with integer offsets",good_slice.as_slice(),true),
+        ("byte slice with a boolean offset",bad_slice.as_slice(),false),
+        ("truncated expression",truncated,false),
+    ] {
+        assert_eq!(verdicts(body),(accept,accept),"{name}: Rust and Bina verdicts");
+    }
+    // A well-formed tag does not prove the referenced local exists. Keep
+    // the Rust lexical validation until the native checker closes this gap.
+    let mut unbound=vec![2];
+    unbound.extend_from_slice(&77u64.to_le_bytes());
+    unbound.push(0);
+    assert_eq!(verdicts(&unbound),(false,true),"known native lexical-scope gap");
     let mut repeated = vec![5, 0];
     repeated.extend_from_slice(&call);
     repeated.extend_from_slice(&call);

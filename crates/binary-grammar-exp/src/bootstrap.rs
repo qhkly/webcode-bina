@@ -1093,6 +1093,34 @@ mod fresh_module_tests {
     }
 }
 
+#[cfg(any(test, all(target_arch = "aarch64", target_os = "macos")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PairedTarget {
+    Compiler,
+    Emitter,
+}
+
+#[cfg(any(test, all(target_arch = "aarch64", target_os = "macos")))]
+fn checked_paired_order(reply: &[u8]) -> R<[PairedTarget; 2]> {
+    use PairedTarget::{Compiler, Emitter};
+    match reply {
+        [] | [1, 2] => Ok([Compiler, Emitter]),
+        [2, 1] => Ok([Emitter, Compiler]),
+        _ => Err("invalid native paired rebuild order".into()),
+    }
+}
+
+#[test]
+fn native_paired_order_checks_all_targets_once() {
+    use PairedTarget::{Compiler, Emitter};
+    assert_eq!(checked_paired_order(&[]).unwrap(), [Compiler, Emitter]);
+    assert_eq!(checked_paired_order(&[1, 2]).unwrap(), [Compiler, Emitter]);
+    assert_eq!(checked_paired_order(&[2, 1]).unwrap(), [Emitter, Compiler]);
+    for bad in [&[1][..], &[2, 2][..], &[1, 3][..], &[1, 2, 1][..]] {
+        assert!(checked_paired_order(bad).is_err());
+    }
+}
+
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 fn rebuild_fresh_pair(
     sources: &Path,
@@ -1100,7 +1128,8 @@ fn rebuild_fresh_pair(
     scratch: &Path,
     emitter: &crate::native_compiler::StandaloneEmitter,
     require_native_link: bool,
-) -> R<(Vec<u8>,Vec<u8>)> {
+    order: [PairedTarget; 2],
+) -> R<[(PairedTarget, Vec<u8>); 2]> {
     use std::collections::BTreeMap;
     let previous = fs::canonicalize(previous).map_err(|e| e.to_string())?;
     let temp = crate::native_compiler::Scratch::new(scratch)?;
@@ -1187,14 +1216,17 @@ fn rebuild_fresh_pair(
         };
         compiler::native_export_unit_with_policy(linked,entry,if extended {Some(&mut policy)} else {None})
     };
-    let compiler = build(compiler_source_recipes(),COMPILER_DEPS,"pipeline","compile_pipeline",
-        "compile_pipeline.bina",&[])?;
-    let machine = build(emitter_source_recipes(),EMITTER_DEPS,"controller","emit_stage",
-        "native_emitter_dispatch.bina",&[
-            ("output","package_writer.bina"),("header","macho_header.bina"),
-            ("sign","macho_signature.bina"),("hash","sha256.bina"),("ranges","package_ranges.bina"),
-        ])?;
-    Ok((compiler,machine))
+    let build_target = |target| match target {
+        PairedTarget::Compiler => build(compiler_source_recipes(),COMPILER_DEPS,"pipeline","compile_pipeline",
+            "compile_pipeline.bina",&[]),
+        PairedTarget::Emitter => build(emitter_source_recipes(),EMITTER_DEPS,"controller","emit_stage",
+            "native_emitter_dispatch.bina",&[
+                ("output","package_writer.bina"),("header","macho_header.bina"),
+                ("sign","macho_signature.bina"),("hash","sha256.bina"),("ranges","package_ranges.bina"),
+            ]),
+    };
+    let [first, second] = order;
+    Ok([(first, build_target(first)?), (second, build_target(second)?)])
 }
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -1296,16 +1328,24 @@ fn rebuild_standalone_toolchain_with_policy(
         }
         let mut emitter =
             crate::native_compiler::StandaloneEmitter::open(previous_emitter, scratch)?;
-        let (compiler_unit, emitter_unit) =
-            rebuild_fresh_pair(sources, previous_compiler, scratch, &emitter, require_native_link)?;
-        let compiler = emitter.emit_executable(&compiler_unit, "compile_pipeline")?;
-        let machine = emitter.emit_executable(&emitter_unit, "emit_stage")?;
+        let order = checked_paired_order(emitter.paired_rebuild_order()?)?;
+        let units = rebuild_fresh_pair(
+            sources, previous_compiler, scratch, &emitter, require_native_link, order,
+        )?;
+        let mut images = Vec::with_capacity(units.len());
+        for (target, unit) in units {
+            let (file, entry) = match target {
+                PairedTarget::Compiler => ("compiler.native", "compile_pipeline"),
+                PairedTarget::Emitter => ("emitter.native", "emit_stage"),
+            };
+            images.push((file, emitter.emit_executable(&unit, entry)?));
+        }
         fs::create_dir(output).map_err(|e| e.to_string())?;
         let publish = || -> R<()> {
-            packages::write_new_executable(&output.join("compiler.native"), &compiler)
-                .map_err(|e| e.to_string())?;
-            packages::write_new_executable(&output.join("emitter.native"), &machine)
-                .map_err(|e| e.to_string())?;
+            for (file, image) in images {
+                packages::write_new_executable(&output.join(file), &image)
+                    .map_err(|e| e.to_string())?;
+            }
             Ok(())
         };
         if let Err(e) = publish() {

@@ -2141,3 +2141,12 @@ constants. The wrapper still rejects zero or more than eight parameters,
 non-Bytes parameters and non-Bytes results; older emitter protocols derive
 the same signature from checked IR. This does not move the build order or
 filesystem publication out of the host.
+
+For a paired rebuild the preceding Bina emitter now returns the order of the
+two independent targets in two trailing bytes of its BEMIT14 descriptor. It chooses
+emitter then compiler; both consume the previous generation. The host checks
+that the reply orders both targets exactly once and follows it for rebuilding
+and emitting the images. Earlier emitters can still use the old
+compiler-first order if the descriptor has no order bytes. There is no second
+source manifest. The host still maps the two target IDs to checked recipes,
+performs file and process operations, and publishes validated outputs.

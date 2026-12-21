@@ -1003,13 +1003,21 @@ impl StandaloneEmitter {
         Ok(())
     }
 
-    fn protocol(&self) -> R<&[u8]> {
+    fn protocol_descriptor(&self) -> R<&[u8]> {
         self.check_identity()?;
         if let Some(version) = self.protocol_version.get() { return Ok(version); }
         let version = self.invoke([6, 0, 0], &[])?;
         self.check_identity()?;
         self.protocol_version.set(version).map_err(|_| "standalone emitter protocol already read".to_string())?;
         self.protocol_version.get().map(Vec::as_slice).ok_or("missing standalone protocol".into())
+    }
+
+    fn protocol(&self) -> R<&[u8]> {
+        let descriptor = self.protocol_descriptor()?;
+        if descriptor.len() == b"BEMIT14".len() + 2 && descriptor.starts_with(b"BEMIT14") {
+            return Ok(b"BEMIT14");
+        }
+        Ok(descriptor)
     }
 
     fn invoke(&self, op: [u8; 3], args: &[&[u8]]) -> R<Vec<u8>> {
@@ -1023,6 +1031,11 @@ impl StandaloneEmitter {
             frame.extend_from_slice(data);
         }
         call_standalone(&self.path, &self.scratch, &frame)
+    }
+
+    pub(crate) fn paired_rebuild_order(&self) -> R<&[u8]> {
+        let descriptor = self.protocol_descriptor()?;
+        Ok(descriptor.strip_prefix(b"BEMIT14").unwrap_or_default())
     }
 
     pub(crate) fn supports_raw_link(&self) -> R<bool> {

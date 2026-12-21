@@ -51,21 +51,46 @@ fn without_main(text: &str) -> R<&str> {
         .ok_or_else(|| "lexer component lacks its sample main".into())
 }
 
-pub fn compiler_sources(dir: &Path) -> R<Vec<(&'static str, String)>> {
-    let chars = source(&dir.join("lexer_chars.bina"))?;
-    let utf8 = source(&dir.join("utf8.bina"))?;
-    let tokens = source(&dir.join("lexer_tokens.bina"))?;
-    let lexer = format!(
-        "{}\n{}\n{}",
-        without_main(&chars)?,
-        without_main(&utf8)?,
-        tokens
-    );
-    let mut sources = vec![("lexer", lexer)];
-    for &(name, file) in MODULES {
-        sources.push((name, source(&dir.join(file))?));
+#[derive(Clone, Copy)]
+enum SourceRecipe {
+    File(&'static str),
+    Lexer,
+}
+
+impl SourceRecipe {
+    fn load(self, dir: &Path) -> R<String> {
+        match self {
+            Self::File(file) => source(&dir.join(file)),
+            Self::Lexer => {
+                let chars = source(&dir.join("lexer_chars.bina"))?;
+                let utf8 = source(&dir.join("utf8.bina"))?;
+                let tokens = source(&dir.join("lexer_tokens.bina"))?;
+                Ok(format!("{}\n{}\n{}", without_main(&chars)?, without_main(&utf8)?, tokens))
+            }
+        }
     }
-    Ok(sources)
+}
+
+type SourceRecipes = Vec<(&'static str, SourceRecipe)>;
+
+fn compiler_source_recipes() -> SourceRecipes {
+    core::iter::once(("lexer", SourceRecipe::Lexer))
+        .chain(MODULES.iter().map(|&(name, file)| (name, SourceRecipe::File(file))))
+        .collect()
+}
+
+fn load_sources(
+    dir: &Path,
+    recipes: SourceRecipes,
+    should_load: impl Fn(&str) -> bool,
+) -> R<Vec<(&'static str, String)>> {
+    recipes.into_iter().filter(|(name, _)| should_load(name))
+        .map(|(name, recipe)| Ok((name, recipe.load(dir)?)))
+        .collect()
+}
+
+pub fn compiler_sources(dir: &Path) -> R<Vec<(&'static str, String)>> {
+    load_sources(dir, compiler_source_recipes(), |_| true)
 }
 
 /// Only the seed operation can invoke the Rust reference compiler.
@@ -116,18 +141,21 @@ pub fn build_compiler(sources: &Path, dest: &Path, mode: BootstrapMode<'_>) -> R
 
 const EMITTER_DEPS: &str = "root app driver\ndep driver body body\ndep driver mem mem\ndep driver abi abi\ndep abi body body\ndep body scan scan\ndep body mem mem\n";
 
-fn emitter_sources(dir: &Path) -> R<Vec<(&'static str, String)>> {
-    let modules = [
+fn emitter_source_recipes() -> SourceRecipes {
+    [
         ("mem", "native_arm64_bytes.bina"),
         ("scan", "native_arm64_scan.bina"),
         ("body", "native_arm64_body.bina"),
         ("abi", "native_arm64_abi.bina"),
         ("driver", "native_arm64.bina"),
-    ];
-    modules
-        .iter()
-        .map(|(name, file)| Ok((*name, source(&dir.join(file))?)))
-        .collect()
+    ]
+    .into_iter()
+    .map(|(name, file)| (name, SourceRecipe::File(file)))
+    .collect()
+}
+
+fn emitter_sources(dir: &Path) -> R<Vec<(&'static str, String)>> {
+    load_sources(dir, emitter_source_recipes(), |_| true)
 }
 
 /// Construct a persisted ARM64 emitter distribution using a checked Bina
@@ -982,6 +1010,36 @@ mod fresh_module_tests {
         Ok(())
     }
 
+    #[test]
+    fn unselected_sources_are_not_opened_before_native_compile() -> R<()> {
+        let root = std::env::temp_dir();
+        let temp = crate::native_compiler::Scratch::new(&root)?;
+        fs::write(temp.0.join("selected.bina"), "fn main()->Int{42}").map_err(|e| e.to_string())?;
+        let recipes = vec![
+            ("unused", SourceRecipe::File("intentionally-missing.bina")),
+            ("unused_lexer", SourceRecipe::Lexer),
+            ("selected", SourceRecipe::File("selected.bina")),
+        ];
+        let loaded = load_sources(&temp.0, recipes.clone(), |name| name=="selected")?;
+        assert_eq!(loaded,[("selected","fn main()->Int{42}".into())]);
+        assert!(load_sources(&temp.0,recipes,|_|true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn lexer_source_recipe_preserves_real_line_breaks() -> R<()> {
+        let temp = crate::native_compiler::Scratch::new(&std::env::temp_dir())?;
+        for (file,content) in [
+            ("lexer_chars.bina", "chars\nfn main()->Int{0}"),
+            ("utf8.bina", "utf8\nfn main()->Int{0}"),
+            ("lexer_tokens.bina", "tokens"),
+        ] {
+            fs::write(temp.0.join(file),content).map_err(|e|e.to_string())?;
+        }
+        assert_eq!(SourceRecipe::Lexer.load(&temp.0)?,"chars\nutf8\ntokens");
+        Ok(())
+    }
+
     fn fixture() -> R<BTreeMap<String,compiler::Program>> {
         [
             ("pipeline","import driver.answer()->Int; pub fn run()->Int{driver.answer()} fn main()->Int{0}"),
@@ -1070,7 +1128,7 @@ fn rebuild_fresh_pair(
         } else { expected_symbols };
         Ok((checked,aliases,symbols,bytes))
     };
-    let build = |modules: Vec<(&str,String)>, deps: &str, root: &str, entry: &str,
+    let build = |modules: SourceRecipes, deps: &str, root: &str, entry: &str,
                  filename: &str, extras: &[(&str,&str)]| -> R<Vec<u8>> {
         let mut programs = BTreeMap::new();
         let mut aliases = BTreeMap::new();
@@ -1108,8 +1166,8 @@ fn rebuild_fresh_pair(
             packages.insert(name,bytes);
             Ok(())
         };
-        for (name,code) in modules {
-            if planned.contains(name) { add(name.to_owned(),&code)?; }
+        for (name,code) in load_sources(sources, modules, |name| planned.contains(name))? {
+            add(name.to_owned(),&code)?;
         }
         for ((_,file),(_,name)) in extras.iter().zip(targets) {
             if planned.contains(&name) { add(name,&source(&sources.join(file))?)?; }
@@ -1129,9 +1187,9 @@ fn rebuild_fresh_pair(
         };
         compiler::native_export_unit_with_policy(linked,entry,if extended {Some(&mut policy)} else {None})
     };
-    let compiler = build(compiler_sources(sources)?,COMPILER_DEPS,"pipeline","compile_pipeline",
+    let compiler = build(compiler_source_recipes(),COMPILER_DEPS,"pipeline","compile_pipeline",
         "compile_pipeline.bina",&[])?;
-    let machine = build(emitter_sources(sources)?,EMITTER_DEPS,"controller","emit_stage",
+    let machine = build(emitter_source_recipes(),EMITTER_DEPS,"controller","emit_stage",
         "native_emitter_dispatch.bina",&[
             ("output","package_writer.bina"),("header","macho_header.bina"),
             ("sign","macho_signature.bina"),("hash","sha256.bina"),("ranges","package_ranges.bina"),

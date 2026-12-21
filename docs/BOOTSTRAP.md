@@ -2114,3 +2114,9 @@ selection and then verifies the compiled modules' actual imports, so an
 incomplete plan cannot silently omit a dependency. Older emitters still
 compile every listed source. This moves module selection, not file I/O or
 process execution, to Bina.
+
+Source recipes are enumerated without opening files. The current native
+plan limits which recipes the host reads and compiles, including the
+multi-file lexer recipe. A deliberately missing unused recipe is covered
+by a regression check. Seed builds and legacy emitters retain eager
+selection; the host still performs the necessary bounded reads.

@@ -1040,7 +1040,13 @@ fn call_standalone_with_input(
     path: &Path, scratch: &Scratch, stdin: Stdio, frame: Option<&[u8]>,
     args: &[&std::ffi::OsStr],
 ) -> R<Vec<u8>> {
-    const MAX_OUTPUT: usize = 65536;
+    call_standalone_with_limited_output(path, scratch, stdin, frame, args, 65_536)
+}
+
+fn call_standalone_with_limited_output(
+    path: &Path, scratch: &Scratch, stdin: Stdio, frame: Option<&[u8]>,
+    args: &[&std::ffi::OsStr], max_output: usize,
+) -> R<Vec<u8>> {
     let mut command = Command::new(path);
     command.args(args);
     let mut child = command
@@ -1075,8 +1081,8 @@ fn call_standalone_with_input(
             }
         } else { None };
         let mut result = Vec::new();
-        let read = output.take((MAX_OUTPUT + 1) as u64).read_to_end(&mut result);
-        if read.is_err() || result.len() > MAX_OUTPUT {
+        let read = output.take((max_output + 1) as u64).read_to_end(&mut result);
+        if read.is_err() || result.len() > max_output {
             let _ = child.kill();
             let _ = child.wait();
             if let Some(sender) = sender { let _ = sender.join(); }
@@ -1224,7 +1230,7 @@ impl Drop for ResidentStage {
 pub(crate) fn native_stage_abi(path: &Path) -> R<u8> {
     use std::io::{Seek, SeekFrom};
     let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
-    for (offset, expected, abi) in [(2032, b"BINASR03", 3), (1920, b"BINASR02", 2), (1480, b"BINASR01", 1)] {
+    for (offset, expected, abi) in [(2976, b"BINASR04", 4), (2032, b"BINASR03", 3), (1920, b"BINASR02", 2), (1480, b"BINASR01", 1)] {
         file.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
         let mut marker = [0; 8];
         match file.read_exact(&mut marker) {
@@ -1390,6 +1396,20 @@ impl StandaloneEmitter {
         if !(1..=8).contains(&arity) || code.len() < 4 || code.len() > 524288 || code.len() % 4 != 0 {
             return Err("invalid executable machine code".into());
         }
+        if native_stage_abi(&self.path)? >= 4 && self.protocol_descriptor()?.starts_with(b"BEMIT17") {
+            let mut request = Vec::with_capacity(8 + code.len());
+            request.extend_from_slice(&(code.len() as u32).to_le_bytes());
+            request.extend_from_slice(&u32::from(arity).to_le_bytes());
+            request.extend_from_slice(&code);
+            let image = call_standalone_with_limited_output(
+                &self.path, &self.scratch, Stdio::piped(), Some(&request),
+                &[std::ffi::OsStr::new("package-machine")], 540_672 + 4_352,
+            )?;
+            if !image.starts_with(&[0xcf, 0xfa, 0xed, 0xfe]) {
+                return Err("native packaging did not produce a Mach-O image".into());
+            }
+            return Ok(image);
+        }
         let frame = self.invoke([13, arity, 0], &[&(code.len() as u32).to_le_bytes()])?;
         let prefix_len = match (arity, frame.len()) {
             (1, 1264) => 1256, // Legacy stdin-only compiler.
@@ -1404,6 +1424,7 @@ impl StandaloneEmitter {
             (2..=8, 1504) => 1496, // Resident-capable stage.
             (2..=8, 1944) => 1936, // Native phase supervisor.
             (2..=8, 2056) => 2048, // Native supervisor and atomic publication.
+            (2..=8, 3000) => 2992, // Native executable packaging.
             _ => return Err("invalid native executable layout".into()),
         };
         let text_size = u32::from_le_bytes(frame[..4].try_into().unwrap()) as usize;

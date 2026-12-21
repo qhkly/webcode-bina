@@ -358,6 +358,27 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         drop(input);
         assert!(child.wait().unwrap().success());
     }
+    {
+        let package = |declared: u32, arity: u32, body: &[u8]| {
+            let mut child = Command::new(&emitter).arg("package-machine").env_clear()
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let mut frame = declared.to_le_bytes().to_vec();
+            frame.extend_from_slice(&arity.to_le_bytes());
+            frame.extend_from_slice(body);
+            let sent = child.stdin.take().unwrap().write_all(&frame);
+            let out = child.wait_with_output().unwrap();
+            if out.status.success() { sent.unwrap(); }
+            out
+        };
+        let instruction = [0xc0, 0x03, 0x5f, 0xd6];
+        let image = package(4, 1, &instruction);
+        assert!(image.status.success());
+        assert_eq!(&image.stdout[..4], &[0xcf, 0xfa, 0xed, 0xfe]);
+        assert_eq!(image.stdout.len(), 16640);
+        assert!(!package(5, 1, &instruction).status.success());
+        assert!(!package(8, 1, &instruction).status.success());
+        assert!(!package(4, 0, &instruction).status.success());
+    }
     // Exercise the new protocol directly, independently of the host adapter.
     let invoke = |op: [u8; 3], args: &[&[u8]]| {
         let mut child = Command::new(&emitter)

@@ -2301,3 +2301,12 @@ after four distinct operations. It stops immediately on worker failure. With an 
 The strict rebuild CLI selects that path for capable emitters and retains
 the old strict loop for compatibility. The worker currently performs the underlying effects in Rust; the native
 supervisor owns the outer loop but this is not yet Rust-free self-hosting.
+
+A capable native emitter also supports `package-machine`: stdin contains
+a little-endian 32-bit machine-code length and arity, followed by exactly
+that many instruction bytes. A successful reply is the completed Mach-O
+image. The native stage chooses its layout, consumes code one page at a
+time, gets each standard page digest from the existing Bina operations,
+and emits the ad-hoc signature. The adapter discards replies from failed
+processes; the native phase worker still links and lowers the checked IR
+before packaging, and the existing staging rules still protect publication.

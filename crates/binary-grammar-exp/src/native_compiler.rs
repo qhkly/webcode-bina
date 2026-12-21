@@ -942,17 +942,36 @@ pub(crate) fn compile_standalone_source_path(
 
 // Only trusted generated compiler images are accepted by the rebuild CLI.
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-pub(crate) fn standalone_supports_executable_write(path: &Path) -> R<bool> {
+pub(crate) fn standalone_output_abi(path: &Path) -> R<u8> {
     use std::io::{Seek, SeekFrom};
-    if !standalone_supports_source_path(path)? { return Ok(false); }
+    if !standalone_supports_source_path(path)? { return Ok(0); }
     let mut executable = fs::File::open(path).map_err(|e| e.to_string())?;
-    executable.seek(SeekFrom::Start(1720)).map_err(|e| e.to_string())?;
-    let mut marker = [0; 8];
-    match executable.read_exact(&mut marker) {
-        Ok(()) => Ok(&marker == b"BINAWR01"),
-        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
-        Err(error) => Err(error.to_string()),
+    for (offset, expected, abi) in [(1784, b"BINAWR02", 2), (1720, b"BINAWR01", 1)] {
+        executable.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+        let mut marker = [0; 8];
+        match executable.read_exact(&mut marker) {
+            Ok(()) if &marker == expected => return Ok(abi),
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => (),
+            Err(error) => return Err(error.to_string()),
+        }
     }
+    Ok(0)
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub(crate) fn publish_standalone_directory(
+    compiler: &Path, scratch: &Scratch, staged: &Path, destination: &Path,
+) -> R<()> {
+    use std::ffi::OsStr;
+    let staged = std::path::absolute(staged).map_err(|e| e.to_string())?;
+    let destination = std::path::absolute(destination).map_err(|e| e.to_string())?;
+    let out = call_standalone_with_input(
+        compiler, scratch, Stdio::null(), None,
+        &[OsStr::new("publish-pair"), staged.as_os_str(), destination.as_os_str()],
+    )?;
+    if !out.is_empty() { return Err("unexpected native publisher output".into()); }
+    Ok(())
 }
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -1263,6 +1282,7 @@ impl StandaloneEmitter {
             (1, 1444) => 1436, // Compiler with explicit native handoff.
             (1, 1560) => 1552, // Compiler with explicit package output.
             (1, 1736) => 1728, // Compiler with native executable writing.
+            (1, 1800) => 1792, // Compiler with native paired publication.
             (2..=8, 1352) => 1344,
             _ => return Err("invalid native executable layout".into()),
         };

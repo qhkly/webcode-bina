@@ -2219,9 +2219,11 @@ The ARM64 macOS paired rebuild can ask the previous generated compiler to
 write each finished Mach-O executable directly into a private staging
 directory. The writer reads a bounded (1 MiB) stream, requires Mach-O magic,
 creates the destination exclusively with owner-only executable permissions,
-and writes no file for invalid or oversized input. The host synchronizes the
-staged files and publishes the pair with one no-replace directory rename.
+and writes no file for invalid or oversized input. The host synchronizes the staged files and asks a supported previous
+compiler to publish them with one no-replace directory rename.
 Older trusted compilers without the writer marker keep the previous host
 writer; a failure from a supported native writer is never retried in Rust.
-The host still launches processes, assembles the final executable image and
-coordinates publication; this is not a host-free rebuild.
+The intermediate writer ABI continues to use the legacy host rename; the
+newer ABI invokes the native rename and never retries it in the host. The
+host still launches processes, assembles the final executable image and
+coordinates staging and synchronization; this is not a host-free rebuild.

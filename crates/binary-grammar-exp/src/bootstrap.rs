@@ -1394,6 +1394,7 @@ fn publish_standalone_pair(
     output: &Path,
     images: Vec<(&str, Vec<u8>)>,
     mut write: impl FnMut(&Path, &[u8]) -> R<()>,
+    publish: impl FnOnce(&Path, &Path) -> R<()>,
 ) -> R<()> {
     let parent = output.parent().filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
@@ -1403,12 +1404,17 @@ fn publish_standalone_pair(
     for (file, image) in images {
         write(&pair.join(file), &image)?;
     }
-    rustix::fs::renameat_with(
-        rustix::fs::CWD, &pair, rustix::fs::CWD, output,
-        rustix::fs::RenameFlags::NOREPLACE,
-    ).map_err(|e| e.to_string())?;
+    publish(&pair, output)?;
     fs::File::open(parent).and_then(|dir| dir.sync_all())
         .map_err(|e| format!("toolchain published but directory sync failed: {e}"))
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn publish_standalone_directory_legacy(staged: &Path, destination: &Path) -> R<()> {
+    rustix::fs::renameat_with(
+        rustix::fs::CWD, staged, rustix::fs::CWD, destination,
+        rustix::fs::RenameFlags::NOREPLACE,
+    ).map_err(|e| e.to_string())
 }
 
 #[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
@@ -1419,15 +1425,15 @@ fn paired_publication_keeps_existing_output_and_hides_partial_writes() -> R<()> 
     let images = || vec![("compiler.native", vec![1]), ("emitter.native", vec![2])];
     let write = |dest: &Path, image: &[u8]| packages::write_new_executable(dest, image).map_err(|e| e.to_string());
     let broken = vec![("compiler.native", vec![1]), ("compiler.native", vec![2])];
-    assert!(publish_standalone_pair(&output, broken, write).is_err());
+    assert!(publish_standalone_pair(&output, broken, write, publish_standalone_directory_legacy).is_err());
     assert!(!output.exists());
     assert_eq!(fs::read_dir(&temp.0).map_err(|e| e.to_string())?.count(), 0);
-    publish_standalone_pair(&output, images(), write)?;
+    publish_standalone_pair(&output, images(), write, publish_standalone_directory_legacy)?;
     assert_eq!(fs::read(output.join("compiler.native")).unwrap(), [1]);
     assert_eq!(fs::read(output.join("emitter.native")).unwrap(), [2]);
     let existing = temp.0.join("existing");
     fs::create_dir(&existing).unwrap();
-    assert!(publish_standalone_pair(&existing, images(), write).is_err());
+    assert!(publish_standalone_pair(&existing, images(), write, publish_standalone_directory_legacy).is_err());
     assert_eq!(fs::read_dir(existing).unwrap().count(), 0);
     Ok(())
 }
@@ -1486,12 +1492,18 @@ fn rebuild_standalone_toolchain_with_policy(
         if resume_native && emitter.resume_paired_rebuild(&completed)?.is_some() {
             return Err("native rebuild did not finish after four phases".into());
         }
-        let native_write = crate::native_compiler::standalone_supports_executable_write(&previous)?;
+        let output_abi = crate::native_compiler::standalone_output_abi(&previous)?;
         publish_standalone_pair(output, images, |dest, image| {
-            if native_write {
+            if output_abi >= 1 {
                 crate::native_compiler::write_standalone_executable(&previous, &temp, dest, image)
             } else {
                 packages::write_new_executable(dest, image).map_err(|e| e.to_string())
+            }
+        }, |staged, dest| {
+            if output_abi >= 2 {
+                crate::native_compiler::publish_standalone_directory(&previous, &temp, staged, dest)
+            } else {
+                publish_standalone_directory_legacy(staged, dest)
             }
         })
     }

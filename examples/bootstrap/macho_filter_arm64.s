@@ -136,14 +136,23 @@ Lhandoff:
   ldr x9, [x1, #8]
   ldrb w11, [x9]
   cmp w11, #119
-  b.eq Lraw_flag_start
+  adr x10, Lraw_flag
+  mov w13, #1
+  b.eq Lflag
+  cmp w11, #112
+  adr x10, Lpublish_flag
+  mov w13, #2
+  b.eq Lflag
   adr x10, Lhandoff_flag
+  mov w13, #0
 Lflag:
   ldrb w11, [x9], #1
   ldrb w12, [x10], #1
   cmp w11, w12
   b.ne Lfail
   cbnz w12, Lflag
+  tbnz w13, #1, Lpublish
+  cbnz w13, Lraw
   add x1, x1, #16
   ldr x0, [x1]
   sub sp, sp, #16
@@ -152,14 +161,18 @@ Lflag:
   mov x16, #59
   svc #0x80
   b Lfail
-Lraw_flag_start:
-  adr x10, Lraw_flag
-Lraw_flag_check:
-  ldrb w11, [x9], #1
-  ldrb w12, [x10], #1
-  cmp w11, w12
-  b.ne Lfail
-  cbnz w12, Lraw_flag_check
+Lpublish:
+  // renameatx_np(AT_FDCWD, staged, AT_FDCWD, output, RENAME_EXCL).
+  ldr x3, [x1, #24]
+  ldr x1, [x1, #16]
+  mov x0, #-2
+  mov x2, x0
+  mov x4, #4
+  mov x16, #488
+  svc #0x80
+  b.cc Lsuccess
+  b Lfail
+Lraw:
   ldr x28, [x1, #24]
   sub sp, sp, #257, lsl #12
   mov x19, sp
@@ -197,5 +210,8 @@ Lraw_flag:
 Lhandoff_flag:
   .asciz "--handoff-compiler"
   .p2align 2
-  .ascii "BINAWR01"
+Lpublish_flag:
+  .asciz "publish-pair"
+  .p2align 2
+  .ascii "BINAWR02"
 Lbody:

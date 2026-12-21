@@ -227,7 +227,7 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     assert!(!rejected_output.exists());
     // The paired rebuild recognizes this marker and must use the native
     // writer for the second and third generations, not the legacy writer.
-    assert_eq!(&expected_compiler[1720..1728], b"BINAWR01");
+    assert_eq!(&expected_compiler[1784..1792], b"BINAWR02");
     let write_executable = |bytes: &[u8], dest: &Path| {
         let mut child = Command::new(&compiler)
             .args(["write-executable", "-"]).arg(dest).env_clear()
@@ -250,6 +250,23 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     oversized.resize((1 << 20) + 1, 0);
     assert!(!write_executable(&oversized, &rejected_executable).status.success());
     assert!(!rejected_executable.exists());
+    let staged = root.join("staged-pair");
+    let existing = root.join("existing-pair");
+    let published = root.join("published-pair");
+    fs::create_dir(&staged).unwrap();
+    fs::create_dir(&existing).unwrap();
+    fs::write(staged.join("compiler.native"), &expected_compiler).unwrap();
+    fs::write(staged.join("emitter.native"), &expected_emitter).unwrap();
+    let publish = |target: &Path| Command::new(&compiler)
+        .arg("publish-pair").arg(&staged).arg(target)
+        .env_clear().current_dir(&third).stdin(Stdio::null()).output().unwrap();
+    assert!(!publish(&existing).status.success());
+    assert_eq!(fs::read_dir(&existing).unwrap().count(), 0);
+    assert!(staged.exists());
+    assert!(publish(&published).status.success());
+    assert!(!staged.exists());
+    assert_eq!(fs::read(published.join("compiler.native")).unwrap(), expected_compiler);
+    assert_eq!(fs::read(published.join("emitter.native")).unwrap(), expected_emitter);
     let handoff = |flag: &str, next: &Path| {
         Command::new(&compiler).arg(flag).arg(next).arg(&source_path)
             .env_clear().current_dir(&third).stdin(Stdio::null()).output().unwrap()
@@ -317,8 +334,8 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     assert_eq!(state, sha2::Sha256::digest(&page).to_vec());
     assert!(invoke([15,0,0], &[&state,&[0;65]]).is_empty());
     let layout = invoke([13,1,0], &[&4u32.to_le_bytes()]);
-    assert_eq!(layout.len(), 8 + 1728);
-    assert_eq!(&layout[layout.len() - 8..], b"BINAWR01");
+    assert_eq!(layout.len(), 8 + 1792);
+    assert_eq!(&layout[layout.len() - 8..], b"BINAWR02");
     assert_eq!(&layout[..4], &16384u32.to_le_bytes());
     assert_eq!(&layout[4..8], &256u32.to_le_bytes());
     assert!(invoke([13,0,0], &[&4u32.to_le_bytes()]).is_empty());

@@ -1172,7 +1172,70 @@ printf BEMIT14
 }
 
 #[cfg(target_os = "macos")]
+struct ResidentStage {
+    child: Child,
+    input: ChildStdin,
+    output: ChildStdout,
+    failed: bool,
+}
+
+#[cfg(target_os = "macos")]
+impl ResidentStage {
+    fn open(path: &Path, scratch: &Scratch) -> R<Self> {
+        let mut child = Command::new(path)
+            .arg("session").env_clear().current_dir(&scratch.0)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+            .spawn().map_err(|e| e.to_string())?;
+        let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("missing resident emitter pipes".into());
+        };
+        Ok(Self { child, input, output, failed: false })
+    }
+
+    fn request(&mut self, frame: &[u8]) -> R<Vec<u8>> {
+        if self.failed { return Err("resident emitter is unavailable".into()); }
+        let result = (|| -> R<Vec<u8>> {
+            self.input.write_all(&[1]).and_then(|_| self.input.write_all(frame))
+                .map_err(|e| format!("resident emitter request: {e}"))?;
+            let mut header = [0; 8];
+            self.output.read_exact(&mut header).map_err(|e| format!("resident emitter reply: {e}"))?;
+            let len = u64::from_le_bytes(header);
+            if len > 65_536 { return Err("invalid resident emitter reply size".into()); }
+            let mut output = vec![0; len as usize];
+            self.output.read_exact(&mut output).map_err(|e| format!("resident emitter payload: {e}"))?;
+            Ok(output)
+        })();
+        if result.is_err() { self.failed = true; }
+        result
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for ResidentStage {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn supports_resident_stage(path: &Path) -> R<bool> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+    file.seek(SeekFrom::Start(1480)).map_err(|e| e.to_string())?;
+    let mut marker = [0; 8];
+    match file.read_exact(&mut marker) {
+        Ok(()) => Ok(&marker == b"BINASR01"),
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) struct StandaloneEmitter {
+    resident: Option<std::cell::RefCell<ResidentStage>>,
     path: PathBuf,
     scratch: Scratch,
     identity: (u64, u64, u64, i64, i64, i64, i64),
@@ -1183,12 +1246,12 @@ pub(crate) struct StandaloneEmitter {
 impl StandaloneEmitter {
     pub(crate) fn open(path: &Path, scratch_parent: &Path) -> R<Self> {
         let path = fs::canonicalize(path).map_err(|e| e.to_string())?;
-        Ok(Self {
-            identity: Self::identity_of(&path)?,
-            path,
-            scratch: Scratch::new(scratch_parent)?,
-            protocol_version: std::cell::OnceCell::new(),
-        })
+        let identity = Self::identity_of(&path)?;
+        let scratch = Scratch::new(scratch_parent)?;
+        let resident = if supports_resident_stage(&path)? {
+            Some(std::cell::RefCell::new(ResidentStage::open(&path, &scratch)?))
+        } else { None };
+        Ok(Self { resident, identity, path, scratch, protocol_version: std::cell::OnceCell::new() })
     }
 
     fn identity_of(path: &Path) -> R<(u64, u64, u64, i64, i64, i64, i64)> {
@@ -1230,10 +1293,15 @@ impl StandaloneEmitter {
         frame.extend_from_slice(&op);
         for i in 0..4 {
             let data = args.get(i).copied().unwrap_or(&[]);
+            if data.len() > 65_536 { return Err("standalone emitter request field exceeds limit".into()); }
             frame.extend_from_slice(&(data.len() as u64).to_le_bytes());
             frame.extend_from_slice(data);
         }
-        call_standalone(&self.path, &self.scratch, &frame)
+        if let Some(resident) = &self.resident {
+            resident.borrow_mut().request(&frame)
+        } else {
+            call_standalone(&self.path, &self.scratch, &frame)
+        }
     }
 
     pub(crate) fn paired_rebuild_plan(&self) -> R<&[u8]> {
@@ -1328,7 +1396,8 @@ impl StandaloneEmitter {
             (1, 1800) => 1792, // Compiler with native paired publication.
             (1, 1960) => 1952, // Compiler with native child wait.
             (1, 2012) => 2004, // Compiler with native batch compilation.
-            (2..=8, 1352) => 1344,
+            (2..=8, 1352) => 1344, // Legacy single-request stage.
+            (2..=8, 1504) => 1496, // Resident-capable stage.
             _ => return Err("invalid native executable layout".into()),
         };
         let text_size = u32::from_le_bytes(frame[..4].try_into().unwrap()) as usize;

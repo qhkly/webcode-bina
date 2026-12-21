@@ -2275,3 +2275,11 @@ shared hash setup, this reduces the per-page requests from 18 to 9 without
 altering the executable bytes or the standard digest. The native regression
 compares a complete digest with the reference and rebuilds both executables.
 Rust still advances the page requests and assembles the final file.
+
+New macOS ARM64 stage executables support a resident session as an alternative
+to the original one-request command. The caller starts the emitter once, sends
+a bounded request at a time, and reads a length-prefixed reply. EOF between
+requests ends the session cleanly; malformed or truncated requests fail closed.
+The paired rebuild uses this mode when the trusted emitter carries the session
+marker. Older emitters still use one process per request. Rust still starts the
+emitter once and coordinates the other rebuild effects.

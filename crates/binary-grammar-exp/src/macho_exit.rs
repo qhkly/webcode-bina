@@ -285,7 +285,7 @@ fn from_image_with_policy(
             232,
         )
     } else if *arity >= 2 && *result == 2 && types[..*arity as usize].iter().all(|&t| t == 2) {
-        ("executable_stage_text_size", "executable_stage_prefix", 320)
+        ("executable_stage_text_size", "executable_stage_prefix", 472)
     } else if *arity != 0 {
         return Err("executable requires a zero-argument export or Bytes -> Bytes filter".into());
     } else if *result == 2 {
@@ -313,7 +313,8 @@ fn from_image_with_policy(
         Val::Bytes(bytes)
             if bytes.as_slice().len() == ENTRY_OFFSET + stub_len
                 || (prefix_export == "executable_filter_prefix"
-                    && matches!(bytes.as_slice().len().checked_sub(ENTRY_OFFSET), Some(324 | 412 | 528 | 704 | 768 | 928 | 980))) =>
+                    && matches!(bytes.as_slice().len().checked_sub(ENTRY_OFFSET), Some(324 | 412 | 528 | 704 | 768 | 928 | 980)))
+                || (prefix_export == "executable_stage_prefix" && bytes.as_slice().len() == ENTRY_OFFSET + 320) =>
         {
             bytes.as_slice().to_vec()
         }

@@ -332,6 +332,32 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     assert!(!run_file(&source_path).status.success());
     let bpk = root.join("sample.bpk");
     fs::write(&bpk, result.stdout).unwrap();
+    {
+        use std::io::Read;
+        let mut child = Command::new(&emitter).arg("session").env_clear()
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut output = child.stdout.take().unwrap();
+        for (op, expected) in [
+            (6, b"BEMIT17\x02\x04\x01\x03".as_slice()),
+            (255, b"".as_slice()),
+            (6, b"BEMIT17\x02\x04\x01\x03".as_slice()),
+        ] {
+            input.write_all(&[1]).unwrap();
+            input.write_all(&3u64.to_le_bytes()).unwrap();
+            input.write_all(&[op, 0, 0]).unwrap();
+            input.write_all(&[0; 32]).unwrap();
+            let mut header = [0; 8];
+            output.read_exact(&mut header).unwrap();
+            assert_eq!(u64::from_le_bytes(header), expected.len() as u64);
+            let mut data = vec![0; expected.len()];
+            output.read_exact(&mut data).unwrap();
+            assert_eq!(data, expected);
+            assert!(child.try_wait().unwrap().is_none());
+        }
+        drop(input);
+        assert!(child.wait().unwrap().success());
+    }
     // Exercise the new protocol directly, independently of the host adapter.
     let invoke = |op: [u8; 3], args: &[&[u8]]| {
         let mut child = Command::new(&emitter)

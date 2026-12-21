@@ -147,16 +147,19 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     fs::remove_dir_all(&seed).unwrap();
     fs::remove_dir_all(&seed_emitter).unwrap();
     let second = root.join("second");
-    bootstrap::rebuild_standalone_toolchain_native_link(&sources, &compiler, &emitter, &root, &second)?;
+    bootstrap::rebuild_standalone_toolchain_native_plan(&sources, &compiler, &emitter, &root, &second)?;
     fs::remove_dir_all(&first).unwrap();
     let third = root.join("third");
-    bootstrap::rebuild_standalone_toolchain_native_link(
-        &sources,
-        &second.join("compiler.native"),
-        &second.join("emitter.native"),
-        &root,
-        &third,
-    )?;
+    let next = Command::new(env!("CARGO_BIN_EXE_bina"))
+        .args(["bootstrap-standalone-rebuild", "--trust-native"])
+        .arg(&sources)
+        .arg(second.join("compiler.native"))
+        .arg(second.join("emitter.native"))
+        .arg(&root)
+        .arg(&third)
+        .arg("--require-native-plan")
+        .output().unwrap();
+    assert!(next.status.success(), "strict native plan CLI: {}", String::from_utf8_lossy(&next.stderr));
     assert_eq!(
         fs::read(third.join("compiler.native")).unwrap(),
         expected_compiler

@@ -83,13 +83,16 @@ fn cli() -> R<()> {
     }
     if a[0] == "bootstrap-standalone-rebuild" {
         let mut args = a.as_slice();
+        let require_native_plan = args.last().is_some_and(|arg| arg == "--require-native-plan");
         let require_native_link = args.last().is_some_and(|arg| arg == "--require-native-link");
-        if require_native_link { args = &args[..args.len()-1]; }
+        if require_native_link || require_native_plan { args = &args[..args.len()-1]; }
         let [_, trust, sources, compiler, emitter, scratch, output] = args else {
-            return Err("usage: bina bootstrap-standalone-rebuild --trust-native <sources-dir> <compiler-native> <emitter-native> <scratch-dir> <new-directory> [--require-native-link]".into());
+            return Err("usage: bina bootstrap-standalone-rebuild --trust-native <sources-dir> <compiler-native> <emitter-native> <scratch-dir> <new-directory> [--require-native-link|--require-native-plan]".into());
         };
         if trust != "--trust-native" {return Err("only trusted local executables may be run".into());}
-        let rebuild = if require_native_link {
+        let rebuild = if require_native_plan {
+            binary_grammar_exp::bootstrap::rebuild_standalone_toolchain_native_plan
+        } else if require_native_link {
             binary_grammar_exp::bootstrap::rebuild_standalone_toolchain_native_link
         } else {
             binary_grammar_exp::bootstrap::rebuild_standalone_toolchain

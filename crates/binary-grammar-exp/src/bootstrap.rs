@@ -1108,10 +1108,13 @@ enum PairedStep {
 }
 
 #[cfg(any(test, all(target_arch = "aarch64", target_os = "macos")))]
-fn checked_paired_plan(reply: &[u8]) -> R<[PairedStep; 4]> {
+fn checked_paired_plan(reply: &[u8], require_native_plan: bool) -> R<[PairedStep; 4]> {
     use PairedStep::{Emit, Link};
     use PairedTarget::{Compiler, Emitter};
     let steps = match reply {
+        [] | [1, 2] | [2, 1] if require_native_plan => {
+            return Err("native rebuild acceptance requires an explicit four-step Bina plan".into());
+        }
         [] | [1, 2] => [1, 2, 3, 4],
         [2, 1] => [2, 1, 4, 3],
         [a, b, c, d] => [*a, *b, *c, *d],
@@ -1141,11 +1144,14 @@ fn checked_paired_plan(reply: &[u8]) -> R<[PairedStep; 4]> {
 fn native_paired_plan_checks_dependencies_and_compatibility() {
     use PairedStep::{Emit, Link};
     use PairedTarget::{Compiler, Emitter};
-    assert_eq!(checked_paired_plan(&[]).unwrap(), [Link(Compiler), Link(Emitter), Emit(Compiler), Emit(Emitter)]);
-    assert_eq!(checked_paired_plan(&[2, 1]).unwrap(), [Link(Emitter), Link(Compiler), Emit(Emitter), Emit(Compiler)]);
-    assert_eq!(checked_paired_plan(&[2, 4, 1, 3]).unwrap(), [Link(Emitter), Emit(Emitter), Link(Compiler), Emit(Compiler)]);
+    assert_eq!(checked_paired_plan(&[], false).unwrap(), [Link(Compiler), Link(Emitter), Emit(Compiler), Emit(Emitter)]);
+    assert_eq!(checked_paired_plan(&[2, 1], false).unwrap(), [Link(Emitter), Link(Compiler), Emit(Emitter), Emit(Compiler)]);
+    assert_eq!(checked_paired_plan(&[2, 4, 1, 3], true).unwrap(), [Link(Emitter), Emit(Emitter), Link(Compiler), Emit(Compiler)]);
+    for legacy in [&[][..], &[1, 2], &[2, 1]] {
+        assert!(checked_paired_plan(legacy, true).unwrap_err().contains("explicit four-step"));
+    }
     for bad in [&[1][..], &[2, 2], &[4, 2, 1, 3], &[1, 1, 2, 3], &[1, 2, 3, 9]] {
-        assert!(checked_paired_plan(bad).is_err());
+        assert!(checked_paired_plan(bad, true).is_err());
     }
 }
 
@@ -1333,7 +1339,7 @@ pub fn rebuild_standalone_toolchain(
     scratch: &Path,
     output: &Path,
 ) -> R<()> {
-    rebuild_standalone_toolchain_with_policy(sources, previous_compiler, previous_emitter, scratch, output, false)
+    rebuild_standalone_toolchain_with_policy(sources, previous_compiler, previous_emitter, scratch, output, false, false)
 }
 
 /// Acceptance mode: require native link and packaging operations. Rust still
@@ -1345,7 +1351,18 @@ pub fn rebuild_standalone_toolchain_native_link(
     scratch: &Path,
     output: &Path,
 ) -> R<()> {
-    rebuild_standalone_toolchain_with_policy(sources, previous_compiler, previous_emitter, scratch, output, true)
+    rebuild_standalone_toolchain_with_policy(sources, previous_compiler, previous_emitter, scratch, output, true, false)
+}
+
+/// Acceptance mode: require native linking and an explicit native phase plan.
+pub fn rebuild_standalone_toolchain_native_plan(
+    sources: &Path,
+    previous_compiler: &Path,
+    previous_emitter: &Path,
+    scratch: &Path,
+    output: &Path,
+) -> R<()> {
+    rebuild_standalone_toolchain_with_policy(sources, previous_compiler, previous_emitter, scratch, output, true, true)
 }
 
 fn rebuild_standalone_toolchain_with_policy(
@@ -1355,6 +1372,7 @@ fn rebuild_standalone_toolchain_with_policy(
     scratch: &Path,
     output: &Path,
     require_native_link: bool,
+    require_native_plan: bool,
 ) -> R<()> {
     #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     {
@@ -1363,7 +1381,7 @@ fn rebuild_standalone_toolchain_with_policy(
         }
         let mut emitter =
             crate::native_compiler::StandaloneEmitter::open(previous_emitter, scratch)?;
-        let plan = checked_paired_plan(emitter.paired_rebuild_plan()?)?;
+        let plan = checked_paired_plan(emitter.paired_rebuild_plan()?, require_native_plan)?;
         let previous = fs::canonicalize(previous_compiler).map_err(|e| e.to_string())?;
         let temp = crate::native_compiler::Scratch::new(scratch)?;
         let mut units: [Option<Vec<u8>>; 2] = [None, None];
@@ -1412,6 +1430,8 @@ fn rebuild_standalone_toolchain_with_policy(
             previous_emitter,
             scratch,
             output,
+            require_native_link,
+            require_native_plan,
         );
         Err("standalone toolchain requires ARM64 macOS".into())
     }

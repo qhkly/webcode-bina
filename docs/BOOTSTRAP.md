@@ -2187,3 +2187,11 @@ coordinator rejects unknown or repeated steps and emission before linking;
 it publishes only once both images have been checked. Legacy descriptors
 retain their former order. The host still owns process I/O and executes each
 planned action rather than choosing the order.
+
+Use `bootstrap-standalone-rebuild --trust-native ... --require-native-plan`
+to require both native linking and an explicit four-step native phase plan.
+Older target-order descriptors or a missing plan cannot silently pass this
+mode; the ordinary and `--require-native-link` modes retain compatibility.
+The three-generation regression requires the strict plan in both rebuilds,
+including one via the CLI. A passing strict plan does not remove the host's
+remaining process and filesystem effects.

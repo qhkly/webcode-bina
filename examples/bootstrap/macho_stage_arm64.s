@@ -53,8 +53,16 @@ Lemit_arena_flag_check:
   b Lemit_executable_flag_start
 Lscan_window_flag_start:
   mov x27, x1
+  ldr x9, [x1, #8]
+  ldrb w9, [x9]
+  cmp w9, #101
+  b.eq Lemit_disk_flag_start
   mov x28, #8
   adr x10, Lscan_window_flag
+  b Lflag_start
+Lemit_disk_flag_start:
+  adr x10, Lemit_disk_flag
+  mov x28, #9
   b Lflag_start
 Lemit_file_flag_start:
   mov x26, #0
@@ -104,6 +112,8 @@ Lbase_setup:
   b.eq Lplan_setup
   cmp x28, #3
   b.eq Lpackage
+  cmp x28, #9
+  b.eq Lemit_disk
   cmp x28, #4
   b.eq Lemit_machine
   cmp x28, #5
@@ -200,11 +210,14 @@ Lexit:
   svc #0x80
   brk #0
 Lread_exact:
+  mov x0, #0
+Lread_exact_fd:
+  mov x15, x0
   mov x25, x1
   mov x26, x2
 Lread:
   cbz x26, Lreturn
-  mov x0, #0
+  mov x0, x15
   mov x1, x25
   mov x2, x26
   mov x16, #3
@@ -788,6 +801,11 @@ Lpackage_flag:
 
 // One bounded checked package and export name in; signature and machine
 // bytes out. Keep the package and per-function state in separate slots.
+Lemit_disk:
+  add x20, sp, #96, lsl #12
+  ldr x0, [x27, #16]
+  bl Lopen_regular_file
+  str x27, [x20, #120]
 Lemit_machine:
   ldr x9, Larity
   cmp x9, #5
@@ -827,6 +845,8 @@ Lemit_machine:
   bl Lread_exact
   ldr x9, [x20, #80]
   cbnz x9, Lemit_store_root
+  cmp x28, #9
+  b.eq Lfail
   mov x0, #0
   add x1, x20, #136
   mov x2, #1
@@ -967,6 +987,17 @@ Lemit_store_root:
   add x1, x1, #64
   add x2, x22, #8
   bl Lpack_copy
+  cmp x28, #9
+  b.ne Lemit_prepare
+  add x1, x20, #136
+  mov x2, #4
+  bl Lread_exact
+  ldr w1, [x20, #136]
+  ldr x0, [x20, #120]
+  mov x2, #0
+  mov x16, #199
+  svc #0x80
+  b.cs Lfail
 Lemit_prepare:
   add x9, sp, #48, lsl #12
   add x9, x9, #48
@@ -1065,7 +1096,14 @@ Lemit_window:
   strb wzr, [x1, #8]
   add x1, x1, #9
   mov x2, x22
+  cmp x28, #9
+  b.ne Lemit_body_pipe
+  ldr x0, [x20, #120]
+  bl Lread_exact_fd
+  b Lemit_body_ready
+Lemit_body_pipe:
   bl Lread_exact
+Lemit_body_ready:
   add x9, sp, #48, lsl #12
   add x9, x9, #48
   mov w10, #256
@@ -1130,6 +1168,11 @@ Lemit_fragment_checked:
   bl Lpack_copy
   b Lemit_next
 Lemit_window_prefix:
+  cmp x28, #9
+  b.ne Lemit_window_eof
+  ldr x27, [x20, #120]
+  bl Lclose_file
+Lemit_window_eof:
   // Finish with the saved tables and root body, not the final function.
   mov x0, #0
   add x1, x20, #136
@@ -1230,6 +1273,8 @@ Lemit_executable_flag:
   .asciz "emit-executable"
 Lscan_window_flag:
   .asciz "scan-linked-window"
+Lemit_disk_flag:
+  .asciz "emit-machine-windows"
 Lemit_machine_flag:
   .asciz "emit-machine"
   .p2align 2
@@ -1237,7 +1282,7 @@ Lemit_machine_flag:
 Lsession_flag:
   .asciz "session"
 .p2align 3
-  .ascii "BINASR12"
+  .ascii "BINASR13"
 Larity:
   .quad 0
 Lbody:

@@ -1006,14 +1006,28 @@ pub(crate) struct Arm64EmissionFrame<'a> {
 }
 
 impl Arm64EmissionFrame<'_> {
-    pub(crate) fn write_to(&self, mut pipe: impl std::io::Write) -> std::io::Result<()> {
+    pub(crate) fn write_to(&self, pipe: impl std::io::Write) -> std::io::Result<()> {
+        self.write_request(pipe, false)
+    }
+
+    pub(crate) fn write_disk_request(&self, pipe: impl std::io::Write) -> std::io::Result<()> {
+        self.write_request(pipe, true)
+    }
+
+    fn write_request(&self, mut pipe: impl std::io::Write, disk: bool) -> std::io::Result<()> {
+        if disk && self.bodies.is_empty() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "no disk body windows"));
+        }
         pipe.write_all(&self.header)?;
         pipe.write_all(self.name.as_bytes())?;
         pipe.write_all(&self.package[..self.header_end])?;
         pipe.write_all(&self.package[self.root.clone()])?;
+        if disk {
+            pipe.write_all(&(self.header_end as u32).to_le_bytes())?;
+        }
         for body in &self.bodies {
             pipe.write_all(&(body.len() as u32).to_le_bytes())?;
-            pipe.write_all(&self.package[body.clone()])?;
+            if !disk { pipe.write_all(&self.package[body.clone()])?; }
         }
         Ok(())
     }

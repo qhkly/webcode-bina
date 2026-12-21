@@ -2367,6 +2367,12 @@ then the table. It uses the same Bina call/signature checks as the earlier
 in-memory scanner. Rust still chooses window offsets and sizes and
 performs full semantic validation.
 
+Stage ABI 13 adds `emit-machine-windows <linked-package-file>`. Its input
+keeps the existing root and export frame, then carries the first body
+offset and the ordered body lengths instead of the body contents. The
+emitter opens and reads those functions directly from the staged file;
+Rust still validates the package and supplies the root and window plan.
+
 The next native stage ABI also accepts oversized linked input for
 `emit-machine`. The checked adapter indexes the original IR once and
 streams the unchanged header/main and ordered length-prefixed bodies in

@@ -1026,7 +1026,11 @@ impl Arm64EmissionFrame<'_> {
         } else {
             pipe.write_all(&self.package[..self.header_end])?;
         }
-        pipe.write_all(&self.package[self.root.clone()])?;
+        if disk_abi >= 15 {
+            pipe.write_all(&(self.root.start as u32).to_le_bytes())?;
+        } else {
+            pipe.write_all(&self.package[self.root.clone()])?;
+        }
         if disk_abi == 13 {
             pipe.write_all(&(self.header_end as u32).to_le_bytes())?;
         }
@@ -1272,13 +1276,14 @@ fn oversized_native_frame_requires_return_check_for_every_function() {
                 legacy.extend_from_slice(&package[body.clone()]);
             }
             assert_eq!(streamed,legacy);
-            for abi in [13,14] {
+            for abi in [13,14,15] {
                 let mut disk=Vec::new();
                 frame.write_disk_request(abi,&mut disk).unwrap();
                 let mut expected=legacy[..13].to_vec();
-                if abi==14 {expected.extend_from_slice(&(header_end as u32).to_le_bytes());}
+                if abi>=14 {expected.extend_from_slice(&(header_end as u32).to_le_bytes());}
                 else {expected.extend_from_slice(&package[..header_end]);}
-                expected.extend_from_slice(&package[frame.root.clone()]);
+                if abi==15 {expected.extend_from_slice(&(frame.root.start as u32).to_le_bytes());}
+                else {expected.extend_from_slice(&package[frame.root.clone()]);}
                 if abi==13 {expected.extend_from_slice(&(header_end as u32).to_le_bytes());}
                 for body in &bodies[..2] {
                     expected.extend_from_slice(&(body.len() as u32).to_le_bytes());

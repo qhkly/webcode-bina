@@ -2384,6 +2384,12 @@ reads the directory and then the function bodies from one staged file
 cursor. Rust still supplies the entry body and window plan and runs the
 complete semantic checks. ABI 13 keeps its original request format.
 
+Stage ABI 15 replaces the entry bytes with their file offset. The
+emitter reads the entry before preparing emission, then seeks back to
+the first body. The emission request contains only metadata and the
+export name; all package bytes come from the staged file. Rust still
+validates the package and provides the ordered body lengths.
+
 The next native stage ABI also accepts oversized linked input for
 `emit-machine`. The checked adapter indexes the original IR once and
 streams the unchanged header/main and ordered length-prefixed bodies in

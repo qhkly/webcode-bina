@@ -834,7 +834,7 @@ Lemit_machine:
   cmp x28, #9
   b.ne Lemit_root_slot
   add x1, x20, #136
-  mov x2, #4
+  mov x2, #8
   bl Lread_exact
 Lemit_root_slot:
   add x9, sp, #16, lsl #12
@@ -844,7 +844,7 @@ Lemit_root_slot:
   mov x2, x22
   cmp x28, #9
   b.ne Lemit_read_main
-  // The first disk read leaves the cursor at the first function body.
+  // Read the directory then seek to the entry before preparing emission.
   ldr w23, [x20, #136]
   cmp w23, #20
   b.lo Lfail
@@ -853,11 +853,23 @@ Lemit_root_slot:
   mov x2, x23
   ldr x0, [x20, #120]
   bl Lread_exact_fd
+  ldr w1, [x20, #140]
+  cmp w1, w23
+  b.ls Lfail
+  ldr x0, [x20, #120]
+  bl Lseek_file
   mov x1, x25
   sub x2, x22, x23
+  ldr x0, [x20, #120]
+  bl Lread_exact_fd
+  mov x1, x23
+  ldr x0, [x20, #120]
+  bl Lseek_file
   ldrb w23, [x20, #132]
+  b Lemit_root_ready
 Lemit_read_main:
   bl Lread_exact
+Lemit_root_ready:
   ldr x9, [x20, #80]
   cbnz x9, Lemit_store_root
   cmp x28, #9
@@ -1273,7 +1285,7 @@ Lemit_machine_flag:
 Lsession_flag:
   .asciz "session"
 .p2align 3
-  .ascii "BINASR14"
+  .ascii "BINASR15"
 Larity:
   .quad 0
 Lbody:

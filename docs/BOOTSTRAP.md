@@ -2195,3 +2195,14 @@ mode; the ordinary and `--require-native-link` modes retain compatibility.
 The three-generation regression requires the strict plan in both rebuilds,
 including one via the CLI. A passing strict plan does not remove the host's
 remaining process and filesystem effects.
+
+BEMIT15 also resumes its plan from the completed step prefix. After each
+successful action the adapter sends the acknowledged prefix and asks Bina
+for exactly one next step. The adapter checks that it matches the validated
+plan, and publishes only after Bina confirms completion. Wrong, repeated or
+too-long progress is rejected by the native emitter. BEMIT14 keeps the
+previous static-plan path. BEMIT15 exposes only the already-used chunked
+emission operation (5); individual legacy stage requests remain usable
+through older emitters. Rust still executes each action, including the
+underlying I/O; this is a request/acknowledgment boundary, not host-free
+rebuild.

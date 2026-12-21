@@ -248,7 +248,14 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         assert!(r.status.success(), "operation {:?}: {}",op,r.status);
         r.stdout
     };
-    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT14\x02\x04\x01\x03");
+    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT15\x02\x04\x01\x03");
+    let phase_plan = [2, 4, 1, 3];
+    for (i, step) in phase_plan.iter().enumerate() {
+        assert_eq!(invoke([6, 1, 0], &[&phase_plan[..i]]), [*step]);
+    }
+    assert!(invoke([6, 1, 0], &[&phase_plan]).is_empty());
+    assert_eq!(invoke([6, 1, 0], &[&[2, 3]]), [0xff]);
+    assert_eq!(invoke([6, 1, 0], &[&[2, 4, 1, 3, 1]]), [0xff]);
     let expr = [3,7,0,0,0,0,0,0,0,0,1,3,9,0,0,0,0,0,0,0,0,0];
     assert_eq!(invoke([20,0,0], &[&expr]), [1,7,0,0,0,0,0,0,0,9,0,0,0,0,0,0,0]);
     assert_eq!(invoke([20,0,0], &[&[1,1]]), [1]);

@@ -1121,7 +1121,8 @@ impl StandaloneEmitter {
 
     fn protocol(&self) -> R<&[u8]> {
         let descriptor = self.protocol_descriptor()?;
-        if matches!(descriptor.len(), 9 | 11) && descriptor.starts_with(b"BEMIT14") {
+        if (matches!(descriptor.len(), 9 | 11) && descriptor.starts_with(b"BEMIT14"))
+            || (descriptor.len() == 11 && descriptor.starts_with(b"BEMIT15")) {
             return Ok(b"BEMIT14");
         }
         Ok(descriptor)
@@ -1142,7 +1143,22 @@ impl StandaloneEmitter {
 
     pub(crate) fn paired_rebuild_plan(&self) -> R<&[u8]> {
         let descriptor = self.protocol_descriptor()?;
-        Ok(descriptor.strip_prefix(b"BEMIT14").unwrap_or_default())
+        Ok(descriptor.strip_prefix(b"BEMIT15")
+            .or_else(|| descriptor.strip_prefix(b"BEMIT14")).unwrap_or_default())
+    }
+
+    pub(crate) fn supports_phase_resume(&self) -> R<bool> {
+        let descriptor = self.protocol_descriptor()?;
+        Ok(descriptor.len() == 11 && descriptor.starts_with(b"BEMIT15"))
+    }
+
+    pub(crate) fn resume_paired_rebuild(&self, completed: &[u8]) -> R<Option<u8>> {
+        let reply = self.invoke([6, 1, 0], &[completed])?;
+        match reply.as_slice() {
+            [] => Ok(None),
+            [step @ 1..=4] => Ok(Some(*step)),
+            _ => Err("invalid native rebuild continuation".into()),
+        }
     }
 
     pub(crate) fn supports_raw_link(&self) -> R<bool> {

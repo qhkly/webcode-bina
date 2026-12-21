@@ -1107,6 +1107,28 @@ enum PairedStep {
     Emit(PairedTarget),
 }
 
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+impl PairedStep {
+    fn code(self) -> u8 {
+        match self {
+            Self::Link(PairedTarget::Compiler) => 1,
+            Self::Link(PairedTarget::Emitter) => 2,
+            Self::Emit(PairedTarget::Compiler) => 3,
+            Self::Emit(PairedTarget::Emitter) => 4,
+        }
+    }
+
+    fn decode(code: u8) -> R<Self> {
+        match code {
+            1 => Ok(Self::Link(PairedTarget::Compiler)),
+            2 => Ok(Self::Link(PairedTarget::Emitter)),
+            3 => Ok(Self::Emit(PairedTarget::Compiler)),
+            4 => Ok(Self::Emit(PairedTarget::Emitter)),
+            _ => Err("invalid native rebuild continuation".into()),
+        }
+    }
+}
+
 #[cfg(any(test, all(target_arch = "aarch64", target_os = "macos")))]
 fn checked_paired_plan(reply: &[u8], require_native_plan: bool) -> R<[PairedStep; 4]> {
     use PairedStep::{Emit, Link};
@@ -1386,7 +1408,16 @@ fn rebuild_standalone_toolchain_with_policy(
         let temp = crate::native_compiler::Scratch::new(scratch)?;
         let mut units: [Option<Vec<u8>>; 2] = [None, None];
         let mut images = Vec::with_capacity(2);
-        for step in plan {
+        let resume_native = emitter.supports_phase_resume()?;
+        let mut completed = Vec::with_capacity(plan.len());
+        for expected in plan {
+            let step = if resume_native {
+                let code = emitter.resume_paired_rebuild(&completed)?
+                    .ok_or("native rebuild ended before all phases completed")?;
+                let step = PairedStep::decode(code)?;
+                if step != expected { return Err("native rebuild continuation differs from checked plan".into()); }
+                step
+            } else { expected };
             let target = match step {
                 PairedStep::Link(target) | PairedStep::Emit(target) => target,
             };
@@ -1405,6 +1436,10 @@ fn rebuild_standalone_toolchain_with_policy(
                     images.push((file, emitter.emit_executable(&unit, entry)?));
                 }
             }
+            completed.push(step.code());
+        }
+        if resume_native && emitter.resume_paired_rebuild(&completed)?.is_some() {
+            return Err("native rebuild did not finish after four phases".into());
         }
         fs::create_dir(output).map_err(|e| e.to_string())?;
         let publish = || -> R<()> {

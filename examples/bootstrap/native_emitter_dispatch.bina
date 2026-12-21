@@ -225,7 +225,17 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
         let id:Int=byte_at(op,1);
         let arena:Int=byte_at(op,2);
         if arena>1 {bytes(0x)}else{
-            if k==6 {bytes(0x42454d4954313402040103)}else{
+            if k==6 {
+                if id==0 {bytes(0x42454d4954313502040103)}else{
+                    let plan:Bytes=bytes(0x02040103);
+                    let n:Int=byte_len(a);
+                    if id!=1 || n>4 {bytes(0xff)}else{
+                        if a!=byte_slice(plan,0,n) {bytes(0xff)}else{
+                            if n==4 {bytes(0x)}else{byte_slice(plan,n,n+1)}
+                        }
+                    }
+                }
+            }else{
             if k==22 {ranges.package_ranges(a,b)}else{
             if k==21 {output.export_symbols(a)}else{
             if k==20 {output.call_targets(a)}else{
@@ -247,17 +257,7 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
             if k==8 {allocate(a,b)}else{
             if k==9 {reachable(a,b)}else{
             if k==7 {relocate(a,b)}else{
-            if k==5 {emit_chunk(a,id,arena==1,b,c)}else{
-            if k==0 {driver.emit_export_begin(a,id)}else{
-                if k==1 {driver.emit_export_scan(a,b,c,d)}else{
-                    if k==2 {driver.emit_export_lower(a,b,c)}else{
-                        if k==3 {driver.emit_export_fragment(a,b,c,d)}else{
-                            if k==4 {driver.emit_export_prefix(a,b,id,c,arena==1)}else{bytes(0x)}
-                        }
-                    }
-                }
-            }
-        }
+            if k==5 {emit_chunk(a,id,arena==1,b,c)}else{bytes(0x)}
     }
     }
     }

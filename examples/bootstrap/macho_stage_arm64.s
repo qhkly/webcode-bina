@@ -14,6 +14,8 @@ _start:
   b.eq Lplan_flag_start
   cmp w0, #7
   b.eq Lplan_flag_start
+  cmp w0, #5
+  b.eq Lemit_arena_flag_start
   cmp w0, #4
   b.eq Lemit_file_flag_start
   cmp w0, #2
@@ -27,7 +29,20 @@ _start:
   adr x10, Lsession_flag
   mov x28, #1
   b Lflag_start
+Lemit_arena_flag_start:
+  mov x27, x1
+  ldr x9, [x1, #32]
+  adr x10, Lemit_arena_flag
+Lemit_arena_flag_check:
+  ldrb w11, [x9], #1
+  ldrb w12, [x10], #1
+  cmp w11, w12
+  b.ne Lfail
+  cbnz w12, Lemit_arena_flag_check
+  mov x26, #1
+  b Lemit_executable_flag_start
 Lemit_file_flag_start:
+  mov x26, #0
   mov x27, x1
   ldr x9, [x27, #8]
   ldrb w9, [x9, #5]
@@ -665,7 +680,7 @@ Lemit_file:
   cmp x9, #5
   b.ne Lfail
   add x20, sp, #96, lsl #12
-  strb wzr, [x20, #133]
+  strb w26, [x20, #133]
   str xzr, [x20, #80]
   mov x24, #0
   ldr x10, [x27, #24]
@@ -1022,6 +1037,8 @@ Lemit_call:
   ldr x21, [x19]
   ldr x30, [x20, #56]
   ret
+Lemit_arena_flag:
+  .asciz "--arena"
 Lemit_executable_flag:
   .asciz "emit-executable"
 Lemit_machine_flag:
@@ -1031,7 +1048,7 @@ Lemit_machine_flag:
 Lsession_flag:
   .asciz "session"
 .p2align 3
-  .ascii "BINASR08"
+  .ascii "BINASR09"
 Larity:
   .quad 0
 Lbody:

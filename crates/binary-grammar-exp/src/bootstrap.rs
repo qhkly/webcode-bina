@@ -1451,11 +1451,16 @@ pub fn apply_standalone_rebuild_phase(
                 if !meta.is_file() || meta.len() > MAX_UNIT {
                     return Err(format!("invalid linked unit for {file}"));
                 }
-                let mut unit = Vec::new();
-                fs::File::open(&unit_file).and_then(|f| f.take(MAX_UNIT + 1).read_to_end(&mut unit))
-                    .map_err(|e| e.to_string())?;
-                if unit.len() as u64 > MAX_UNIT { return Err("linked unit exceeds size limit".into()); }
-                let image = emitter.emit_executable(&unit, entry)?;
+                let image = match emitter.emit_rebuild_file(&unit_file, meta.len(), entry)? {
+                    Some(image) => image,
+                    None => {
+                        let mut unit = Vec::new();
+                        fs::File::open(&unit_file).and_then(|f| f.take(MAX_UNIT + 1).read_to_end(&mut unit))
+                            .map_err(|e| e.to_string())?;
+                        if unit.len() as u64 > MAX_UNIT { return Err("linked unit exceeds size limit".into()); }
+                        emitter.emit_executable(&unit, entry)?
+                    }
+                };
                 if native_compiler::standalone_output_abi(&previous)? >= 1 {
                     native_compiler::write_standalone_executable(&previous, &scratch, &dest, &image)
                 } else {

@@ -438,6 +438,44 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
             assert!(!failure.status.success());
             assert!(failure.stdout.is_empty());
         }
+        let arena_workspace = root.join("native-arena-phase");
+        let arena_ready = arena_workspace.join("ready");
+        fs::create_dir_all(&arena_ready).unwrap();
+        let unit = arena_workspace.join("compiler.bpk");
+        fs::write(&unit, [0u8; 20]).unwrap();
+        let phase = || Command::new(env!("CARGO_BIN_EXE_bina"))
+            .args(["bootstrap-standalone-phase", "--trust-native"])
+            .arg(&root).arg(&compiler).arg(&emitter).args(["native-arena-phase", "3"])
+            .current_dir(&root).output().unwrap();
+        let failure = phase();
+        assert!(!failure.status.success());
+        let problem = String::from_utf8_lossy(&failure.stderr);
+        assert!(problem.contains("native rebuild emission"), "{problem}");
+        assert_eq!(fs::read_dir(&arena_ready).unwrap().count(), 0);
+
+        let phase_unit = compiler::compile_package(&compiler::check_source(
+            "pub fn compile_pipeline(value:Bytes)->Bytes{value} fn main()->Int{0}",
+        )?)?;
+        fs::write(&unit, &phase_unit).unwrap();
+        let name = b"compile_pipeline";
+        let mut arena_request = (phase_unit.len() as u32).to_le_bytes().to_vec();
+        arena_request.extend_from_slice(&[name.len() as u8,1,0,0]);
+        arena_request.extend_from_slice(name);
+        arena_request.extend_from_slice(&phase_unit);
+        let arena_code = run("emit-machine", &arena_request);
+        assert!(arena_code.status.success());
+        assert_eq!(&arena_code.stdout[..3], &[2,2,2]);
+        let arena_code = &arena_code.stdout[3..];
+        let mut arena_package = (arena_code.len() as u32).to_le_bytes().to_vec();
+        arena_package.extend_from_slice(&1u32.to_le_bytes());
+        arena_package.extend_from_slice(arena_code);
+        let expected_arena = run("package-machine", &arena_package);
+        assert!(expected_arena.status.success());
+        let staged = phase();
+        assert!(staged.status.success(), "relative native rebuild path: {}",
+            String::from_utf8_lossy(&staged.stderr));
+        assert_eq!(fs::read(arena_ready.join("compiler.native")).unwrap(), expected_arena.stdout);
+
         let binary = root.join("test-native-emission");
         fs::write(&binary, combined.stdout).unwrap();
         use std::os::unix::fs::PermissionsExt;

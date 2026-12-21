@@ -2336,6 +2336,13 @@ image to stdout only after generation and packaging succeed. There is no
 intermediate file. This command still takes trusted regular linked files of
 at most 65,534 bytes; it does not run the linker or replace semantic validation.
 
+Stage ABI 9 accepts a final `--arena` on `emit-executable`, selecting
+the same input arena as the existing strict rebuild. The transitional phase
+worker passes a private linked file directly to this command when it fits;
+old emitters and oversized input retain the existing path. If the selected
+native command fails, the worker reports its failure without falling back or
+creating a staged executable.
+
 The next native stage ABI also accepts oversized linked input for
 `emit-machine`. The checked adapter indexes the original IR once and
 streams the unchanged header/main and ordered length-prefixed bodies in

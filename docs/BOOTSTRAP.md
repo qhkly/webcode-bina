@@ -2127,3 +2127,9 @@ reread a scratch file for every invocation. The host still starts the
 trusted child and checks its exit, and scratch directories are retained as
 working directories. The pipe regression covers a full 64 KiB binary frame
 and rejects oversized output.
+
+A paired rebuild probes the emitter protocol once per trusted emitter
+instance. Later linker and packager decisions reuse the version rather
+than starting another process just to rediscover it; a changed executable
+invalidates the cached identity and stops the rebuild. This changes
+transport overhead, not native artifact bytes or the host boundary.

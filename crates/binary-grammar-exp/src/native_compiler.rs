@@ -927,10 +927,36 @@ fn standalone_pipes_handle_full_frames_and_reject_oversized_output() -> R<()> {
     Ok(())
 }
 
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn standalone_emitter_probes_protocol_once_and_rejects_replacement() -> R<()> {
+    let temp = Scratch::new(&std::env::temp_dir())?;
+    let file = temp.0.join("fixture-emitter");
+    let script = r"#!/bin/sh
+/bin/cat >/dev/null
+printf x >> count
+printf BEMIT14
+";
+    fs::write(&file,script).map_err(|e|e.to_string())?;
+    fs::set_permissions(&file,fs::Permissions::from_mode(0o700)).map_err(|e|e.to_string())?;
+    let emitter = StandaloneEmitter::open(&file,&temp.0)?;
+    assert!(emitter.supports_raw_link()?);
+    assert!(emitter.supports_import_aliases()?);
+    assert!(emitter.supports_package_writer()?);
+    assert_eq!(fs::read(emitter.scratch.0.join("count")).map_err(|e|e.to_string())?, b"x");
+    let replacement = temp.0.join("new-emitter");
+    fs::write(&replacement,script).map_err(|e|e.to_string())?;
+    fs::rename(replacement,file).map_err(|e|e.to_string())?;
+    assert!(emitter.supports_raw_link().is_err());
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) struct StandaloneEmitter {
     path: PathBuf,
     scratch: Scratch,
+    identity: (u64, u64, u64, i64, i64, i64, i64),
+    protocol_version: std::cell::OnceCell<Vec<u8>>,
 }
 
 #[cfg(target_os = "macos")]
@@ -938,12 +964,38 @@ impl StandaloneEmitter {
     pub(crate) fn open(path: &Path, scratch_parent: &Path) -> R<Self> {
         let path = fs::canonicalize(path).map_err(|e| e.to_string())?;
         Ok(Self {
+            identity: Self::identity_of(&path)?,
             path,
             scratch: Scratch::new(scratch_parent)?,
+            protocol_version: std::cell::OnceCell::new(),
         })
     }
 
+    fn identity_of(path: &Path) -> R<(u64, u64, u64, i64, i64, i64, i64)> {
+        use std::os::unix::fs::MetadataExt;
+        let m = fs::metadata(path).map_err(|e| e.to_string())?;
+        if !m.is_file() { return Err("standalone emitter must be a regular file".into()); }
+        Ok((m.dev(), m.ino(), m.size(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()))
+    }
+
+    fn check_identity(&self) -> R<()> {
+        if Self::identity_of(&self.path)? != self.identity {
+            return Err("standalone emitter changed during the rebuild".into());
+        }
+        Ok(())
+    }
+
+    fn protocol(&self) -> R<&[u8]> {
+        self.check_identity()?;
+        if let Some(version) = self.protocol_version.get() { return Ok(version); }
+        let version = self.invoke([6, 0, 0], &[])?;
+        self.check_identity()?;
+        self.protocol_version.set(version).map_err(|_| "standalone emitter protocol already read".to_string())?;
+        self.protocol_version.get().map(Vec::as_slice).ok_or("missing standalone protocol".into())
+    }
+
     fn invoke(&self, op: [u8; 3], args: &[&[u8]]) -> R<Vec<u8>> {
+        self.check_identity()?;
         let mut frame = Vec::new();
         frame.extend_from_slice(&3u64.to_le_bytes());
         frame.extend_from_slice(&op);
@@ -956,18 +1008,18 @@ impl StandaloneEmitter {
     }
 
     pub(crate) fn supports_raw_link(&self) -> R<bool> {
-        Ok(matches!(self.invoke([6, 0, 0], &[])?.as_slice(), b"BEMIT13" | b"BEMIT14"))
+        Ok(matches!(self.protocol()?, b"BEMIT13" | b"BEMIT14"))
     }
 
     pub(crate) fn export_symbols(&self, package: &[u8]) -> R<Option<Vec<u8>>> {
-        if !matches!(self.invoke([6, 0, 0], &[])?.as_slice(), b"BEMIT12" | b"BEMIT13" | b"BEMIT14") { return Ok(None); }
+        if !matches!(self.protocol()?, b"BEMIT12" | b"BEMIT13" | b"BEMIT14") { return Ok(None); }
         let response = self.invoke([21, 0, 0], &[package])?;
         if response.first() != Some(&1) { return Err("native export table rejected".into()); }
         Ok(Some(response[1..].to_vec()))
     }
 
     pub(crate) fn supports_import_aliases(&self) -> R<bool> {
-        Ok(matches!(self.invoke([6, 0, 0], &[])?.as_slice(), b"BEMIT10" | b"BEMIT11" | b"BEMIT12" | b"BEMIT13" | b"BEMIT14"))
+        Ok(matches!(self.protocol()?, b"BEMIT10" | b"BEMIT11" | b"BEMIT12" | b"BEMIT13" | b"BEMIT14"))
     }
 
     pub(crate) fn import_aliases(&self, package: &[u8]) -> R<Vec<String>> {
@@ -985,7 +1037,7 @@ impl StandaloneEmitter {
     }
 
     pub(crate) fn supports_relocation(&self) -> R<bool> {
-        match self.invoke([6, 0, 0], &[])?.as_slice() {
+        match self.protocol()? {
             b"BEMIT3" | b"BEMIT4" | b"BEMIT5" | b"BEMIT6" | b"BEMIT7" | b"BEMIT8" | b"BEMIT9" | b"BEMIT10" | b"BEMIT11" | b"BEMIT12" | b"BEMIT13" | b"BEMIT14" => Ok(true),
             b"BEMIT2" | b"" => Ok(false),
             _ => Err("unsupported standalone emitter protocol".into()),
@@ -993,7 +1045,7 @@ impl StandaloneEmitter {
     }
 
     pub(crate) fn supports_link_graph(&self) -> R<bool> {
-        match self.invoke([6, 0, 0], &[])?.as_slice() {
+        match self.protocol()? {
             b"BEMIT4" | b"BEMIT5" | b"BEMIT6" | b"BEMIT7" | b"BEMIT8" | b"BEMIT9" | b"BEMIT10" | b"BEMIT11" | b"BEMIT12" | b"BEMIT13" | b"BEMIT14" => Ok(true),
             b"BEMIT3" | b"BEMIT2" | b"" => Ok(false),
             _ => Err("unsupported standalone emitter protocol".into()),
@@ -1001,7 +1053,7 @@ impl StandaloneEmitter {
     }
 
     pub(crate) fn supports_package_writer(&self) -> R<bool> {
-        match self.invoke([6, 0, 0], &[])?.as_slice() {
+        match self.protocol()? {
             b"BEMIT5" | b"BEMIT6" | b"BEMIT7" | b"BEMIT8" | b"BEMIT9" | b"BEMIT10" | b"BEMIT11" | b"BEMIT12" | b"BEMIT13" | b"BEMIT14" => Ok(true),
             b"BEMIT4" | b"BEMIT3" | b"BEMIT2" | b"" => Ok(false),
             _ => Err("unsupported standalone emitter protocol".into()),
@@ -1010,7 +1062,7 @@ impl StandaloneEmitter {
 
     #[cfg(target_arch = "aarch64")]
     pub(crate) fn package_executable(&self, code: Vec<u8>, arity: u8) -> R<Vec<u8>> {
-        let version = self.invoke([6, 0, 0], &[])?;
+        let version = self.protocol()?;
         if version != b"BEMIT6" && version != b"BEMIT7" && version != b"BEMIT8" && version != b"BEMIT9" && version != b"BEMIT10" && version != b"BEMIT11" && version != b"BEMIT12" && version != b"BEMIT13" && version != b"BEMIT14" {
             return crate::bootstrap::pipeline_executable(code, arity);
         }
@@ -1083,10 +1135,10 @@ impl StandaloneEmitter {
         b: &[u8],
         extended: bool,
     ) -> R<Option<Vec<u8>>> {
-        if op == 22 && b == [1] && self.invoke([6, 0, 0], &[])? != b"BEMIT14" {
+        if op == 22 && b == [1] && self.protocol()? != b"BEMIT14" {
             return Ok(None);
         }
-        if op == 20 && !matches!(self.invoke([6, 0, 0], &[])?.as_slice(), b"BEMIT11" | b"BEMIT12" | b"BEMIT13" | b"BEMIT14") {
+        if op == 20 && !matches!(self.protocol()?, b"BEMIT11" | b"BEMIT12" | b"BEMIT13" | b"BEMIT14") {
             return Ok(None);
         }
         if op != 7 && !extended {
@@ -1103,7 +1155,7 @@ impl StandaloneEmitter {
     }
 
     pub(crate) fn emit(&mut self, package: &[u8], name: &str, compiler_arena: bool) -> R<Vec<u8>> {
-        let version = self.invoke([6, 0, 0], &[])?;
+        let version = self.protocol()?;
         if version.is_empty() {
             return self.emit_legacy(package, name, compiler_arena);
         }

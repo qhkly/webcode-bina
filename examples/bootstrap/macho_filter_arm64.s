@@ -8,9 +8,14 @@ _start:
   mov x27, #0
   mov w9, w0
   cmp w9, #1
-  b.eq Linput
+  b.eq Lstdin
+  mov x28, #0
   cmp w9, #2
+  b.eq Lsource
+  cmp w9, #3
   b.ne Lhandoff
+  ldr x28, [x1, #16]
+Lsource:
   ldr x0, [x1, #8]
   mov x1, #4
   mov x2, #0
@@ -28,7 +33,12 @@ _start:
   and w9, w9, #0xf000
   cmp w9, #8, lsl #12
   b.ne Lfail
+  b Linput
+Lstdin:
+  mov x28, #0
 Linput:
+  sub sp, sp, #16
+  str x28, [sp]
   sub sp, sp, #32, lsl #12
   sub sp, sp, #48
   mov x19, sp
@@ -71,23 +81,46 @@ Lrun:
   cmp x21, #16, lsl #12
   b.hi Lfail
   add x19, x20, #8
+  add x28, sp, #32, lsl #12
+  ldr x28, [x28, #48]
+  mov x27, #1
+  cbz x28, Lwrite
+  cbz x21, Lfail
+  mov x0, x28
+  mov x1, #2561
+  mov x2, #384
+  mov x16, #5
+  svc #0x80
+  b.cs Lfail
+  mov x27, x0
 Lwrite:
   cbz x21, Ldone
-  mov x0, #1
+  mov x0, x27
   mov x1, x19
   mov x2, x21
   mov x16, #4
   svc #0x80
-  b.cs Lfail
-  cbz x0, Lfail
+  b.cs Lwrite_fail
+  cbz x0, Lwrite_fail
   cmp x0, x21
-  b.hi Lfail
+  b.hi Lwrite_fail
   add x19, x19, x0
   sub x21, x21, x0
   b Lwrite
 Ldone:
+  cbz x28, Lsuccess
+  mov x0, x27
+  mov x16, #6
+  svc #0x80
+  b.cs Lwrite_fail
+Lsuccess:
   mov x0, #0
   b Lexit
+Lwrite_fail:
+  cbz x28, Lfail
+  mov x0, x28
+  mov x16, #10
+  svc #0x80
 Lfail:
   mov x0, #125
 Lexit:

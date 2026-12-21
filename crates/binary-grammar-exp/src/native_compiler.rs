@@ -911,9 +911,8 @@ pub(crate) fn compile_standalone_source_file(
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub(crate) fn standalone_supports_source_path(path: &Path) -> R<bool> {
     use std::io::{Seek, SeekFrom};
-    const PATH_PROLOGUE: [u8; 16] = [
-        0x1b, 0x00, 0x80, 0xd2, 0xe9, 0x03, 0x00, 0x2a,
-        0x3f, 0x05, 0x00, 0x71, 0x80, 0x02, 0x00, 0x54,
+    const PATH_PROLOGUE: [u8; 12] = [
+        0x1b, 0x00, 0x80, 0xd2, 0xe9, 0x03, 0x00, 0x2a, 0x3f, 0x05, 0x00, 0x71,
     ];
     let mut executable = fs::File::open(path).map_err(|e| e.to_string())?;
     let mut magic = [0; 8];
@@ -1228,6 +1227,7 @@ impl StandaloneEmitter {
             (1, 1264) => 1256, // Legacy stdin-only compiler.
             (1, 1356) => 1348, // Compiler with optional source path.
             (1, 1444) => 1436, // Compiler with explicit native handoff.
+            (1, 1560) => 1552, // Compiler with explicit package output.
             (2..=8, 1352) => 1344,
             _ => return Err("invalid native executable layout".into()),
         };

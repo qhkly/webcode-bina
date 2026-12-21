@@ -2206,3 +2206,11 @@ emission operation (5); individual legacy stage requests remain usable
 through older emitters. Rust still executes each action, including the
 underlying I/O; this is a request/acknowledgment boundary, not host-free
 rebuild.
+
+On macOS ARM64, `compiler.native source.bina new-package.bpk` writes its
+compiled package from the native program, without stdout redirection.
+It opens the destination exclusively only after compilation produces a
+nonempty package; it refuses existing destinations and attempts cleanup
+if the write or close fails. This is not the paired release publication
+transaction, which remains in the host. Acceptance compares native output
+with stdout and checks both the overwrite and malformed-source cases.

@@ -2120,3 +2120,10 @@ plan limits which recipes the host reads and compiles, including the
 multi-file lexer recipe. A deliberately missing unused recipe is covered
 by a regression check. Seed builds and legacy emitters retain eager
 selection; the host still performs the necessary bounded reads.
+
+Standalone compiler and emitter calls now send an input frame straight to
+stdin and concurrently drain bounded stdout. They no longer create or
+reread a scratch file for every invocation. The host still starts the
+trusted child and checks its exit, and scratch directories are retained as
+working directories. The pipe regression covers a full 64 KiB binary frame
+and rejects oversized output.

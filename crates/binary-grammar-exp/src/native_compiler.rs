@@ -868,32 +868,63 @@ pub(crate) fn compile_standalone_stages(
 /// Execute a bounded Bytes-only frame on a trusted standalone Mach-O.
 #[cfg(target_os = "macos")]
 pub(crate) fn call_standalone(path: &Path, scratch: &Scratch, frame: &[u8]) -> R<Vec<u8>> {
-    let input = scratch.0.join("frame");
-    fs::write(&input, frame).map_err(|e| e.to_string())?;
+    const MAX_OUTPUT: usize = 65536;
     let mut child = Command::new(path)
         .env_clear()
         .current_dir(&scratch.0)
-        .stdin(fs::File::open(&input).map_err(|e| e.to_string())?)
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| e.to_string())?;
-    let mut result = Vec::new();
-    let read = child
-        .stdout
-        .take()
-        .ok_or("missing standalone stdout")?
-        .take(65537)
-        .read_to_end(&mut result);
-    if read.is_err() || result.len() > 65536 {
+    let (Some(mut input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
         let _ = child.kill();
         let _ = child.wait();
-        return Err("invalid standalone output".into());
-    }
-    if !child.wait().map_err(|e| e.to_string())?.success() {
-        return Err("standalone executable failed".into());
-    }
-    Ok(result)
+        return Err("missing standalone I/O pipe".into());
+    };
+    std::thread::scope(|scope| {
+        // Drain output while writing: either frame can fill an OS pipe buffer.
+        // Closing stdin at the end of this task delivers EOF to the native CLI.
+        let sender = match std::thread::Builder::new().spawn_scoped(scope, move || input.write_all(frame)) {
+            Ok(sender) => sender,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error.to_string());
+            }
+        };
+        let mut result = Vec::new();
+        let read = output.take((MAX_OUTPUT + 1) as u64).read_to_end(&mut result);
+        if read.is_err() || result.len() > MAX_OUTPUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = sender.join();
+            return Err("invalid standalone output".into());
+        }
+        let exit = child.wait().map_err(|e| e.to_string());
+        let sent = sender.join().map_err(|_| "standalone input writer failed".to_string())?;
+        if !exit?.success() {
+            return Err("standalone executable failed".into());
+        }
+        sent.map_err(|e| format!("standalone input: {e}"))?;
+        Ok(result)
+    })
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn standalone_pipes_handle_full_frames_and_reject_oversized_output() -> R<()> {
+    let dir = Scratch::new(&std::env::temp_dir())?;
+    let frame = vec![0x42; 65536];
+    assert_eq!(call_standalone(Path::new("/bin/cat"), &dir, &frame)?, frame);
+    assert!(!dir.0.join("frame").exists());
+    let too_large = vec![0; 65537];
+    assert_eq!(
+        call_standalone(Path::new("/bin/cat"), &dir, &too_large).unwrap_err(),
+        "invalid standalone output"
+    );
+    assert!(!dir.0.join("frame").exists());
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]

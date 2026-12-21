@@ -225,6 +225,31 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     let rejected_output = root.join("rejected-output.bpk");
     assert!(!write_file(&bad_source, &rejected_output).status.success());
     assert!(!rejected_output.exists());
+    // The paired rebuild recognizes this marker and must use the native
+    // writer for the second and third generations, not the legacy writer.
+    assert_eq!(&expected_compiler[1720..1728], b"BINAWR01");
+    let write_executable = |bytes: &[u8], dest: &Path| {
+        let mut child = Command::new(&compiler)
+            .args(["write-executable", "-"]).arg(dest).env_clear()
+            .current_dir(&third).stdin(Stdio::piped()).stdout(Stdio::piped())
+            .spawn().unwrap();
+        let sent = child.stdin.take().unwrap().write_all(bytes);
+        let output = child.wait_with_output().unwrap();
+        if output.status.success() { sent.unwrap(); }
+        output
+    };
+    let exe_out = root.join("native executable write");
+    assert!(write_executable(&expected_emitter, &exe_out).status.success());
+    assert_eq!(fs::read(&exe_out).unwrap(), expected_emitter);
+    assert!(!write_executable(&expected_compiler, &exe_out).status.success());
+    assert_eq!(fs::read(&exe_out).unwrap(), expected_emitter);
+    let rejected_executable = root.join("rejected executable");
+    assert!(!write_executable(b"not a Mach-O", &rejected_executable).status.success());
+    assert!(!rejected_executable.exists());
+    let mut oversized = expected_emitter.clone();
+    oversized.resize((1 << 20) + 1, 0);
+    assert!(!write_executable(&oversized, &rejected_executable).status.success());
+    assert!(!rejected_executable.exists());
     let handoff = |flag: &str, next: &Path| {
         Command::new(&compiler).arg(flag).arg(next).arg(&source_path)
             .env_clear().current_dir(&third).stdin(Stdio::null()).output().unwrap()
@@ -292,7 +317,8 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     assert_eq!(state, sha2::Sha256::digest(&page).to_vec());
     assert!(invoke([15,0,0], &[&state,&[0;65]]).is_empty());
     let layout = invoke([13,1,0], &[&4u32.to_le_bytes()]);
-    assert_eq!(layout.len(), 8+1552);
+    assert_eq!(layout.len(), 8 + 1728);
+    assert_eq!(&layout[layout.len() - 8..], b"BINAWR01");
     assert_eq!(&layout[..4], &16384u32.to_le_bytes());
     assert_eq!(&layout[4..8], &256u32.to_le_bytes());
     assert!(invoke([13,0,0], &[&4u32.to_le_bytes()]).is_empty());

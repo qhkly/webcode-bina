@@ -886,7 +886,7 @@ pub(crate) fn compile_standalone_stages(
 /// Execute a bounded Bytes-only frame on a trusted standalone Mach-O.
 #[cfg(target_os = "macos")]
 pub(crate) fn call_standalone(path: &Path, scratch: &Scratch, frame: &[u8]) -> R<Vec<u8>> {
-    call_standalone_with_input(path, scratch, Stdio::piped(), Some(frame), None)
+    call_standalone_with_input(path, scratch, Stdio::piped(), Some(frame), &[])
 }
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -903,7 +903,7 @@ pub(crate) fn compile_standalone_source_file(
     }
     // The native filter bounds bytes it reads even if the file grows after open.
     // The native lexer validates UTF-8 before a checked package can be produced.
-    call_standalone_with_input(path, scratch, Stdio::from(input), None, None)
+    call_standalone_with_input(path, scratch, Stdio::from(input), None, &[])
 }
 
 // Match the ABI prologue of our trusted ARM64 Mach-O filter, not the
@@ -936,17 +936,51 @@ pub(crate) fn compile_standalone_source_path(
 ) -> R<Vec<u8>> {
     // The compiler runs in a fresh scratch directory, not the caller's cwd.
     let source = std::path::absolute(source).map_err(|e| e.to_string())?;
-    call_standalone_with_input(path, scratch, Stdio::null(), None, Some(&source))
+    call_standalone_with_input(path, scratch, Stdio::null(), None, &[source.as_os_str()])
         .map_err(|e| format!("{}: {e}", source.display()))
+}
+
+// Only trusted generated compiler images are accepted by the rebuild CLI.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub(crate) fn standalone_supports_executable_write(path: &Path) -> R<bool> {
+    use std::io::{Seek, SeekFrom};
+    if !standalone_supports_source_path(path)? { return Ok(false); }
+    let mut executable = fs::File::open(path).map_err(|e| e.to_string())?;
+    executable.seek(SeekFrom::Start(1720)).map_err(|e| e.to_string())?;
+    let mut marker = [0; 8];
+    match executable.read_exact(&mut marker) {
+        Ok(()) => Ok(&marker == b"BINAWR01"),
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub(crate) fn write_standalone_executable(
+    compiler: &Path, scratch: &Scratch, destination: &Path, bytes: &[u8],
+) -> R<()> {
+    use std::ffi::OsStr;
+    let destination = std::path::absolute(destination).map_err(|e| e.to_string())?;
+    let out = call_standalone_with_input(
+        compiler, scratch, Stdio::piped(), Some(bytes),
+        &[OsStr::new("write-executable"), OsStr::new("-"), destination.as_os_str()],
+    )?;
+    if !out.is_empty() { return Err("unexpected native publisher output".into()); }
+    let file = fs::File::open(&destination).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() != bytes.len() as u64 || meta.permissions().mode() & 0o777 != 0o700 {
+        return Err("invalid native published executable".into());
+    }
+    file.sync_all().map_err(|e| e.to_string())
 }
 
 fn call_standalone_with_input(
     path: &Path, scratch: &Scratch, stdin: Stdio, frame: Option<&[u8]>,
-    source_path: Option<&Path>,
+    args: &[&std::ffi::OsStr],
 ) -> R<Vec<u8>> {
     const MAX_OUTPUT: usize = 65536;
     let mut command = Command::new(path);
-    if let Some(source) = source_path { command.arg(source); }
+    command.args(args);
     let mut child = command
         .env_clear()
         .current_dir(&scratch.0)
@@ -1228,6 +1262,7 @@ impl StandaloneEmitter {
             (1, 1356) => 1348, // Compiler with optional source path.
             (1, 1444) => 1436, // Compiler with explicit native handoff.
             (1, 1560) => 1552, // Compiler with explicit package output.
+            (1, 1736) => 1728, // Compiler with native executable writing.
             (2..=8, 1352) => 1344,
             _ => return Err("invalid native executable layout".into()),
         };

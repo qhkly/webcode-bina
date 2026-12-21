@@ -89,6 +89,7 @@ Lrun:
   mov x0, x28
   mov x1, #2561
   mov x2, #384
+Lopen_output:
   mov x16, #5
   svc #0x80
   b.cs Lfail
@@ -133,6 +134,9 @@ Lhandoff:
   cmp w9, #4
   b.ne Lfail
   ldr x9, [x1, #8]
+  ldrb w11, [x9]
+  cmp w11, #119
+  b.eq Lraw_flag_start
   adr x10, Lhandoff_flag
 Lflag:
   ldrb w11, [x9], #1
@@ -148,7 +152,50 @@ Lflag:
   mov x16, #59
   svc #0x80
   b Lfail
+Lraw_flag_start:
+  adr x10, Lraw_flag
+Lraw_flag_check:
+  ldrb w11, [x9], #1
+  ldrb w12, [x10], #1
+  cmp w11, w12
+  b.ne Lfail
+  cbnz w12, Lraw_flag_check
+  ldr x28, [x1, #24]
+  sub sp, sp, #257, lsl #12
+  mov x19, sp
+  mov x21, #0
+  mov x22, #1
+  movk x22, #16, lsl #16
+Lraw_read:
+  mov x0, #0
+  add x1, x19, x21
+  sub x2, x22, x21
+  mov x16, #3
+  svc #0x80
+  b.cs Lfail
+  cbz x0, Lraw_complete
+  add x21, x21, x0
+  cmp x21, x22
+  b.hs Lfail
+  b Lraw_read
+Lraw_complete:
+  cmp x21, #4
+  b.lo Lfail
+  ldr w9, [x19]
+  mov w10, #0xfacf
+  movk w10, #0xfeed, lsl #16
+  cmp w9, w10
+  b.ne Lfail
+  mov x0, x28
+  mov x1, #2561
+  mov x2, #448
+  b Lopen_output
+Lraw_flag:
+  .asciz "write-executable"
+  .byte 0, 0
+  .p2align 2
 Lhandoff_flag:
   .asciz "--handoff-compiler"
   .p2align 2
+  .ascii "BINAWR01"
 Lbody:

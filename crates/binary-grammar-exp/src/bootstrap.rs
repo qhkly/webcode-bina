@@ -1393,6 +1393,7 @@ pub fn rebuild_standalone_toolchain_native_plan(
 fn publish_standalone_pair(
     output: &Path,
     images: Vec<(&str, Vec<u8>)>,
+    mut write: impl FnMut(&Path, &[u8]) -> R<()>,
 ) -> R<()> {
     let parent = output.parent().filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
@@ -1400,8 +1401,7 @@ fn publish_standalone_pair(
     let pair = staging.0.join("pair");
     fs::create_dir(&pair).map_err(|e| e.to_string())?;
     for (file, image) in images {
-        packages::write_new_executable(&pair.join(file), &image)
-            .map_err(|e| e.to_string())?;
+        write(&pair.join(file), &image)?;
     }
     rustix::fs::renameat_with(
         rustix::fs::CWD, &pair, rustix::fs::CWD, output,
@@ -1417,16 +1417,17 @@ fn paired_publication_keeps_existing_output_and_hides_partial_writes() -> R<()> 
     let temp = crate::native_compiler::Scratch::new(&std::env::temp_dir())?;
     let output = temp.0.join("pair");
     let images = || vec![("compiler.native", vec![1]), ("emitter.native", vec![2])];
+    let write = |dest: &Path, image: &[u8]| packages::write_new_executable(dest, image).map_err(|e| e.to_string());
     let broken = vec![("compiler.native", vec![1]), ("compiler.native", vec![2])];
-    assert!(publish_standalone_pair(&output, broken).is_err());
+    assert!(publish_standalone_pair(&output, broken, write).is_err());
     assert!(!output.exists());
     assert_eq!(fs::read_dir(&temp.0).map_err(|e| e.to_string())?.count(), 0);
-    publish_standalone_pair(&output, images())?;
+    publish_standalone_pair(&output, images(), write)?;
     assert_eq!(fs::read(output.join("compiler.native")).unwrap(), [1]);
     assert_eq!(fs::read(output.join("emitter.native")).unwrap(), [2]);
     let existing = temp.0.join("existing");
     fs::create_dir(&existing).unwrap();
-    assert!(publish_standalone_pair(&existing, images()).is_err());
+    assert!(publish_standalone_pair(&existing, images(), write).is_err());
     assert_eq!(fs::read_dir(existing).unwrap().count(), 0);
     Ok(())
 }
@@ -1485,7 +1486,14 @@ fn rebuild_standalone_toolchain_with_policy(
         if resume_native && emitter.resume_paired_rebuild(&completed)?.is_some() {
             return Err("native rebuild did not finish after four phases".into());
         }
-        publish_standalone_pair(output, images)
+        let native_write = crate::native_compiler::standalone_supports_executable_write(&previous)?;
+        publish_standalone_pair(output, images, |dest, image| {
+            if native_write {
+                crate::native_compiler::write_standalone_executable(&previous, &temp, dest, image)
+            } else {
+                packages::write_new_executable(dest, image).map_err(|e| e.to_string())
+            }
+        })
     }
     #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
     {

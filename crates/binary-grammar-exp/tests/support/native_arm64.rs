@@ -526,7 +526,7 @@ pub fn verify_native_compiler_exports(
             "../../../../examples/bootstrap/lexer_chars.bina"
         )),
         without_main(include_str!("../../../../examples/bootstrap/utf8.bina")),
-        include_str!("../../../../examples/bootstrap/lexer_tokens.bina")
+        lexer_tokens_fixture::unlinked_tokens()
     );
     let pkg = compile(&src)?;
     let lexer = compiler::load_compiled_package(&pkg)?;
@@ -889,3 +889,6 @@ pub fn verify_native_compiler_exports(
     }
     Ok(())
 }
+
+#[path = "lexer_tokens_fixture.rs"]
+mod lexer_tokens_fixture;

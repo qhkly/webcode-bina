@@ -24,7 +24,7 @@ const MODULES: &[(&str, &str)] = &[
     ("assemble", "compile_assemble.bina"),
     ("driver", "compile_body.bina"),
 ];
-const COMPILER_DEPS: &str = "root app driver\ndep driver lexer lexer\ndep driver assemble assemble\ndep assemble output output\ndep driver functions functions\ndep functions syntax syntax\ndep functions lowering lowering\ndep driver globals globals\ndep driver index index\ndep index syntax syntax\ndep driver syntax syntax\ndep driver lowering lowering\ndep driver module module\ndep module syntax syntax\ndep module declarations declarations\ndep declarations syntax syntax\ndep module lowering lowering\ndep module output output\ndep module exports exports\ndep exports output output\ndep lowering types types\ndep lowering output output\ndep lowering calls calls\ndep calls output output\n";
+const COMPILER_DEPS: &str = "root app driver\ndep driver lexer lexer\ndep lexer chars lexer_chars\ndep lexer utf8 lexer_utf8\ndep driver assemble assemble\ndep assemble output output\ndep driver functions functions\ndep functions syntax syntax\ndep functions lowering lowering\ndep driver globals globals\ndep driver index index\ndep index syntax syntax\ndep driver syntax syntax\ndep driver lowering lowering\ndep driver module module\ndep module syntax syntax\ndep module declarations declarations\ndep declarations syntax syntax\ndep module lowering lowering\ndep module output output\ndep module exports exports\ndep exports output output\ndep lowering types types\ndep lowering output output\ndep lowering calls calls\ndep calls output output\n";
 
 fn source(path: &Path) -> R<String> {
     let metadata = fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -45,38 +45,14 @@ fn source(path: &Path) -> R<String> {
     String::from_utf8(bytes).map_err(|_| format!("source is not UTF-8: {}", path.display()))
 }
 
-fn without_main(text: &str) -> R<&str> {
-    text.rsplit_once("\nfn main(")
-        .map(|(body, _)| body)
-        .ok_or_else(|| "lexer component lacks its sample main".into())
-}
-
-#[derive(Clone, Copy)]
-enum SourceRecipe<'a> {
-    File(&'a str),
-    Lexer,
-}
-
-impl SourceRecipe<'_> {
-    fn load(self, dir: &Path) -> R<String> {
-        match self {
-            Self::File(file) => source(&dir.join(file)),
-            Self::Lexer => {
-                let chars = source(&dir.join("lexer_chars.bina"))?;
-                let utf8 = source(&dir.join("utf8.bina"))?;
-                let tokens = source(&dir.join("lexer_tokens.bina"))?;
-                Ok(format!("{}\n{}\n{}", without_main(&chars)?, without_main(&utf8)?, tokens))
-            }
-        }
-    }
-}
-
-type SourceRecipes = Vec<(&'static str, SourceRecipe<'static>)>;
+type SourceRecipes = Vec<(&'static str, &'static str)>;
 
 fn compiler_source_recipes() -> SourceRecipes {
-    core::iter::once(("lexer", SourceRecipe::Lexer))
-        .chain(MODULES.iter().map(|&(name, file)| (name, SourceRecipe::File(file))))
-        .collect()
+    [
+        ("lexer_chars", "lexer_chars.bina"),
+        ("lexer_utf8", "utf8.bina"),
+        ("lexer", "lexer_tokens.bina"),
+    ].into_iter().chain(MODULES.iter().copied()).collect()
 }
 
 fn load_sources(
@@ -85,7 +61,7 @@ fn load_sources(
     should_load: impl Fn(&str) -> bool,
 ) -> R<Vec<(&'static str, String)>> {
     recipes.into_iter().filter(|(name, _)| should_load(name))
-        .map(|(name, recipe)| Ok((name, recipe.load(dir)?)))
+        .map(|(name, file)| Ok((name, source(&dir.join(file))?)))
         .collect()
 }
 
@@ -150,7 +126,6 @@ fn emitter_source_recipes() -> SourceRecipes {
         ("driver", "native_arm64.bina"),
     ]
     .into_iter()
-    .map(|(name, file)| (name, SourceRecipe::File(file)))
     .collect()
 }
 
@@ -1023,9 +998,8 @@ mod fresh_module_tests {
         let temp = crate::native_compiler::Scratch::new(&root)?;
         fs::write(temp.0.join("selected.bina"), "fn main()->Int{42}").map_err(|e| e.to_string())?;
         let recipes = vec![
-            ("unused", SourceRecipe::File("intentionally-missing.bina")),
-            ("unused_lexer", SourceRecipe::Lexer),
-            ("selected", SourceRecipe::File("selected.bina")),
+            ("unused", "intentionally-missing.bina"),
+            ("selected", "selected.bina"),
         ];
         let loaded = load_sources(&temp.0, recipes.clone(), |name| name=="selected")?;
         assert_eq!(loaded,[("selected","fn main()->Int{42}".into())]);
@@ -1034,16 +1008,16 @@ mod fresh_module_tests {
     }
 
     #[test]
-    fn lexer_source_recipe_preserves_real_line_breaks() -> R<()> {
-        let temp = crate::native_compiler::Scratch::new(&std::env::temp_dir())?;
-        for (file,content) in [
-            ("lexer_chars.bina", "chars\nfn main()->Int{0}"),
-            ("utf8.bina", "utf8\nfn main()->Int{0}"),
-            ("lexer_tokens.bina", "tokens"),
-        ] {
-            fs::write(temp.0.join(file),content).map_err(|e|e.to_string())?;
-        }
-        assert_eq!(SourceRecipe::Lexer.load(&temp.0)?,"chars\nutf8\ntokens");
+    fn lexer_components_use_declared_file_dependencies() -> R<()> {
+        let sources: std::collections::BTreeMap<_, _> = compiler_source_recipes().into_iter().collect();
+        assert_eq!(sources.get("lexer"), Some(&"lexer_tokens.bina"));
+        assert_eq!(sources.get("lexer_chars"), Some(&"lexer_chars.bina"));
+        assert_eq!(sources.get("lexer_utf8"), Some(&"utf8.bina"));
+        let graph = fresh_dependencies(COMPILER_DEPS, "pipeline", &[], |name| {
+            name == "pipeline" || sources.contains_key(name)
+        })?;
+        assert_eq!(graph.get(&("lexer".into(), "chars".into())).map(String::as_str), Some("lexer_chars"));
+        assert_eq!(graph.get(&("lexer".into(), "utf8".into())).map(String::as_str), Some("lexer_utf8"));
         Ok(())
     }
 
@@ -1254,28 +1228,20 @@ fn rebuild_fresh_target(
             if planned.contains(name) { recipes.push((name.to_owned(), recipe)); }
         }
         for ((_, file), (_, name)) in extras.iter().zip(targets) {
-            if planned.contains(&name) { recipes.push((name, SourceRecipe::File(file))); }
+            if planned.contains(&name) { recipes.push((name, file)); }
         }
-        recipes.push((root.into(), SourceRecipe::File(filename)));
+        recipes.push((root.into(), filename));
         let mut compiled_files = if native_batch {
-            let files: Vec<_> = recipes.iter().filter_map(|(_, recipe)| match recipe {
-                SourceRecipe::File(file) => Some(sources.join(file)),
-                SourceRecipe::Lexer => None,
-            }).collect();
+            let files: Vec<_> = recipes.iter().map(|(_, file)| sources.join(file)).collect();
             crate::native_compiler::compile_standalone_batch(previous, temp, &files)?
         } else { Vec::new() }.into_iter();
-        for (name, recipe) in recipes {
-            let compiled = match recipe {
-                SourceRecipe::File(_) if native_batch => compiled_files.next()
-                    .ok_or_else(|| "native source batch omitted a package".to_owned()),
-                SourceRecipe::File(file) if path_input => crate::native_compiler::compile_standalone_source_path(
-                    previous, temp, &sources.join(file),
-                ),
-                SourceRecipe::File(file) => crate::native_compiler::compile_standalone_source_file(
-                    previous, temp, &sources.join(file),
-                ),
-                SourceRecipe::Lexer => recipe.load(sources).and_then(|code|
-                    crate::native_compiler::call_standalone(previous,temp,code.as_bytes())),
+        for (name, file) in recipes {
+            let compiled = if native_batch {
+                compiled_files.next().ok_or_else(|| "native source batch omitted a package".to_owned())
+            } else if path_input {
+                crate::native_compiler::compile_standalone_source_path(previous, temp, &sources.join(file))
+            } else {
+                crate::native_compiler::compile_standalone_source_file(previous, temp, &sources.join(file))
             };
             let (program,imports,exports,bytes) = compiled.and_then(&verify)
                 .map_err(|e|format!("{name}: {e}"))?;

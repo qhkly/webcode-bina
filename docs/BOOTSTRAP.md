@@ -2243,9 +2243,9 @@ source files. One native supervisor starts and waits for the compiler for
 each source/output pair (up to 64 per batch) and stops on the first failure.
 The host supplies paths derived from the existing source recipes and Bina's
 dependency selection; there is no new manifest. Packages are checked in
-private scratch and discarded on failure. The compound lexer still uses
-the existing synthesized input path, and Rust still coordinates the outer
-link and emission phases.
+private scratch and discarded on failure. The lexer uses three ordinary source modules with declared imports, so
+it runs in the same native batches instead of being synthesized in Rust.
+Rust still coordinates the outer link and emission phases.
 
 The seed emitter can now process a checked linked IR package larger than
 65,534 bytes. The host validates the complete package once and indexes its

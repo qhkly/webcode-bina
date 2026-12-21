@@ -2170,3 +2170,11 @@ route, and the combined lexer still uses piped stdin. An error opening a
 source on the native route is reported, not retried through the host.
 The host still selects the requested path, launches the compiler, and
 validates the returned package.
+
+On macOS ARM64, `compiler.native --handoff-compiler /path/to/trusted/compiler.native source.bina`
+replaces the running process with the explicitly selected next compiler. It
+forwards a single input path, no extra options and an empty environment,
+with no shell. It requires an executable you already trust and does not
+confer any additional authority. The paired acceptance tries this between
+two native generations and compares the compiled sample against
+direct invocation. The complete rebuild still uses the Rust coordinator.

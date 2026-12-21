@@ -1211,6 +1211,7 @@ impl StandaloneEmitter {
         let prefix_len = match (arity, frame.len()) {
             (1, 1264) => 1256, // Legacy stdin-only compiler.
             (1, 1356) => 1348, // Compiler with optional source path.
+            (1, 1444) => 1436, // Compiler with explicit native handoff.
             (2..=8, 1352) => 1344,
             _ => return Err("invalid native executable layout".into()),
         };

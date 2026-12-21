@@ -173,7 +173,6 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         fs::read(second.join("emitter.native")).unwrap(),
         expected_emitter
     );
-    fs::remove_dir_all(&second).unwrap();
     let compiler = third.join("compiler.native");
     let emitter = third.join("emitter.native");
     let sample = "pub fn answer()->Int{42} fn main()->Int{answer()}";
@@ -207,6 +206,17 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     let from_file = run_file(&source_path);
     assert!(from_file.status.success(), "native path mode: {}", from_file.status);
     assert_eq!(from_file.stdout, result.stdout);
+    let handoff = |flag: &str, next: &Path| {
+        Command::new(&compiler).arg(flag).arg(next).arg(&source_path)
+            .env_clear().current_dir(&third).stdin(Stdio::null()).output().unwrap()
+    };
+    let next_compiler = second.join("compiler.native");
+    let chained = handoff("--handoff-compiler", &next_compiler);
+    assert!(chained.status.success(), "native compiler handoff: {}", chained.status);
+    assert_eq!(chained.stdout, result.stdout);
+    assert!(!handoff("--wrong-mode", &next_compiler).status.success());
+    assert!(!handoff("--handoff-compiler", &root.join("missing-compiler")).status.success());
+    fs::remove_dir_all(&second).unwrap();
     assert!(!run_file(&root.join("missing.bina")).status.success());
     assert!(!run_file(&root).status.success());
     fs::write(&source_path, [0xff, 0xfe]).unwrap();
@@ -242,7 +252,7 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     assert!(invoke([20,0,0], &[&expr[..expr.len()-1]]).is_empty());
     assert!(invoke([20,0,0], &[&[1,1,1,1]]).is_empty());
     let page: Vec<u8> = (0..4096).map(|i| (i * 137) as u8).collect();
-    assert_eq!(invoke([18,0,0], &[&page[..1348], &page[1348..]]), page);
+    assert_eq!(invoke([18,0,0], &[&page[..1436], &page[1436..]]), page);
     assert_eq!(invoke([18,0,0], &[&[1,2], &[3]]), [&[1,2,3][..], &[0;4093]].concat());
     assert_eq!(invoke([18,0,0], &[]), vec![0;4096]);
     assert!(invoke([18,0,0], &[&page, &[1]]).is_empty());
@@ -256,7 +266,7 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     assert_eq!(state, sha2::Sha256::digest(&page).to_vec());
     assert!(invoke([15,0,0], &[&state,&[0;65]]).is_empty());
     let layout = invoke([13,1,0], &[&4u32.to_le_bytes()]);
-    assert_eq!(layout.len(), 8+1348);
+    assert_eq!(layout.len(), 8+1436);
     assert_eq!(&layout[..4], &16384u32.to_le_bytes());
     assert_eq!(&layout[4..8], &256u32.to_le_bytes());
     assert!(invoke([13,0,0], &[&4u32.to_le_bytes()]).is_empty());

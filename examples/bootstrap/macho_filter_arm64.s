@@ -10,7 +10,7 @@ _start:
   cmp w9, #1
   b.eq Linput
   cmp w9, #2
-  b.ne Lfail
+  b.ne Lhandoff
   ldr x0, [x1, #8]
   mov x1, #4
   mov x2, #0
@@ -94,4 +94,28 @@ Lexit:
   mov x16, #1
   svc #0x80
   brk #0
+Lhandoff:
+  // Replace this process with the explicitly trusted next compiler.
+  // The child receives only its executable path and one source path.
+  cmp w9, #4
+  b.ne Lfail
+  ldr x9, [x1, #8]
+  adr x10, Lhandoff_flag
+Lflag:
+  ldrb w11, [x9], #1
+  ldrb w12, [x10], #1
+  cmp w11, w12
+  b.ne Lfail
+  cbnz w12, Lflag
+  add x1, x1, #16
+  ldr x0, [x1]
+  sub sp, sp, #16
+  stp xzr, xzr, [sp]
+  mov x2, sp
+  mov x16, #59
+  svc #0x80
+  b Lfail
+Lhandoff_flag:
+  .asciz "--handoff-compiler"
+  .p2align 2
 Lbody:

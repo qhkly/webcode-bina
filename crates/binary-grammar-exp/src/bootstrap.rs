@@ -1387,6 +1387,50 @@ pub fn rebuild_standalone_toolchain_native_plan(
     rebuild_standalone_toolchain_with_policy(sources, previous_compiler, previous_emitter, scratch, output, true, true)
 }
 
+// Stage on the destination filesystem. A reader sees either no directory
+// or the entire pair. Exclusive rename also protects a concurrent publisher.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn publish_standalone_pair(
+    output: &Path,
+    images: Vec<(&str, Vec<u8>)>,
+) -> R<()> {
+    let parent = output.parent().filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let staging = crate::native_compiler::Scratch::new(parent)?;
+    let pair = staging.0.join("pair");
+    fs::create_dir(&pair).map_err(|e| e.to_string())?;
+    for (file, image) in images {
+        packages::write_new_executable(&pair.join(file), &image)
+            .map_err(|e| e.to_string())?;
+    }
+    rustix::fs::renameat_with(
+        rustix::fs::CWD, &pair, rustix::fs::CWD, output,
+        rustix::fs::RenameFlags::NOREPLACE,
+    ).map_err(|e| e.to_string())?;
+    fs::File::open(parent).and_then(|dir| dir.sync_all())
+        .map_err(|e| format!("toolchain published but directory sync failed: {e}"))
+}
+
+#[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
+#[test]
+fn paired_publication_keeps_existing_output_and_hides_partial_writes() -> R<()> {
+    let temp = crate::native_compiler::Scratch::new(&std::env::temp_dir())?;
+    let output = temp.0.join("pair");
+    let images = || vec![("compiler.native", vec![1]), ("emitter.native", vec![2])];
+    let broken = vec![("compiler.native", vec![1]), ("compiler.native", vec![2])];
+    assert!(publish_standalone_pair(&output, broken).is_err());
+    assert!(!output.exists());
+    assert_eq!(fs::read_dir(&temp.0).map_err(|e| e.to_string())?.count(), 0);
+    publish_standalone_pair(&output, images())?;
+    assert_eq!(fs::read(output.join("compiler.native")).unwrap(), [1]);
+    assert_eq!(fs::read(output.join("emitter.native")).unwrap(), [2]);
+    let existing = temp.0.join("existing");
+    fs::create_dir(&existing).unwrap();
+    assert!(publish_standalone_pair(&existing, images()).is_err());
+    assert_eq!(fs::read_dir(existing).unwrap().count(), 0);
+    Ok(())
+}
+
 fn rebuild_standalone_toolchain_with_policy(
     sources: &Path,
     previous_compiler: &Path,
@@ -1441,21 +1485,7 @@ fn rebuild_standalone_toolchain_with_policy(
         if resume_native && emitter.resume_paired_rebuild(&completed)?.is_some() {
             return Err("native rebuild did not finish after four phases".into());
         }
-        fs::create_dir(output).map_err(|e| e.to_string())?;
-        let publish = || -> R<()> {
-            for (file, image) in images {
-                packages::write_new_executable(&output.join(file), &image)
-                    .map_err(|e| e.to_string())?;
-            }
-            Ok(())
-        };
-        if let Err(e) = publish() {
-            let _ = fs::remove_file(output.join("compiler.native"));
-            let _ = fs::remove_file(output.join("emitter.native"));
-            let _ = fs::remove_dir(output);
-            return Err(e);
-        }
-        Ok(())
+        publish_standalone_pair(output, images)
     }
     #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
     {

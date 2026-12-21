@@ -352,7 +352,7 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         assert!(r.status.success(), "operation {:?}: {}",op,r.status);
         r.stdout
     };
-    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT15\x02\x04\x01\x03");
+    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT16\x02\x04\x01\x03");
     let phase_plan = [2, 4, 1, 3];
     for (i, step) in phase_plan.iter().enumerate() {
         assert_eq!(invoke([6, 1, 0], &[&phase_plan[..i]]), [*step]);
@@ -556,6 +556,16 @@ fn oversized_linked_emitter_runs_with_function_windows() -> Result<(), String> {
         &root, &executable,
     )?;
 
+    let next = root.join("next");
+    fs::remove_dir_all(&seed).unwrap();
+    fs::remove_dir_all(&emitter_seed).unwrap();
+    bootstrap::rebuild_standalone_toolchain_native_plan(
+        &sources, &compiler, &executable, &root, &next,
+    )?;
+    assert_eq!(fs::read(next.join("compiler.native")).unwrap(), fs::read(&compiler).unwrap());
+    assert_eq!(fs::read(next.join("emitter.native")).unwrap(), fs::read(&executable).unwrap());
+    let executable = next.join("emitter.native");
+
     let call = |opcode: [u8; 3], args: &[&[u8]]| {
         let mut child = Command::new(&executable).env_clear().current_dir(&root)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
@@ -571,7 +581,7 @@ fn oversized_linked_emitter_runs_with_function_windows() -> Result<(), String> {
         assert!(out.status.success());
         out.stdout
     };
-    assert!(call([6, 0, 0], &[]).starts_with(b"BEMIT15"));
+    assert!(call([6, 0, 0], &[]).starts_with(b"BEMIT16"));
     let page: Vec<_> = (0..4096).map(|i| (i * 137) as u8).collect();
     assert_eq!(call([18, 0, 0], &[&page[..2004], &page[2004..]]), page);
     let layout = call([13, 1, 0], &[&4u32.to_le_bytes()]);

@@ -1217,7 +1217,7 @@ impl StandaloneEmitter {
     fn protocol(&self) -> R<&[u8]> {
         let descriptor = self.protocol_descriptor()?;
         if (matches!(descriptor.len(), 9 | 11) && descriptor.starts_with(b"BEMIT14"))
-            || (descriptor.len() == 11 && descriptor.starts_with(b"BEMIT15")) {
+            || (descriptor.len() == 11 && (descriptor.starts_with(b"BEMIT15") || descriptor.starts_with(b"BEMIT16"))) {
             return Ok(b"BEMIT14");
         }
         Ok(descriptor)
@@ -1238,13 +1238,13 @@ impl StandaloneEmitter {
 
     pub(crate) fn paired_rebuild_plan(&self) -> R<&[u8]> {
         let descriptor = self.protocol_descriptor()?;
-        Ok(descriptor.strip_prefix(b"BEMIT15")
+        Ok(descriptor.strip_prefix(b"BEMIT16").or_else(|| descriptor.strip_prefix(b"BEMIT15"))
             .or_else(|| descriptor.strip_prefix(b"BEMIT14")).unwrap_or_default())
     }
 
     pub(crate) fn supports_phase_resume(&self) -> R<bool> {
         let descriptor = self.protocol_descriptor()?;
-        Ok(descriptor.len() == 11 && descriptor.starts_with(b"BEMIT15"))
+        Ok(descriptor.len() == 11 && (descriptor.starts_with(b"BEMIT15") || descriptor.starts_with(b"BEMIT16")))
     }
 
     pub(crate) fn resume_paired_rebuild(&self, completed: &[u8]) -> R<Option<u8>> {
@@ -1424,6 +1424,21 @@ impl StandaloneEmitter {
     fn emit_with_signature(
         &mut self, package: &[u8], name: &str, compiler_arena: bool, executable: bool,
     ) -> R<(Vec<u8>, u8)> {
+        if package.len() > 65_534 {
+            let descriptor = self.protocol_descriptor()?;
+            if descriptor.len() != 11 || !descriptor.starts_with(b"BEMIT16") {
+                return Err(format!(
+                    "standalone emitter lacks function windows for {}-byte package", package.len(),
+                ));
+            }
+            let arity = if executable {
+                let program = compiler::load_compiled_package(package)?;
+                let (_, signature, _) = compiler::arm64_export_profile(&program, name, true)?;
+                executable_bytes_arity(&signature)?
+            } else { 0 };
+            let code = self.emit_legacy(package, name, compiler_arena)?;
+            return Ok((code, arity));
+        }
         let version = self.protocol()?;
         if version.is_empty() {
             let arity = if executable {

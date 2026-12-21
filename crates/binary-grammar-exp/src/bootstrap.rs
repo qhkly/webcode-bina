@@ -657,7 +657,7 @@ fn link_native_controller(
         .roots
         .insert("app".into(), controller.into())
         .ok_or("missing compiler root")?;
-    let mut dependencies = std::collections::BTreeMap::from([("driver".into(), driver)]);
+    let mut dependencies = std::collections::BTreeMap::from([("driver".into(), driver.clone())]);
     for (alias, module) in extra_modules {
         let name = format!("standalone_{alias}");
         let artifact = temp.0.join(format!("{name}.bpk"));
@@ -668,7 +668,9 @@ fn link_native_controller(
         }
         lock.packages.insert(name.clone(), LockedPackage {
             name: name.clone(), version: "1.0.0".into(), sha256,
-            dependencies: if *alias == "ranges" {
+            dependencies: if *alias == "window" {
+                std::collections::BTreeMap::from([("driver".into(), driver.clone())])
+            } else if *alias == "ranges" {
                 std::collections::BTreeMap::from([("output".into(),"standalone_output".into())])
             } else { Default::default() },
         });
@@ -725,7 +727,7 @@ pub fn build_standalone_emitter(
         )?;
         let dispatch = compiler::load_compiled_package(&code)?;
         let mut extras = Vec::new();
-        for (alias, file) in [("output", "package_writer.bina"), ("header", "macho_header.bina"), ("sign", "macho_signature.bina"), ("hash", "sha256.bina"), ("ranges", "package_ranges.bina")] {
+        for (alias, file) in [("output", "package_writer.bina"), ("header", "macho_header.bina"), ("sign", "macho_signature.bina"), ("hash", "sha256.bina"), ("ranges", "package_ranges.bina"), ("window", "emitter_windows.bina")] {
             if dispatch.imports().iter().any(|i| i.alias == alias) {
                 extras.push((alias, call_standalone(
                     &fs::canonicalize(compiler_executable).map_err(|e| e.to_string())?,
@@ -860,6 +862,11 @@ fn fresh_dependencies(
     if has_module("standalone_ranges") && has_module("standalone_output") {
         if declared.insert(("standalone_ranges".into(),"output".into()),"standalone_output".into()).is_some() {
             return Err("duplicate fresh ranges output edge".into());
+        }
+    }
+    if has_module("standalone_window") {
+        if declared.insert(("standalone_window".into(), "driver".into()), driver.into()).is_some() {
+            return Err("duplicate fresh emission-window driver edge".into());
         }
     }
     Ok(declared)
@@ -1299,6 +1306,7 @@ fn rebuild_fresh_target(
             "native_emitter_dispatch.bina",&[
                 ("output","package_writer.bina"),("header","macho_header.bina"),
                 ("sign","macho_signature.bina"),("hash","sha256.bina"),("ranges","package_ranges.bina"),
+                ("window","emitter_windows.bina"),
             ]),
     }
 }

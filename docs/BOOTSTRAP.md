@@ -2255,5 +2255,15 @@ prefix stage receives the original tables and main body, and uses the
 fragment lengths for its offset table. Input-window, single-function, total
 machine-code and other existing limits remain enforced. The regression
 recreates the 65,597-byte linked emitter and runs the resulting executable.
-This changes the seed emitter path; the standalone paired rebuild's
-ordinary whole-package emission protocol is not yet windowed.
+BEMIT16 also exposes the individual emitter stages so a standalone paired
+rebuild can use the same validated function windows. Small packages keep
+the existing combined chunk operation; older standalone emitters still
+reject oversized inputs explicitly. The oversized regression rebuilds both
+executables after deleting the seed directories and compares them byte for byte.
+
+The standalone regression also exercises the BEMIT16 path on the same
+enlarged source fixture. With the window capability withheld, the resulting
+standalone linked unit is rejected at 66,400 bytes; with it enabled, the
+regression rebuilds both executables and checks exact equality. The internal
+`emitter_windows.bina` module keeps emission separate from dispatch and
+uses the existing driver through a declared dependency.

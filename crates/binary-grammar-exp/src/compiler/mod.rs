@@ -845,7 +845,7 @@ pub(crate) fn arm64_export_request(package:&[u8],name:&str,general:bool)->R<(i64
     arm64_export_profile(&load_compiled_package(package)?, name, general)
 }
 
-fn arm64_export_profile(program: &Program, name: &str, general: bool) -> R<(i64, Vec<u8>, usize)> {
+pub(crate) fn arm64_export_profile(program: &Program, name: &str, general: bool) -> R<(i64, Vec<u8>, usize)> {
     if !program.0.imports.is_empty(){return Err("ARM64 export requires a closed module".into());}
     let id=program.0.exports.get(name).ok_or("unknown ARM64 export")?;
     let f=&program.0.functions[id];

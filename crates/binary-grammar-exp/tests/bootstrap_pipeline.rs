@@ -198,6 +198,21 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
             &binary_grammar_exp::compiler::check_source(sample)?
         )?
     );
+    let source_path = root.join("sample source.bina");
+    fs::write(&source_path, sample).unwrap();
+    let run_file = |path: &Path| {
+        Command::new(&compiler).arg(path).env_clear().current_dir(&third)
+            .stdin(Stdio::null()).output().unwrap()
+    };
+    let from_file = run_file(&source_path);
+    assert!(from_file.status.success(), "native path mode: {}", from_file.status);
+    assert_eq!(from_file.stdout, result.stdout);
+    assert!(!run_file(&root.join("missing.bina")).status.success());
+    assert!(!run_file(&root).status.success());
+    fs::write(&source_path, [0xff, 0xfe]).unwrap();
+    assert!(run_file(&source_path).stdout.is_empty());
+    fs::write(&source_path, vec![b' '; 65537]).unwrap();
+    assert!(!run_file(&source_path).status.success());
     let bpk = root.join("sample.bpk");
     fs::write(&bpk, result.stdout).unwrap();
     // Exercise the new protocol directly, independently of the host adapter.
@@ -227,7 +242,7 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     assert!(invoke([20,0,0], &[&expr[..expr.len()-1]]).is_empty());
     assert!(invoke([20,0,0], &[&[1,1,1,1]]).is_empty());
     let page: Vec<u8> = (0..4096).map(|i| (i * 137) as u8).collect();
-    assert_eq!(invoke([18,0,0], &[&page[..1256], &page[1256..]]), page);
+    assert_eq!(invoke([18,0,0], &[&page[..1348], &page[1348..]]), page);
     assert_eq!(invoke([18,0,0], &[&[1,2], &[3]]), [&[1,2,3][..], &[0;4093]].concat());
     assert_eq!(invoke([18,0,0], &[]), vec![0;4096]);
     assert!(invoke([18,0,0], &[&page, &[1]]).is_empty());
@@ -241,7 +256,7 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     assert_eq!(state, sha2::Sha256::digest(&page).to_vec());
     assert!(invoke([15,0,0], &[&state,&[0;65]]).is_empty());
     let layout = invoke([13,1,0], &[&4u32.to_le_bytes()]);
-    assert_eq!(layout.len(), 8+1256);
+    assert_eq!(layout.len(), 8+1348);
     assert_eq!(&layout[..4], &16384u32.to_le_bytes());
     assert_eq!(&layout[4..8], &256u32.to_le_bytes());
     assert!(invoke([13,0,0], &[&4u32.to_le_bytes()]).is_empty());

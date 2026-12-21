@@ -2158,3 +2158,11 @@ non-regular or oversized files, and validates each compiler output. The
 native filter bounds bytes read and its lexer rejects invalid UTF-8. The
 composite lexer still uses the host's source assembly and the existing pipe.
 This removes redundant source copying, not host file-open/process duties.
+
+The ARM64 macOS native compiler can now open one explicit regular source
+path itself: `compiler.native path/to/source.bina > source.bpk`. Without
+a path it still reads stdin. The native launcher rejects non-regular
+paths, failed opens, and inputs exceeding its read bound. The paired
+acceptance compares the two invocation modes using the third-generation
+compiler. Existing compiler artifacts still work through stdin; switching
+the whole rebuild's file-selection and process-launch duties is separate.

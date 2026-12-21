@@ -1,9 +1,34 @@
 // Reference for executable_filter_prefix in macho_header.bina.
 // Build-time reference only; the generated executable uses no assembler.
+// Optional argv[1] is a regular source file. Without it, read stdin.
 // Stack: input length/data, one-byte overflow probe, argument pointer, output.
 .text
 .p2align 2
 _start:
+  mov x27, #0
+  mov w9, w0
+  cmp w9, #1
+  b.eq Linput
+  cmp w9, #2
+  b.ne Lfail
+  ldr x0, [x1, #8]
+  mov x1, #4
+  mov x2, #0
+  mov x16, #5
+  svc #0x80
+  b.cs Lfail
+  mov x27, x0
+  sub sp, sp, #160
+  mov x1, sp
+  mov x16, #339
+  svc #0x80
+  b.cs Lfail
+  ldrh w9, [sp, #4]
+  add sp, sp, #160
+  and w9, w9, #0xf000
+  cmp w9, #8, lsl #12
+  b.ne Lfail
+Linput:
   sub sp, sp, #32, lsl #12
   sub sp, sp, #48
   mov x19, sp
@@ -19,7 +44,7 @@ Lread:
 Lmore:
   add x1, x19, #8
   add x1, x1, x21
-  mov x0, #0
+  mov x0, x27
   mov x2, x22
   mov x16, #3
   svc #0x80

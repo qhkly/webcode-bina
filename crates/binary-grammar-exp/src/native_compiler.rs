@@ -1149,10 +1149,12 @@ impl StandaloneEmitter {
             return Err("invalid executable machine code".into());
         }
         let frame = self.invoke([13, arity, 0], &[&(code.len() as u32).to_le_bytes()])?;
-        let prefix_len = if arity == 1 { 1256 } else { 1344 };
-        if frame.len() != 8 + prefix_len {
-            return Err("invalid native executable layout".into());
-        }
+        let prefix_len = match (arity, frame.len()) {
+            (1, 1264) => 1256, // Legacy stdin-only compiler.
+            (1, 1356) => 1348, // Compiler with optional source path.
+            (2..=8, 1352) => 1344,
+            _ => return Err("invalid native executable layout".into()),
+        };
         let text_size = u32::from_le_bytes(frame[..4].try_into().unwrap()) as usize;
         let sig_size = u32::from_le_bytes(frame[4..8].try_into().unwrap()) as usize;
         if !(16384..=540672).contains(&text_size) || text_size % 16384 != 0

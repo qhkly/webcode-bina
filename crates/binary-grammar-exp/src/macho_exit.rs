@@ -310,7 +310,11 @@ fn from_image_with_policy(
         prefix_args.push(Val::Int(*arity as i64));
     }
     let mut b = match call(prefix_export, &prefix_args)? {
-        Val::Bytes(bytes) if bytes.as_slice().len() == ENTRY_OFFSET + stub_len => {
+        Val::Bytes(bytes)
+            if bytes.as_slice().len() == ENTRY_OFFSET + stub_len
+                || (prefix_export == "executable_filter_prefix"
+                    && bytes.as_slice().len() == ENTRY_OFFSET + 324) =>
+        {
             bytes.as_slice().to_vec()
         }
         _ => return Err("invalid Bina executable prefix".into()),

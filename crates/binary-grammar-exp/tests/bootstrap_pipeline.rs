@@ -1042,6 +1042,33 @@ fn oversized_linked_emitter_runs_with_function_windows() -> Result<(), String> {
         out.stdout
     };
     assert!(call([6, 0, 0], &[]).starts_with(b"BEMIT17"));
+    let unit = staged.join("emitter.bpk");
+    let linked = fs::read(&unit).unwrap();
+    assert!(linked.len() > 65_534);
+    let scan_file = |path: &Path, offset:u64, mode:u8| {
+        let mut child = Command::new(&executable).arg("scan-linked-window").arg(path)
+            .env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let data=[offset.to_le_bytes().as_slice(),&[mode]].concat();
+        let sent=child.stdin.take().unwrap().write_all(&data);
+        let output=child.wait_with_output().unwrap();
+        if output.status.success() {sent.unwrap();}
+        output
+    };
+    let head = scan_file(&unit,0,3);
+    assert!(head.status.success(), "native file directory scan: {}", head.status);
+    assert_eq!(head.stdout,call([22,0,0], &[&linked[..65_533],&[3]]));
+    let start=u16::from_be_bytes(head.stdout[1..3].try_into().unwrap()) as usize;
+    let native=scan_file(&unit,start as u64,2);
+    assert!(native.status.success(), "native file body scan: {}", native.status);
+    assert_eq!(native.stdout,call([22,0,0], &[&linked[start..(start+65_533).min(linked.len())],&[2]]));
+    assert!(native.stdout.len()>1);
+    let beyond=scan_file(&unit,linked.len() as u64,2);
+    assert!(!beyond.status.success() && beyond.stdout.is_empty());
+    let invalid=scan_file(&unit,0,9);
+    assert!(!invalid.status.success() && invalid.stdout.is_empty());
+    let directory=scan_file(&root,0,3);
+    assert!(!directory.status.success() && directory.stdout.is_empty());
+
     let page: Vec<_> = (0..4096).map(|i| (i * 137) as u8).collect();
     assert_eq!(call([18, 0, 0], &[&page[..2004], &page[2004..]]), page);
     let layout = call([13, 1, 0], &[&4u32.to_le_bytes()]);

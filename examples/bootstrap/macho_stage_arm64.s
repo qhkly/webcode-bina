@@ -24,6 +24,8 @@ Lskip_emit_destination:
   b.eq Lplan_flag_start
   cmp w0, #5
   b.eq Lemit_arena_flag_start
+  cmp w0, #3
+  b.eq Lscan_window_flag_start
   cmp w0, #4
   b.eq Lemit_file_flag_start
   cmp w0, #2
@@ -49,6 +51,11 @@ Lemit_arena_flag_check:
   cbnz w12, Lemit_arena_flag_check
   mov x26, #1
   b Lemit_executable_flag_start
+Lscan_window_flag_start:
+  mov x27, x1
+  mov x28, #8
+  adr x10, Lscan_window_flag
+  b Lflag_start
 Lemit_file_flag_start:
   mov x26, #0
   mov x27, x1
@@ -211,6 +218,31 @@ Lread:
   b Lread
 Lreturn:
   ret
+Lopen_regular_file:
+  mov x1, #260
+  mov x2, #0
+  mov x16, #5
+  svc #0x80
+  b.cs Lfail
+  mov x27, x0
+  sub sp, sp, #160
+  mov x1, sp
+  mov x16, #339
+  svc #0x80
+  b.cs Lfail
+  ldrh w10, [sp, #4]
+  ldr x9, [sp, #96]
+  add sp, sp, #160
+  and w10, w10, #0xf000
+  cmp w10, #8, lsl #12
+  b.ne Lfail
+  ret
+Lclose_file:
+  mov x0, x27
+  mov x16, #6
+  svc #0x80
+  b.cs Lfail
+  ret
 Lplan_setup:
   // An emitter has five Bytes arguments. Use the unused seventh ABI
   // slot for fixed worker argv, PID, status, and the completed-step mask.
@@ -345,27 +377,9 @@ Lplan_emit_dest_path:
   strb w13, [x11], #1
   cbnz w13, Lplan_emit_dest_path
   add x0, x20, #256
-  mov x1, #260
-  mov x2, #0
-  mov x16, #5
-  svc #0x80
-  b.cs Lfail
-  mov x27, x0
-  sub sp, sp, #160
-  mov x1, sp
-  mov x16, #339
-  svc #0x80
-  b.cs Lfail
-  ldrh w9, [sp, #4]
-  ldr x25, [sp, #96]
-  add sp, sp, #160
-  and w9, w9, #0xf000
-  cmp w9, #8, lsl #12
-  b.ne Lfail
-  mov x0, x27
-  mov x16, #6
-  svc #0x80
-  b.cs Lfail
+  bl Lopen_regular_file
+  mov x25, x9
+  bl Lclose_file
   mov x9, #65534
   cmp x25, x9
   b.hi Lplan_worker
@@ -683,6 +697,8 @@ Lstage_image_fail:
   svc #0x80
   b Lfail
 Lpack_call:
+  mov x11, #0
+Lnative_call:
   str x30, [x20, #56]
   str w9, [sp, #8]
   mov x9, #3
@@ -690,12 +706,26 @@ Lpack_call:
   add x2, sp, #128, lsl #12
   add x2, x2, #128
   mov x9, sp
+  cbnz x11, Lnative_emit_args
   add x10, sp, #16
   stp x9, x10, [x2]
   add x9, sp, #2, lsl #12
   add x10, sp, #4, lsl #12
+  mov x11, x10
+  b Lnative_remaining_args
+Lnative_emit_args:
+  add x10, sp, #16, lsl #12
+  add x10, x10, #16
+  stp x9, x10, [x2]
+  add x9, sp, #32, lsl #12
+  add x9, x9, #32
+  add x10, sp, #48, lsl #12
+  add x10, x10, #48
+  add x11, sp, #64, lsl #12
+  add x11, x11, #64
+Lnative_remaining_args:
   stp x9, x10, [x2, #16]
-  str x10, [x2, #32]
+  str x11, [x2, #32]
   add x0, x2, #80
   mov x1, #8
   movk x1, #1, lsl #16
@@ -815,6 +845,8 @@ Lemit_file:
   str x25, [x20, #120]
   str xzr, [x20, #80]
   mov x24, #0
+  cmp x28, #8
+  b.eq Lemit_file_path
   ldr x10, [x27, #24]
   add x9, sp, #32, lsl #12
   add x9, x9, #32
@@ -831,29 +863,37 @@ Lemit_file_name:
 Lemit_file_open:
   cbz x23, Lfail
   str x23, [x9]
+Lemit_file_path:
   ldr x0, [x27, #16]
-  mov x1, #4
+  bl Lopen_regular_file
+  mov x21, x9
+  cmp x28, #8
+  b.ne Lemit_whole_file
+  add x1, x20, #128
+  mov x2, #9
+  bl Lread_exact
+  ldr x1, [x20, #128]
+  cmp x1, x21
+  b.hs Lfail
+  ldrb w9, [x20, #136]
+  sub w9, w9, #2
+  cmp w9, #1
+  b.hi Lfail
+  mov x0, x27
   mov x2, #0
-  mov x16, #5
+  mov x16, #199
   svc #0x80
   b.cs Lfail
-  mov x27, x0
-  sub sp, sp, #160
-  mov x1, sp
-  mov x16, #339
-  svc #0x80
-  b.cs Lfail
-  ldrh w9, [sp, #4]
-  add sp, sp, #160
-  and w9, w9, #0xf000
-  cmp w9, #8, lsl #12
-  b.ne Lfail
+  mov x21, #65533
+  b Lemit_file_buffer
+Lemit_whole_file:
+  mov x21, #65535
+Lemit_file_buffer:
   add x19, sp, #16, lsl #12
   add x19, x19, #16
   mov x22, #0
 Lemit_file_read:
-  mov x2, #65535
-  sub x2, x2, x22
+  sub x2, x21, x22
   add x1, x19, #8
   add x1, x1, x22
   mov x0, x27
@@ -862,21 +902,38 @@ Lemit_file_read:
   b.cs Lfail
   cbz x0, Lemit_file_end
   add x22, x22, x0
-  cmp x22, #16, lsl #12
-  b.hs Lfail
-  mov x9, #65535
-  cmp x22, x9
-  b.eq Lfail
-  b Lemit_file_read
+  cmp x22, x21
+  b.lo Lemit_file_read
+  cmp x28, #8
+  b.ne Lfail
 Lemit_file_end:
+  cmp x28, #8
+  b.eq Lscan_file_window
   cmp x22, #20
   b.lo Lfail
   str x22, [x19]
-  mov x0, x27
-  mov x16, #6
-  svc #0x80
-  b.cs Lfail
+  bl Lclose_file
   b Lemit_prepare
+Lscan_file_window:
+  str x22, [x19]
+  bl Lclose_file
+  add x9, sp, #32, lsl #12
+  add x9, x9, #32
+  mov x10, #1
+  str x10, [x9]
+  ldrb w10, [x20, #136]
+  strb w10, [x9, #8]
+  add x9, sp, #48, lsl #12
+  str xzr, [x9, #48]
+  add x9, sp, #64, lsl #12
+  str xzr, [x9, #64]
+  mov w9, #22
+  bl Lemit_call
+  cbz x21, Lfail
+  add x1, x19, #8
+  mov x2, x21
+  bl Lpack_write
+  b Lsuccess
 Lemit_store_root:
   // Save the tables and main body in a separate read-only argument slot.
   add x0, sp, #16, lsl #12
@@ -1140,39 +1197,14 @@ Lemit_package_signature:
   add x9, x23, x24
   b Lpack_begin
 Lemit_call:
-  str x30, [x20, #56]
-  str w9, [sp, #8]
-  mov x9, #3
-  str x9, [sp]
-  add x2, sp, #128, lsl #12
-  add x2, x2, #128
-  mov x9, sp
-  add x10, sp, #16, lsl #12
-  add x10, x10, #16
-  stp x9, x10, [x2]
-  add x9, sp, #32, lsl #12
-  add x9, x9, #32
-  add x10, sp, #48, lsl #12
-  add x10, x10, #48
-  stp x9, x10, [x2, #16]
-  add x9, sp, #64, lsl #12
-  add x9, x9, #64
-  str x9, [x2, #32]
-  add x0, x2, #80
-  mov x1, #8
-  movk x1, #1, lsl #16
-  bl Lbody
-  cbnz w0, Lfail
-  add x20, sp, #96, lsl #12
-  add x19, sp, #128, lsl #12
-  add x19, x19, #208
-  ldr x21, [x19]
-  ldr x30, [x20, #56]
-  ret
+  mov x11, #1
+  b Lnative_call
 Lemit_arena_flag:
   .asciz "--arena"
 Lemit_executable_flag:
   .asciz "emit-executable"
+Lscan_window_flag:
+  .asciz "scan-linked-window"
 Lemit_machine_flag:
   .asciz "emit-machine"
   .p2align 2
@@ -1180,7 +1212,7 @@ Lemit_machine_flag:
 Lsession_flag:
   .asciz "session"
 .p2align 3
-  .ascii "BINASR10"
+  .ascii "BINASR11"
 Larity:
   .quad 0
 Lbody:

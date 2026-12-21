@@ -2351,6 +2351,15 @@ and a failed emit is not retried through Rust. Only after both tools are
 ready does the supervisor publish the pair. Link phases and oversized
 packages retain their existing worker.
 
+Stage ABI 11 adds `emitter.native scan-linked-window <linked-package-file>`.
+The request on stdin is an eight-byte little-endian offset followed by one
+mode byte: 3 for the directory boundary, or 2 for complete expression ends
+in the current window. The emitter opens the regular file, seeks, and reads
+at most 65,533 bytes before calling the existing Bina scanner. Output matches
+the corresponding in-memory scan; a body-window reply of just byte 2 means
+no complete expression fits. This entry does not choose the next window,
+validate the full program, or replace the current oversized emit adapter.
+
 The next native stage ABI also accepts oversized linked input for
 `emit-machine`. The checked adapter indexes the original IR once and
 streams the unchanged header/main and ordered length-prefixed bodies in

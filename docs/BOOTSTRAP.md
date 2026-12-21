@@ -2227,3 +2227,13 @@ The intermediate writer ABI continues to use the legacy host rename; the
 newer ABI invokes the native rename and never retries it in the host. The
 host still launches processes, assembles the final executable image and
 coordinates staging and synchronization; this is not a host-free rebuild.
+
+Generated macOS ARM64 compilers also expose
+`compiler.native run-compiler /path/to/trusted/compiler.native source.bina [output.bpk]`.
+Unlike the replacement handoff, this mode starts the child and waits for it.
+The child receives its executable path, source path and optional package
+destination, with inherited standard streams and an empty environment.
+Provide the package destination for checked compilation: invalid source or
+an existing destination fails without writing an output file. A normal exit code is returned
+unchanged; spawn errors and signal termination return 125. This primitive
+does not yet run the full paired rebuild.

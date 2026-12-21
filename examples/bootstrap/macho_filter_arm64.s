@@ -131,8 +131,12 @@ Lexit:
 Lhandoff:
   // Replace this process with the explicitly trusted next compiler.
   // The child receives only its executable path and one source path.
+  mov w14, w9
   cmp w9, #4
+  b.eq Ldispatch
+  cmp w9, #5
   b.ne Lfail
+Ldispatch:
   ldr x9, [x1, #8]
   ldrb w11, [x9]
   cmp w11, #119
@@ -143,6 +147,10 @@ Lhandoff:
   adr x10, Lpublish_flag
   mov w13, #2
   b.eq Lflag
+  cmp w11, #114
+  adr x10, Lrun_flag
+  mov w13, #4
+  b.eq Lflag
   adr x10, Lhandoff_flag
   mov w13, #0
 Lflag:
@@ -151,6 +159,9 @@ Lflag:
   cmp w11, w12
   b.ne Lfail
   cbnz w12, Lflag
+  tbnz w13, #2, Lspawn
+  cmp w14, #4
+  b.ne Lfail
   tbnz w13, #1, Lpublish
   cbnz w13, Lraw
   add x1, x1, #16
@@ -161,6 +172,37 @@ Lflag:
   mov x16, #59
   svc #0x80
   b Lfail
+Lspawn:
+  // Spawn the explicitly supplied compiler with source and optional output paths.
+  // Inherit standard I/O, never invoke a shell, and pass an empty env.
+  sub sp, sp, #32
+  stp xzr, xzr, [sp]
+  str xzr, [sp, #16]
+  mov x0, sp
+  add x3, x1, #16
+  ldr x1, [x3]
+  mov x2, #0
+  add x4, sp, #16
+  mov x16, #244
+  svc #0x80
+  b.cs Lfail
+Lwait:
+  ldr w0, [sp]
+  add x1, sp, #4
+  mov x2, #0
+  mov x3, #0
+  mov x16, #7
+  svc #0x80
+  b.cc Lwait_status
+  cmp w0, #4
+  b.eq Lwait
+  b Lfail
+Lwait_status:
+  ldr w0, [sp, #4]
+  tst w0, #0x7f
+  b.ne Lfail
+  ubfx w0, w0, #8, #8
+  b Lexit
 Lpublish:
   // renameatx_np(AT_FDCWD, staged, AT_FDCWD, output, RENAME_EXCL).
   ldr x3, [x1, #24]
@@ -213,5 +255,8 @@ Lhandoff_flag:
 Lpublish_flag:
   .asciz "publish-pair"
   .p2align 2
-  .ascii "BINAWR02"
+Lrun_flag:
+  .asciz "run-compiler"
+  .p2align 2
+  .ascii "BINAWR03"
 Lbody:

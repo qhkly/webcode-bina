@@ -946,7 +946,7 @@ pub(crate) fn standalone_output_abi(path: &Path) -> R<u8> {
     use std::io::{Seek, SeekFrom};
     if !standalone_supports_source_path(path)? { return Ok(0); }
     let mut executable = fs::File::open(path).map_err(|e| e.to_string())?;
-    for (offset, expected, abi) in [(1784, b"BINAWR02", 2), (1720, b"BINAWR01", 1)] {
+    for (offset, expected, abi) in [(1944, b"BINAWR03", 3), (1784, b"BINAWR02", 2), (1720, b"BINAWR01", 1)] {
         executable.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
         let mut marker = [0; 8];
         match executable.read_exact(&mut marker) {
@@ -1283,6 +1283,7 @@ impl StandaloneEmitter {
             (1, 1560) => 1552, // Compiler with explicit package output.
             (1, 1736) => 1728, // Compiler with native executable writing.
             (1, 1800) => 1792, // Compiler with native paired publication.
+            (1, 1960) => 1952, // Compiler with native child wait.
             (2..=8, 1352) => 1344,
             _ => return Err("invalid native executable layout".into()),
         };

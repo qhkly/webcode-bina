@@ -227,7 +227,7 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     assert!(!rejected_output.exists());
     // The paired rebuild recognizes this marker and must use the native
     // writer for the second and third generations, not the legacy writer.
-    assert_eq!(&expected_compiler[1784..1792], b"BINAWR02");
+    assert_eq!(&expected_compiler[1944..1952], b"BINAWR03");
     let write_executable = |bytes: &[u8], dest: &Path| {
         let mut child = Command::new(&compiler)
             .args(["write-executable", "-"]).arg(dest).env_clear()
@@ -277,6 +277,34 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     assert_eq!(chained.stdout, result.stdout);
     assert!(!handoff("--wrong-mode", &next_compiler).status.success());
     assert!(!handoff("--handoff-compiler", &root.join("missing-compiler")).status.success());
+    let supervise = |next: &Path, source: &Path| {
+        Command::new(&compiler).arg("run-compiler").arg(next).arg(source)
+            .env_clear().current_dir(&third).stdin(Stdio::null()).output().unwrap()
+    };
+    let supervised = supervise(&next_compiler, &source_path);
+    assert!(supervised.status.success(), "native child wait: {}", supervised.status);
+    assert_eq!(supervised.stdout, result.stdout);
+    // The stdin/stdout compiler's invalid-source convention is no package.
+    // Preserve both its status and empty output when supervised.
+    let empty = supervise(&next_compiler, &bad_source);
+    let direct_empty = run_file(&bad_source);
+    assert_eq!(empty.status, direct_empty.status);
+    assert!(empty.stdout.is_empty() && direct_empty.stdout.is_empty());
+    assert_eq!(supervise(&next_compiler, &root.join("missing-source.bina")).status.code(), Some(125));
+    assert_eq!(supervise(&root.join("missing-compiler"), &source_path).status.code(), Some(125));
+    let supervise_package = |source: &Path, dest: &Path| {
+        Command::new(&compiler).arg("run-compiler").arg(&next_compiler)
+            .arg(source).arg(dest).env_clear().current_dir(&third)
+            .stdin(Stdio::null()).output().unwrap()
+    };
+    let supervised_package = root.join("supervised-package.bpk");
+    assert!(supervise_package(&source_path, &supervised_package).status.success());
+    assert_eq!(fs::read(&supervised_package).unwrap(), result.stdout);
+    let failed_package = root.join("supervised-failure.bpk");
+    assert_eq!(supervise_package(&bad_source, &failed_package).status.code(), Some(125));
+    assert!(!failed_package.exists());
+    assert_eq!(supervise_package(&source_path, &supervised_package).status.code(), Some(125));
+    assert_eq!(fs::read(&supervised_package).unwrap(), result.stdout);
     fs::remove_dir_all(&second).unwrap();
     assert!(!run_file(&root.join("missing.bina")).status.success());
     assert!(!run_file(&root).status.success());
@@ -334,8 +362,8 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     assert_eq!(state, sha2::Sha256::digest(&page).to_vec());
     assert!(invoke([15,0,0], &[&state,&[0;65]]).is_empty());
     let layout = invoke([13,1,0], &[&4u32.to_le_bytes()]);
-    assert_eq!(layout.len(), 8 + 1792);
-    assert_eq!(&layout[layout.len() - 8..], b"BINAWR02");
+    assert_eq!(layout.len(), 8 + 1952);
+    assert_eq!(&layout[layout.len() - 8..], b"BINAWR03");
     assert_eq!(&layout[..4], &16384u32.to_le_bytes());
     assert_eq!(&layout[4..8], &256u32.to_le_bytes());
     assert!(invoke([13,0,0], &[&4u32.to_le_bytes()]).is_empty());

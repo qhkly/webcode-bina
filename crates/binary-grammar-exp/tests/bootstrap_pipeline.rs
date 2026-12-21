@@ -612,6 +612,20 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     assert_eq!(function_verdicts(77,0),(true,true),"function parameter is in scope");
     assert_eq!(function_verdicts(78,0),(false,false),"undefined local inside function");
     assert_eq!(function_verdicts(77,1),(false,false),"parameter type cannot be relabeled as Int");
+    for (return_tag, accepted) in [(0, true), (1, false), (2, false)] {
+        let mut pkg=b"BINAIR01".to_vec();
+        pkg.extend_from_slice(&1u32.to_le_bytes());
+        pkg.extend_from_slice(&[0;8]);
+        pkg.extend_from_slice(&19u64.to_le_bytes());
+        pkg.extend_from_slice(&[0,return_tag]);
+        pkg.extend_from_slice(&literal);
+        pkg.extend_from_slice(&literal);
+        let rust=compiler::load_compiled_package(&pkg).is_ok();
+        let native=invoke([22,0,0], &[&literal,&[13],&[return_tag]])==[1];
+        assert_eq!((rust,native),(accepted,accepted),"literal return must match the signature");
+    }
+    assert_eq!(invoke([22,0,0], &[&bound_local,&[13],&[0]]), [2],
+        "unknown result must not be reported as checked");
     let mut mistyped_local=bound_local.clone();
     *mistyped_local.last_mut().unwrap()=1;
     assert_eq!(verdicts(&mistyped_local),(false,false),"local type cannot be relabeled as Bool");

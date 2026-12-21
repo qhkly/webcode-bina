@@ -170,6 +170,17 @@ pub fn body_scope(p:Bytes,ids:Bytes)->Bytes {
 pub fn typed_scope(p:Bytes,ids:Bytes)->Bytes {
     if byte_len(p)==0 {bytes(0x0c)}else{scope(p,ids,9)}
 }
+pub fn return_type(p:Bytes,expected:Bytes)->Bytes {
+    if byte_len(p)==0 || byte_len(expected)!=1 {bytes(0x)}else{
+        let end:Bytes=argument_end(p,0);
+        if byte_len(end)!=2 || output.be16(end,0)!=byte_len(p) {bytes(0x02)}else{
+            let actual:Int=argument_type(p,0);
+            if actual==255 {bytes(0x02)}else{
+                if actual==byte_at(expected,0) {bytes(0x01)}else{bytes(0x)}
+            }
+        }
+    }
+}
 pub fn main_scope(p:Bytes)->Bytes {
     if byte_len(p)==0 {bytes(0x08)}else{body_scope(p,bytes(0x))}
 }

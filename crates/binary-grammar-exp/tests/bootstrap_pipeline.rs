@@ -459,6 +459,12 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     assert!(invoke([10, 0, 0], &[&symbols, &keys[..keys.len()-1]]).is_empty());
     keys[3] = b'x';
     assert!(invoke([10, 0, 0], &[&symbols, &keys]).is_empty());
+    assert_eq!(invoke([22, 0, 0], &[&[], &[2]]), [2]);
+    let literal = [0,0,0,0,0,0,0,0,0];
+    let mut two = literal.to_vec();
+    two.extend_from_slice(&literal);
+    assert_eq!(invoke([22, 0, 0], &[&two, &[2]]), [2,0,9,0,18]);
+    assert_eq!(invoke([22, 0, 0], &[&two[..17], &[2]]), [2,0,9]);
     assert_eq!(invoke([20, 0, 0], &[&[], &[0]]), [2]);
     let mut call = vec![3];
     call.extend_from_slice(&19u64.to_le_bytes());

@@ -63,9 +63,19 @@ fn import_records(p:Bytes)->Bytes {
         }
     }
 }
+fn complete_expressions(p:Bytes)->Bytes {
+    if byte_len(p)>65533 {bytes(0x)}else{
+        let r:Bytes=while st:Bytes=bytes(0x010000);byte_at(st,0)==1 && byte_len(st)<19 && output.be16(st,1)<byte_len(p){
+            let end:Bytes=expression_end(p,output.be16(st,1));
+            if byte_len(end)==2 {byte_concat(byte_concat(bytes(0x01),end),byte_concat(byte_slice(st,3,byte_len(st)),end))}
+            else{byte_concat(bytes(0x00),byte_slice(st,1,byte_len(st)))}
+        };
+        byte_concat(bytes(0x02),byte_slice(r,3,byte_len(r)))
+    }
+}
 pub fn package_ranges(p:Bytes,mode:Bytes)->Bytes {
     if byte_len(mode)==0 {function_ranges(p)}else{
-        if mode==bytes(0x01) {import_records(p)}else{bytes(0x)}
+        if mode==bytes(0x01) {import_records(p)}else{if mode==bytes(0x02) {complete_expressions(p)}else{bytes(0x)}}
     }
 }
 fn main()->Int{0}

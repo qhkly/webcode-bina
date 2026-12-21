@@ -1548,7 +1548,10 @@ impl StandaloneEmitter {
         let required_abi = if package.len() > 65_534 { 6 } else { 5 };
         if stage_abi >= required_abi && self.protocol_descriptor()?.starts_with(b"BEMIT17") {
             self.check_identity()?;
-            let frame = compiler::arm64_emission_frame(package, name, compiler_arena)?;
+            let native_ranges = package.len() > 65_534 && self.invoke([22,0,0], &[&[], &[2]]).map_err(|e|format!("probe native body scan: {e}"))? == [2];
+            let scan = |window: &[u8]| self.invoke([22,0,0], &[window, &[2]]).map_err(|e|format!("scan {} bytes for native body boundaries: {e}",window.len()));
+            let frame = compiler::arm64_emission_frame(package, name, compiler_arena,
+                if native_ranges {Some(&scan)} else {None})?;
             let result = call_standalone_with_limited_output(
                 &self.path, &self.scratch, Stdio::piped(), Some(&frame),
                 &[std::ffi::OsStr::new("emit-machine")], 524_288 + 10,

@@ -865,19 +865,25 @@ impl<'a> Reader<'a> {
     }
 }
 pub(super) fn decode(bytes: &[u8]) -> R<Executable> {
-    decode_impl(bytes, None)
+    decode_impl(bytes, None, None)
 }
 
 pub(super) fn decode_with_body_ranges(
     bytes: &[u8],
 ) -> R<(Executable, Vec<std::ops::Range<usize>>)> {
     let mut ranges = Vec::new();
-    let program = decode_impl(bytes, Some(&mut ranges))?;
+    let program = decode_impl(bytes, Some(&mut ranges), None)?;
     Ok((program, ranges))
 }
 
+pub(super) fn decode_with_body_start(bytes: &[u8]) -> R<(Executable, usize)> {
+    let mut start = 0;
+    let program = decode_impl(bytes, None, Some(&mut start))?;
+    Ok((program, start))
+}
+
 fn decode_impl(
-    bytes: &[u8], mut ranges: Option<&mut Vec<std::ops::Range<usize>>>,
+    bytes: &[u8], mut ranges: Option<&mut Vec<std::ops::Range<usize>>>, start: Option<&mut usize>,
 ) -> R<Executable> {
     if bytes.len() > MAX_BYTES || !bytes.starts_with(COMPILED_MAGIC) {
         return Err("invalid compiled IR header".into());
@@ -939,6 +945,7 @@ fn decode_impl(
             return Err("invalid IR export".into());
         }
     }
+    if let Some(start) = start { *start = r.pos; }
     let mut functions = BTreeMap::new();
     for (id, ps) in params {
         let mut env = ps.iter().copied().collect();

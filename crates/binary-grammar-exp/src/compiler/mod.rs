@@ -943,7 +943,41 @@ pub(crate) fn arm64_export_profile(program: &Program, name: &str, general: bool)
 /// Serialize a checked package as a single native-emission request. For
 /// oversized IR, the host indexes the original bodies once, then the
 /// emitter owns the scan/lower/emit loop over the bounded stream.
-pub(crate) fn arm64_emission_frame(package: &[u8], name: &str, arena: bool) -> R<Vec<u8>> {
+fn native_body_windows(
+    package: &[u8], start: usize, expected: usize, scan: &dyn Fn(&[u8]) -> R<Vec<u8>>,
+) -> R<Vec<std::ops::Range<usize>>> {
+    let mut cursor=start;
+    let mut ranges=Vec::with_capacity(expected);
+    while cursor<package.len() {
+        let mut end=cursor.saturating_add(16_384).min(package.len());
+        let limit=cursor.saturating_add(65_533).min(package.len());
+        let mut out=scan(&package[cursor..end])?;
+        if out==[2] && end<limit {
+            end=limit;
+            out=scan(&package[cursor..end])?;
+        }
+        if out.first()!=Some(&2) || out.len()<3 || out.len()%2!=1 {
+            return Err("native body scan made no progress".into());
+        }
+        let mut last=cursor;
+        for offset in out[1..].chunks_exact(2) {
+            let next=cursor+usize::from(u16::from_be_bytes(offset.try_into().unwrap()));
+            if next<=last || next>end || ranges.len()==expected {
+                return Err("invalid native body range".into());
+            }
+            ranges.push(last..next);
+            last=next;
+        }
+        cursor=last;
+    }
+    if ranges.len()!=expected {return Err("native body range count mismatch".into());}
+    Ok(ranges)
+}
+
+pub(crate) fn arm64_emission_frame(
+    package: &[u8], name: &str, arena: bool,
+    scanner: Option<&dyn Fn(&[u8]) -> R<Vec<u8>>>,
+) -> R<Vec<u8>> {
     if name.is_empty() || name.len() > 128 { return Err("invalid native export name".into()); }
     let mut frame = Vec::new();
     if package.len() <= 65_534 {
@@ -952,8 +986,15 @@ pub(crate) fn arm64_emission_frame(package: &[u8], name: &str, arena: bool) -> R
         frame.extend_from_slice(name.as_bytes());
         frame.extend_from_slice(package);
     } else {
-        let (program, ranges) = compiled::decode_with_body_ranges(package)?;
-        let (_, _, count) = arm64_export_profile(&Program(program), name, true)?;
+        let (count,ranges)=if let Some(scan)=scanner {
+            let (program, start)=compiled::decode_with_body_start(package)?;
+            let (_,_,count)=arm64_export_profile(&Program(program),name,true)?;
+            (count,native_body_windows(package,start,count+1,scan)?)
+        }else{
+            let (program,ranges)=compiled::decode_with_body_ranges(package)?;
+            let (_,_,count)=arm64_export_profile(&Program(program),name,true)?;
+            (count,ranges)
+        };
         let main = ranges.last().ok_or("missing ARM64 root body")?.clone();
         let header_end = ranges[0].start;
         let root_len = header_end + main.len();

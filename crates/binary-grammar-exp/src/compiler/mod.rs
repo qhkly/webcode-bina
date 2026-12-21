@@ -382,6 +382,51 @@ fn raw_import_records(mut frame:&[u8])->R<Vec<(u64,String,Vec<u8>)>> {
     Ok(out)
 }
 
+/// The two rebuilt executables have fixed, checked Bytes ABIs. Reuse
+/// the same typed native lookup used for imports; no extra emitter code.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn encoded_entry_from_linker(
+    table: &[u8],
+    entry: &str,
+    policy: &mut LinkPolicy<'_>,
+    require_native: bool,
+) -> R<u64> {
+    let arity = match entry {
+        "compile_pipeline" => 1,
+        "emit_stage" => 5,
+        _ if !require_native => return raw_entry_identity(table, entry),
+        _ => return Err("native-link acceptance has no ABI for the requested entry".into()),
+    };
+    let key = native_symbol_key(entry, (0..arity).map(|_| Ty::Bytes), Ty::Bytes);
+    let id = policy(10, table, &key)?.ok_or("native entry lookup unavailable")?;
+    let id = id.as_slice().try_into().map_err(|_| "missing, ambiguous, or incompatible native entry")?;
+    let id = u64::from_le_bytes(id);
+    if id == 0 { return Err("invalid native entry identity".into()); }
+    Ok(id)
+}
+
+#[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
+#[test]
+fn native_entry_lookup_uses_the_checked_bytes_abi_and_never_falls_back_on_failure() {
+    let mut old_table = vec![1, b'y', 1, 0];
+    old_table.extend_from_slice(&123u64.to_le_bytes());
+    let mut absent = |_: u8, _: &[u8], _: &[u8]| Ok(Some(Vec::new()));
+    assert_eq!(encoded_entry_from_linker(&old_table, "y", &mut absent, false).unwrap(), 123);
+    assert!(encoded_entry_from_linker(&old_table, "y", &mut absent, true).is_err());
+    assert!(encoded_entry_from_linker(&old_table, "compile_pipeline", &mut absent, false).is_err());
+
+    for (name, arity) in [("compile_pipeline", 1), ("emit_stage", 5)] {
+        let mut lookup = |op: u8, _: &[u8], key: &[u8]| {
+            assert_eq!(op, 10);
+            assert_eq!(key[0] as usize, name.len());
+            assert_eq!(&key[1..1 + name.len()], name.as_bytes());
+            assert_eq!(key[1 + name.len()] as usize, arity + 1);
+            assert_eq!(&key[2 + name.len()..], vec![2; arity + 1]);
+            Ok(Some(42u64.to_le_bytes().to_vec()))
+        };
+        assert_eq!(encoded_entry_from_linker(&old_table, name, &mut lookup, true).unwrap(), 42);
+    }
+}
 /// Link canonical encoded modules without reconstructing or rewriting AST bodies.
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub(crate) fn link_encoded_unit(
@@ -391,6 +436,7 @@ pub(crate) fn link_encoded_unit(
     packages:&std::collections::BTreeMap<String,Vec<u8>>,
     symbols:&std::collections::BTreeMap<String,Vec<u8>>,
     policy:&mut LinkPolicy<'_>,
+    require_native_entry: bool,
 )->R<Vec<u8>> {
     use std::collections::BTreeMap;
     type Key = (String,u64);
@@ -439,7 +485,7 @@ pub(crate) fn link_encoded_unit(
         }
     }
     let table=symbols.get(root).ok_or("missing raw root symbol table")?;
-    let root_id=raw_entry_identity(table,entry)?;
+    let root_id=encoded_entry_from_linker(table, entry, policy, require_native_entry)?;
     let root_key=(root.to_owned(),root_id);
     if !ids.contains_key(&root_key) {return Err("missing raw entry function".into());}
     let mut graph=Vec::new();

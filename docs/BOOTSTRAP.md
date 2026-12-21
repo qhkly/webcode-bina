@@ -2091,3 +2091,10 @@ older locally trusted artifacts when the flag is omitted. The ARM64 paired
 rebuild regression uses this mode for its second and third generations and
 compares both binaries byte for byte. This gate does not remove the Rust
 host's file/process I/O, package checks, or orchestration.
+
+
+The paired rebuild now looks up the two native entry points using their
+fixed Bytes ABIs and the emitter's existing typed symbol-table operation.
+Missing, ambiguous, and ABI-incompatible entries fail; no new bytecode is
+added to the emitter. Strict acceptance requires this native lookup. The
+host still prepares files and schedules the overall rebuild.

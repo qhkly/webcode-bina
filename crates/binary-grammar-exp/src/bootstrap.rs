@@ -1026,7 +1026,7 @@ fn rebuild_fresh_pair(
         let (programs,edges) = link_fresh_modules(programs,deps,root,&extra_edges,
             if extended { Some(&mut policy) } else { None },Some(&aliases))?;
         if raw_link {
-            return compiler::link_encoded_unit(root,entry,&programs,&edges,&packages,&symbols,&mut policy);
+            return compiler::link_encoded_unit(root,entry,&programs,&edges,&packages,&symbols,&mut policy,require_native_link);
         }
         let linked = if relocation {
             compiler::link_relocated_with_symbols(root,programs,&edges,&mut policy,&symbols)?

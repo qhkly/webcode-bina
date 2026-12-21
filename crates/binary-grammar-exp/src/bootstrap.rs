@@ -1101,39 +1101,65 @@ enum PairedTarget {
 }
 
 #[cfg(any(test, all(target_arch = "aarch64", target_os = "macos")))]
-fn checked_paired_order(reply: &[u8]) -> R<[PairedTarget; 2]> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PairedStep {
+    Link(PairedTarget),
+    Emit(PairedTarget),
+}
+
+#[cfg(any(test, all(target_arch = "aarch64", target_os = "macos")))]
+fn checked_paired_plan(reply: &[u8]) -> R<[PairedStep; 4]> {
+    use PairedStep::{Emit, Link};
     use PairedTarget::{Compiler, Emitter};
-    match reply {
-        [] | [1, 2] => Ok([Compiler, Emitter]),
-        [2, 1] => Ok([Emitter, Compiler]),
-        _ => Err("invalid native paired rebuild order".into()),
+    let steps = match reply {
+        [] | [1, 2] => [1, 2, 3, 4],
+        [2, 1] => [2, 1, 4, 3],
+        [a, b, c, d] => [*a, *b, *c, *d],
+        _ => return Err("invalid native paired rebuild plan length".into()),
+    };
+    let mut plan = [Link(Compiler); 4];
+    let mut seen = 0u8;
+    for (slot, code) in plan.iter_mut().zip(steps) {
+        let (step, needs) = match code {
+            1 => (Link(Compiler), 0),
+            2 => (Link(Emitter), 0),
+            3 => (Emit(Compiler), 1 << 1),
+            4 => (Emit(Emitter), 1 << 2),
+            _ => return Err("unknown native paired rebuild step".into()),
+        };
+        let bit = 1 << code;
+        if seen & bit != 0 || seen & needs != needs {
+            return Err("duplicate or out-of-order native paired rebuild step".into());
+        }
+        seen |= bit;
+        *slot = step;
     }
+    Ok(plan)
 }
 
 #[test]
-fn native_paired_order_checks_all_targets_once() {
+fn native_paired_plan_checks_dependencies_and_compatibility() {
+    use PairedStep::{Emit, Link};
     use PairedTarget::{Compiler, Emitter};
-    assert_eq!(checked_paired_order(&[]).unwrap(), [Compiler, Emitter]);
-    assert_eq!(checked_paired_order(&[1, 2]).unwrap(), [Compiler, Emitter]);
-    assert_eq!(checked_paired_order(&[2, 1]).unwrap(), [Emitter, Compiler]);
-    for bad in [&[1][..], &[2, 2][..], &[1, 3][..], &[1, 2, 1][..]] {
-        assert!(checked_paired_order(bad).is_err());
+    assert_eq!(checked_paired_plan(&[]).unwrap(), [Link(Compiler), Link(Emitter), Emit(Compiler), Emit(Emitter)]);
+    assert_eq!(checked_paired_plan(&[2, 1]).unwrap(), [Link(Emitter), Link(Compiler), Emit(Emitter), Emit(Compiler)]);
+    assert_eq!(checked_paired_plan(&[2, 4, 1, 3]).unwrap(), [Link(Emitter), Emit(Emitter), Link(Compiler), Emit(Compiler)]);
+    for bad in [&[1][..], &[2, 2], &[4, 2, 1, 3], &[1, 1, 2, 3], &[1, 2, 3, 9]] {
+        assert!(checked_paired_plan(bad).is_err());
     }
 }
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-fn rebuild_fresh_pair(
+fn rebuild_fresh_target(
     sources: &Path,
     previous: &Path,
-    scratch: &Path,
+    temp: &crate::native_compiler::Scratch,
     emitter: &crate::native_compiler::StandaloneEmitter,
     require_native_link: bool,
-    order: [PairedTarget; 2],
-) -> R<[(PairedTarget, Vec<u8>); 2]> {
+    target: PairedTarget,
+) -> R<Vec<u8>> {
     use std::collections::BTreeMap;
-    let previous = fs::canonicalize(previous).map_err(|e| e.to_string())?;
-    let temp = crate::native_compiler::Scratch::new(scratch)?;
-    let path_input = crate::native_compiler::standalone_supports_source_path(&previous)?;
+    let path_input = crate::native_compiler::standalone_supports_source_path(previous)?;
     let native_imports = emitter.supports_import_aliases()?;
     let extended = emitter.supports_link_graph()?;
     let native_writer = emitter.supports_package_writer()?;
@@ -1190,13 +1216,13 @@ fn rebuild_fresh_pair(
         let mut add = |name:String, recipe:SourceRecipe| -> R<()> {
             let compiled = match recipe {
                 SourceRecipe::File(file) if path_input => crate::native_compiler::compile_standalone_source_path(
-                    &previous, &temp, &sources.join(file),
+                    previous, temp, &sources.join(file),
                 ),
                 SourceRecipe::File(file) => crate::native_compiler::compile_standalone_source_file(
-                    &previous, &temp, &sources.join(file),
+                    previous, temp, &sources.join(file),
                 ),
                 SourceRecipe::Lexer => recipe.load(sources).and_then(|code|
-                    crate::native_compiler::call_standalone(&previous,&temp,code.as_bytes())),
+                    crate::native_compiler::call_standalone(previous,temp,code.as_bytes())),
             };
             let (program,imports,exports,bytes) = compiled.and_then(&verify)
                 .map_err(|e|format!("{name}: {e}"))?;
@@ -1227,7 +1253,7 @@ fn rebuild_fresh_pair(
         };
         compiler::native_export_unit_with_policy(linked,entry,if extended {Some(&mut policy)} else {None})
     };
-    let build_target = |target| match target {
+    match target {
         PairedTarget::Compiler => build(compiler_source_recipes(),COMPILER_DEPS,"pipeline","compile_pipeline",
             "compile_pipeline.bina",&[]),
         PairedTarget::Emitter => build(emitter_source_recipes(),EMITTER_DEPS,"controller","emit_stage",
@@ -1235,9 +1261,7 @@ fn rebuild_fresh_pair(
                 ("output","package_writer.bina"),("header","macho_header.bina"),
                 ("sign","macho_signature.bina"),("hash","sha256.bina"),("ranges","package_ranges.bina"),
             ]),
-    };
-    let [first, second] = order;
-    Ok([(first, build_target(first)?), (second, build_target(second)?)])
+    }
 }
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -1339,17 +1363,30 @@ fn rebuild_standalone_toolchain_with_policy(
         }
         let mut emitter =
             crate::native_compiler::StandaloneEmitter::open(previous_emitter, scratch)?;
-        let order = checked_paired_order(emitter.paired_rebuild_order()?)?;
-        let units = rebuild_fresh_pair(
-            sources, previous_compiler, scratch, &emitter, require_native_link, order,
-        )?;
-        let mut images = Vec::with_capacity(units.len());
-        for (target, unit) in units {
-            let (file, entry) = match target {
-                PairedTarget::Compiler => ("compiler.native", "compile_pipeline"),
-                PairedTarget::Emitter => ("emitter.native", "emit_stage"),
+        let plan = checked_paired_plan(emitter.paired_rebuild_plan()?)?;
+        let previous = fs::canonicalize(previous_compiler).map_err(|e| e.to_string())?;
+        let temp = crate::native_compiler::Scratch::new(scratch)?;
+        let mut units: [Option<Vec<u8>>; 2] = [None, None];
+        let mut images = Vec::with_capacity(2);
+        for step in plan {
+            let target = match step {
+                PairedStep::Link(target) | PairedStep::Emit(target) => target,
             };
-            images.push((file, emitter.emit_executable(&unit, entry)?));
+            let (slot, file, entry) = match target {
+                PairedTarget::Compiler => (0, "compiler.native", "compile_pipeline"),
+                PairedTarget::Emitter => (1, "emitter.native", "emit_stage"),
+            };
+            match step {
+                PairedStep::Link(_) => {
+                    units[slot] = Some(rebuild_fresh_target(
+                        sources, &previous, &temp, &emitter, require_native_link, target,
+                    )?);
+                }
+                PairedStep::Emit(_) => {
+                    let unit = units[slot].take().ok_or("missing linked native target")?;
+                    images.push((file, emitter.emit_executable(&unit, entry)?));
+                }
+            }
         }
         fs::create_dir(output).map_err(|e| e.to_string())?;
         let publish = || -> R<()> {

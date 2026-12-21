@@ -225,7 +225,7 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
         let id:Int=byte_at(op,1);
         let arena:Int=byte_at(op,2);
         if arena>1 {bytes(0x)}else{
-            if k==6 {bytes(0x42454d495431340201)}else{
+            if k==6 {bytes(0x42454d4954313402040103)}else{
             if k==22 {ranges.package_ranges(a,b)}else{
             if k==21 {output.export_symbols(a)}else{
             if k==20 {output.call_targets(a)}else{

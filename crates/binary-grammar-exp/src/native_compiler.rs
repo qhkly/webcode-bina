@@ -1121,7 +1121,7 @@ impl StandaloneEmitter {
 
     fn protocol(&self) -> R<&[u8]> {
         let descriptor = self.protocol_descriptor()?;
-        if descriptor.len() == b"BEMIT14".len() + 2 && descriptor.starts_with(b"BEMIT14") {
+        if matches!(descriptor.len(), 9 | 11) && descriptor.starts_with(b"BEMIT14") {
             return Ok(b"BEMIT14");
         }
         Ok(descriptor)
@@ -1140,7 +1140,7 @@ impl StandaloneEmitter {
         call_standalone(&self.path, &self.scratch, &frame)
     }
 
-    pub(crate) fn paired_rebuild_order(&self) -> R<&[u8]> {
+    pub(crate) fn paired_rebuild_plan(&self) -> R<&[u8]> {
         let descriptor = self.protocol_descriptor()?;
         Ok(descriptor.strip_prefix(b"BEMIT14").unwrap_or_default())
     }

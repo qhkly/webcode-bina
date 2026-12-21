@@ -245,7 +245,7 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         assert!(r.status.success(), "operation {:?}: {}",op,r.status);
         r.stdout
     };
-    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT14\x02\x01");
+    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT14\x02\x04\x01\x03");
     let expr = [3,7,0,0,0,0,0,0,0,0,1,3,9,0,0,0,0,0,0,0,0,0];
     assert_eq!(invoke([20,0,0], &[&expr]), [1,7,0,0,0,0,0,0,0,9,0,0,0,0,0,0,0]);
     assert_eq!(invoke([20,0,0], &[&[1,1]]), [1]);

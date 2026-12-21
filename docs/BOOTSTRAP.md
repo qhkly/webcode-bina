@@ -2178,3 +2178,12 @@ with no shell. It requires an executable you already trust and does not
 confer any additional authority. The paired acceptance tries this between
 two native generations and compares the compiled sample against
 direct invocation. The complete rebuild still uses the Rust coordinator.
+
+New BEMIT14 descriptors provide a four-step paired build plan instead of a
+target order alone. Bina now orders compilation/linking and image emission
+separately. The current plan finishes the emitter image before building the
+compiler image; both still depend only on the preceding generation. The
+coordinator rejects unknown or repeated steps and emission before linking;
+it publishes only once both images have been checked. Legacy descriptors
+retain their former order. The host still owns process I/O and executes each
+planned action rather than choosing the order.

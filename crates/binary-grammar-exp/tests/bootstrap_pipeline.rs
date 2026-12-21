@@ -352,7 +352,7 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         assert!(r.status.success(), "operation {:?}: {}",op,r.status);
         r.stdout
     };
-    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT16\x02\x04\x01\x03");
+    assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT17\x02\x04\x01\x03");
     let phase_plan = [2, 4, 1, 3];
     for (i, step) in phase_plan.iter().enumerate() {
         assert_eq!(invoke([6, 1, 0], &[&phase_plan[..i]]), [*step]);
@@ -370,6 +370,17 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     assert_eq!(invoke([18,0,0], &[&[1,2], &[3]]), [&[1,2,3][..], &[0;4093]].concat());
     assert_eq!(invoke([18,0,0], &[]), vec![0;4096]);
     assert!(invoke([18,0,0], &[&page, &[1]]).is_empty());
+    let combined = invoke([23,0,0], &[&page[..1552], &page[1552..]]);
+    assert_eq!(combined.len(), 4096 + 32);
+    assert_eq!(&combined[..4096], &page);
+    let mut rolling = combined[4096..].to_vec();
+    let padding = invoke([16,0,0], &[&4096u32.to_le_bytes()]);
+    for block in page[512..].chunks_exact(512).chain(std::iter::once(&padding[32..])) {
+        rolling = invoke([24,0,0], &[&rolling, block]);
+        assert_eq!(rolling.len(), 32);
+    }
+    assert_eq!(rolling, sha2::Sha256::digest(&page).to_vec());
+    assert!(invoke([23,0,0], &[&page, &[1]]).is_empty());
     let setup = invoke([16,0,0], &[&4096u32.to_le_bytes()]);
     assert_eq!(setup.len(),96);
     let mut state = setup[..32].to_vec();
@@ -581,7 +592,7 @@ fn oversized_linked_emitter_runs_with_function_windows() -> Result<(), String> {
         assert!(out.status.success());
         out.stdout
     };
-    assert!(call([6, 0, 0], &[]).starts_with(b"BEMIT16"));
+    assert!(call([6, 0, 0], &[]).starts_with(b"BEMIT17"));
     let page: Vec<_> = (0..4096).map(|i| (i * 137) as u8).collect();
     assert_eq!(call([18, 0, 0], &[&page[..2004], &page[2004..]]), page);
     let layout = call([13, 1, 0], &[&4u32.to_le_bytes()]);

@@ -2267,3 +2267,11 @@ standalone linked unit is rejected at 66,400 bytes; with it enabled, the
 regression rebuilds both executables and checks exact equality. The internal
 `emitter_windows.bina` module keeps emission separate from dispatch and
 uses the existing driver through a declared dependency.
+
+BEMIT17 combines page assembly and its first 512 bytes of SHA-256 processing
+in one bounded native request, then accepts up to 512 bytes per follow-up
+request. Older emitters use the existing 256-byte requests. Apart from the
+shared hash setup, this reduces the per-page requests from 18 to 9 without
+altering the executable bytes or the standard digest. The native regression
+compares a complete digest with the reference and rebuilds both executables.
+Rust still advances the page requests and assembles the final file.

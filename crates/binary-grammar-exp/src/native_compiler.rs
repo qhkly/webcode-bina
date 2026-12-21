@@ -1217,7 +1217,7 @@ impl StandaloneEmitter {
     fn protocol(&self) -> R<&[u8]> {
         let descriptor = self.protocol_descriptor()?;
         if (matches!(descriptor.len(), 9 | 11) && descriptor.starts_with(b"BEMIT14"))
-            || (descriptor.len() == 11 && (descriptor.starts_with(b"BEMIT15") || descriptor.starts_with(b"BEMIT16"))) {
+            || (descriptor.len() == 11 && (descriptor.starts_with(b"BEMIT15") || descriptor.starts_with(b"BEMIT16") || descriptor.starts_with(b"BEMIT17"))) {
             return Ok(b"BEMIT14");
         }
         Ok(descriptor)
@@ -1238,13 +1238,13 @@ impl StandaloneEmitter {
 
     pub(crate) fn paired_rebuild_plan(&self) -> R<&[u8]> {
         let descriptor = self.protocol_descriptor()?;
-        Ok(descriptor.strip_prefix(b"BEMIT16").or_else(|| descriptor.strip_prefix(b"BEMIT15"))
+        Ok(descriptor.strip_prefix(b"BEMIT17").or_else(|| descriptor.strip_prefix(b"BEMIT16")).or_else(|| descriptor.strip_prefix(b"BEMIT15"))
             .or_else(|| descriptor.strip_prefix(b"BEMIT14")).unwrap_or_default())
     }
 
     pub(crate) fn supports_phase_resume(&self) -> R<bool> {
         let descriptor = self.protocol_descriptor()?;
-        Ok(descriptor.len() == 11 && (descriptor.starts_with(b"BEMIT15") || descriptor.starts_with(b"BEMIT16")))
+        Ok(descriptor.len() == 11 && (descriptor.starts_with(b"BEMIT15") || descriptor.starts_with(b"BEMIT16") || descriptor.starts_with(b"BEMIT17")))
     }
 
     pub(crate) fn resume_paired_rebuild(&self, completed: &[u8]) -> R<Option<u8>> {
@@ -1338,6 +1338,14 @@ impl StandaloneEmitter {
             return Err("invalid native executable dimensions".into());
         }
         let mut bytes = Vec::with_capacity(text_size + sig_size);
+        let mut hashes = Vec::new();
+        let descriptor = self.protocol_descriptor()?;
+        let native_page_digest = descriptor.len() == 11 && descriptor.starts_with(b"BEMIT17");
+        let native_page_padding = if native_page_digest {
+            let setup = self.invoke([16, 0, 0], &[&4096u32.to_le_bytes()])?;
+            if setup.len() != 96 { return Err("invalid native page digest setup".into()); }
+            setup[32..].to_vec()
+        } else { Vec::new() };
         if version == b"BEMIT9" || version == b"BEMIT10" || version == b"BEMIT11" || version == b"BEMIT12" || version == b"BEMIT13" || version == b"BEMIT14" {
             let prefix = &frame[8..];
             for offset in (0..text_size).step_by(4096) {
@@ -1345,19 +1353,33 @@ impl StandaloneEmitter {
                 let a = &prefix[offset.min(prefix.len())..end.min(prefix.len())];
                 let b = &code[offset.saturating_sub(prefix.len()).min(code.len())
                     ..end.saturating_sub(prefix.len()).min(code.len())];
-                let page = self.invoke([18, 0, 0], &[a, b])?;
-                if page.len() != 4096 {
+                let op = if native_page_digest { 23 } else { 18 };
+                let page = self.invoke([op, 0, 0], &[a, b])?;
+                let expected = if native_page_digest { 4096 + 32 } else { 4096 };
+                if page.len() != expected {
                     return Err("invalid native executable page".into());
                 }
-                bytes.extend(page);
+                bytes.extend_from_slice(&page[..4096]);
+                if native_page_digest {
+                    let mut state = page[4096..].to_vec();
+                    for block in page[512..4096].chunks_exact(512)
+                        .chain(std::iter::once(native_page_padding.as_slice())) {
+                        state = self.invoke([24, 0, 0], &[&state, block])?;
+                        if state.len() != 32 { return Err("invalid native page digest state".into()); }
+                    }
+                    hashes.extend(state);
+                }
             }
         } else {
             bytes.extend_from_slice(&frame[8..]);
             bytes.extend(code);
             bytes.resize(text_size, 0);
         }
-        let mut hashes = Vec::new();
-        if version == b"BEMIT7" || version == b"BEMIT8" || version == b"BEMIT9" || version == b"BEMIT10" || version == b"BEMIT11" || version == b"BEMIT12" || version == b"BEMIT13" || version == b"BEMIT14" {
+        if native_page_digest {
+            if hashes.len() != 32 * (text_size / 4096) {
+                return Err("missing native executable page digests".into());
+            }
+        } else if version == b"BEMIT7" || version == b"BEMIT8" || version == b"BEMIT9" || version == b"BEMIT10" || version == b"BEMIT11" || version == b"BEMIT12" || version == b"BEMIT13" || version == b"BEMIT14" {
             let setup = self.invoke([16, 0, 0], &[&4096u32.to_le_bytes()])?;
             if setup.len() != 96 {
                 return Err("invalid native signing hash setup".into());
@@ -1426,7 +1448,7 @@ impl StandaloneEmitter {
     ) -> R<(Vec<u8>, u8)> {
         if package.len() > 65_534 {
             let descriptor = self.protocol_descriptor()?;
-            if descriptor.len() != 11 || !descriptor.starts_with(b"BEMIT16") {
+            if descriptor.len() != 11 || !(descriptor.starts_with(b"BEMIT16") || descriptor.starts_with(b"BEMIT17")) {
                 return Err(format!(
                     "standalone emitter lacks function windows for {}-byte package", package.len(),
                 ));

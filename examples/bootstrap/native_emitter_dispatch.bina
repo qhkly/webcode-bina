@@ -6,6 +6,8 @@ import window.dispatch_emission(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes
 import driver.export_request(p:Bytes,name:Bytes)->Bytes;
 import hash.compress_blocks(state:Bytes,data:Bytes)->Bytes;
 import hash.setup(n:Int)->Bytes;
+import hash.page_initial_blocks(page:Bytes)->Bytes;
+import hash.page_blocks(state:Bytes,data:Bytes)->Bytes;
 import header.executable_filter_text_size(n:Int)->Int;
 import header.executable_filter_prefix(n:Int,sig:Int)->Bytes;
 import header.executable_stage_text_size(n:Int)->Int;
@@ -162,6 +164,17 @@ fn executable_layout(a:Bytes,arity:Int)->Bytes {
         }
     }
 }
+fn image_page(a:Bytes,b:Bytes)->Bytes {
+    if byte_len(a)+byte_len(b)>4096 {bytes(0x)}else{
+        let zeros:Bytes=while z:Bytes=bytes(0x00);byte_len(z)<4096{byte_concat(z,z)};
+        byte_concat(byte_concat(a,b),byte_slice(zeros,0,4096-byte_len(a)-byte_len(b)))
+    }
+}
+fn checked_page(a:Bytes,b:Bytes)->Bytes {
+    let page:Bytes=image_page(a,b);
+    let digest:Bytes=hash.page_initial_blocks(page);
+    if byte_len(digest)!=32 {bytes(0x)}else{byte_concat(page,digest)}
+}
 pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
     if byte_len(op)!=3 {bytes(0x)}else{
         let k:Int=byte_at(op,0);
@@ -170,7 +183,7 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
         if arena>1 {bytes(0x)}else{
             if k<6 {window.dispatch_emission(op,a,b,c,d)}else{
             if k==6 {
-                if id==0 {bytes(0x42454d4954313602040103)}else{
+                if id==0 {bytes(0x42454d4954313702040103)}else{
                     let plan:Bytes=bytes(0x02040103);
                     let n:Int=byte_len(a);
                     if id!=1 || n>4 {bytes(0xff)}else{
@@ -184,12 +197,9 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
             if k==21 {output.export_symbols(a)}else{
             if k==20 {output.call_targets(a)}else{
             if k==19 {output.import_aliases(a)}else{
-            if k==18 {
-                if byte_len(a)+byte_len(b)>4096 {bytes(0x)}else{
-                    let zeros:Bytes=while z:Bytes=bytes(0x00);byte_len(z)<4096{byte_concat(z,z)};
-                    byte_concat(byte_concat(a,b),byte_slice(zeros,0,4096-byte_len(a)-byte_len(b)))
-                }
-            }else{
+            if k==18 {image_page(a,b)}else{
+            if k==23 {checked_page(a,b)}else{
+            if k==24 {hash.page_blocks(a,b)}else{
             if k==17 {driver.export_request(a,b)}else{
             if k==15 {hash.compress_blocks(a,b)}else{
             if k==16 {if byte_len(a)==4 {hash.setup(le32(a,0))}else{bytes(0x)}}else{
@@ -217,6 +227,8 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
     }
     }
     }
+}
+}
 }
 }
 }

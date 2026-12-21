@@ -2237,3 +2237,12 @@ Provide the package destination for checked compilation: invalid source or
 an existing destination fails without writing an output file. A normal exit code is returned
 unchanged; spawn errors and signal termination return 125. This primitive
 does not yet run the full paired rebuild.
+
+The ARM64 macOS paired rebuild uses native batches for selected ordinary
+source files. One native supervisor starts and waits for the compiler for
+each source/output pair (up to 64 per batch) and stops on the first failure.
+The host supplies paths derived from the existing source recipes and Bina's
+dependency selection; there is no new manifest. Packages are checked in
+private scratch and discarded on failure. The compound lexer still uses
+the existing synthesized input path, and Rust still coordinates the outer
+link and emission phases.

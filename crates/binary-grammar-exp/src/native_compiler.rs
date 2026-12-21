@@ -946,7 +946,7 @@ pub(crate) fn standalone_output_abi(path: &Path) -> R<u8> {
     use std::io::{Seek, SeekFrom};
     if !standalone_supports_source_path(path)? { return Ok(0); }
     let mut executable = fs::File::open(path).map_err(|e| e.to_string())?;
-    for (offset, expected, abi) in [(1944, b"BINAWR03", 3), (1784, b"BINAWR02", 2), (1720, b"BINAWR01", 1)] {
+    for (offset, expected, abi) in [(1996, b"BINAWR04", 4), (1944, b"BINAWR03", 3), (1784, b"BINAWR02", 2), (1720, b"BINAWR01", 1)] {
         executable.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
         let mut marker = [0; 8];
         match executable.read_exact(&mut marker) {
@@ -991,6 +991,49 @@ pub(crate) fn write_standalone_executable(
         return Err("invalid native published executable".into());
     }
     file.sync_all().map_err(|e| e.to_string())
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub(crate) fn compile_standalone_batch(
+    compiler: &Path, scratch: &Scratch, sources: &[PathBuf],
+) -> R<Vec<Vec<u8>>> {
+    use std::ffi::OsStr;
+    const MAX_BATCH: usize = 64;
+    const MAX_PACKAGE: u64 = 65536;
+    let staging = Scratch::new(&scratch.0)?;
+    let mut packages = Vec::with_capacity(sources.len());
+    for (batch, inputs) in sources.chunks(MAX_BATCH).enumerate() {
+        let inputs: Vec<_> = inputs.iter().map(std::path::absolute)
+            .collect::<std::io::Result<_>>().map_err(|e| e.to_string())?;
+        let outputs: Vec<_> = (0..inputs.len())
+            .map(|i| staging.0.join(format!("{batch}-{i}.bpk")))
+            .map(std::path::absolute)
+            .collect::<std::io::Result<_>>().map_err(|e| e.to_string())?;
+        let mut args: Vec<&OsStr> = vec![OsStr::new("run-compiler"), compiler.as_os_str()];
+        for (source, dest) in inputs.iter().zip(&outputs) {
+            args.extend([source.as_os_str(), dest.as_os_str()]);
+        }
+        let stdout = call_standalone_with_input(compiler, scratch, Stdio::null(), None, &args)
+            .map_err(|e| {
+                let source = inputs.iter().zip(&outputs).find(|(_, dest)| !dest.is_file())
+                    .map(|(source, _)| source.display().to_string());
+                match source {
+                    Some(source) => format!("native source batch stopped at {source}: {e}"),
+                    None => format!("native source batch failed: {e}"),
+                }
+            })?;
+        if !stdout.is_empty() { return Err("unexpected native source batch output".into()); }
+        for output in outputs {
+            let mut package = Vec::new();
+            fs::File::open(&output).and_then(|file| file.take(MAX_PACKAGE + 1).read_to_end(&mut package))
+                .map_err(|e| e.to_string())?;
+            if package.is_empty() || package.len() as u64 > MAX_PACKAGE {
+                return Err("invalid native batch package size".into());
+            }
+            packages.push(package);
+        }
+    }
+    Ok(packages)
 }
 
 fn call_standalone_with_input(
@@ -1284,6 +1327,7 @@ impl StandaloneEmitter {
             (1, 1736) => 1728, // Compiler with native executable writing.
             (1, 1800) => 1792, // Compiler with native paired publication.
             (1, 1960) => 1952, // Compiler with native child wait.
+            (1, 2012) => 2004, // Compiler with native batch compilation.
             (2..=8, 1352) => 1344,
             _ => return Err("invalid native executable layout".into()),
         };

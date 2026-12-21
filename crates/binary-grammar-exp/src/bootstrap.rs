@@ -1188,6 +1188,7 @@ fn rebuild_fresh_target(
 ) -> R<Vec<u8>> {
     use std::collections::BTreeMap;
     let path_input = crate::native_compiler::standalone_supports_source_path(previous)?;
+    let native_batch = crate::native_compiler::standalone_output_abi(previous)? >= 4;
     let native_imports = emitter.supports_import_aliases()?;
     let extended = emitter.supports_link_graph()?;
     let native_writer = emitter.supports_package_writer()?;
@@ -1241,8 +1242,25 @@ fn rebuild_fresh_target(
         } else {
             names
         };
-        let mut add = |name:String, recipe:SourceRecipe| -> R<()> {
+        let mut recipes = Vec::new();
+        for (name, recipe) in modules {
+            if planned.contains(name) { recipes.push((name.to_owned(), recipe)); }
+        }
+        for ((_, file), (_, name)) in extras.iter().zip(targets) {
+            if planned.contains(&name) { recipes.push((name, SourceRecipe::File(file))); }
+        }
+        recipes.push((root.into(), SourceRecipe::File(filename)));
+        let mut compiled_files = if native_batch {
+            let files: Vec<_> = recipes.iter().filter_map(|(_, recipe)| match recipe {
+                SourceRecipe::File(file) => Some(sources.join(file)),
+                SourceRecipe::Lexer => None,
+            }).collect();
+            crate::native_compiler::compile_standalone_batch(previous, temp, &files)?
+        } else { Vec::new() }.into_iter();
+        for (name, recipe) in recipes {
             let compiled = match recipe {
+                SourceRecipe::File(_) if native_batch => compiled_files.next()
+                    .ok_or_else(|| "native source batch omitted a package".to_owned()),
                 SourceRecipe::File(file) if path_input => crate::native_compiler::compile_standalone_source_path(
                     previous, temp, &sources.join(file),
                 ),
@@ -1258,15 +1276,8 @@ fn rebuild_fresh_target(
             aliases.insert(name.clone(),imports);
             symbols.insert(name.clone(),exports);
             packages.insert(name,bytes);
-            Ok(())
-        };
-        for (name,recipe) in modules {
-            if planned.contains(name) { add(name.to_owned(),recipe)?; }
         }
-        for ((_,file),(_,name)) in extras.iter().zip(targets) {
-            if planned.contains(&name) { add(name,SourceRecipe::File(file))?; }
-        }
-        add(root.into(),SourceRecipe::File(filename))?;
+        if compiled_files.next().is_some() { return Err("extra native source batch package".into()); }
         // Verify the loaded modules' actual imports; a stale declared graph
         // must not silently change which functions are linked into the output.
         let (programs,edges) = link_fresh_module_plan(programs,root,declared,

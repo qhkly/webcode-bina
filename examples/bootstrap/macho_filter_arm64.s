@@ -133,9 +133,9 @@ Lhandoff:
   // The child receives only its executable path and one source path.
   mov w14, w9
   cmp w9, #4
-  b.eq Ldispatch
-  cmp w9, #5
-  b.ne Lfail
+  b.lo Lfail
+  cmp w9, #131
+  b.hi Lfail
 Ldispatch:
   ldr x9, [x1, #8]
   ldrb w11, [x9]
@@ -173,15 +173,24 @@ Lflag:
   svc #0x80
   b Lfail
 Lspawn:
-  // Spawn the explicitly supplied compiler with source and optional output paths.
-  // Inherit standard I/O, never invoke a shell, and pass an empty env.
-  sub sp, sp, #32
-  stp xzr, xzr, [sp]
+  // One source in stdout mode, or up to 64 source/output pairs.
+  sub w21, w14, #3
+  cmp w21, #1
+  b.eq Lbatch_setup
+  tbnz w21, #0, Lfail
+Lbatch_setup:
+  ldr x20, [x1, #16]
+  add x19, x1, #24
+  sub sp, sp, #64
   str xzr, [sp, #16]
+Lspawn_one:
+  ldp x9, x10, [x19]
+  stp x20, x9, [sp, #32]
+  stp x10, xzr, [sp, #48]
   mov x0, sp
-  add x3, x1, #16
-  ldr x1, [x3]
+  mov x1, x20
   mov x2, #0
+  add x3, sp, #32
   add x4, sp, #16
   mov x16, #244
   svc #0x80
@@ -202,7 +211,12 @@ Lwait_status:
   tst w0, #0x7f
   b.ne Lfail
   ubfx w0, w0, #8, #8
-  b Lexit
+  cbnz w0, Lexit
+  cmp w21, #2
+  b.ls Lexit
+  sub w21, w21, #2
+  add x19, x19, #16
+  b Lspawn_one
 Lpublish:
   // renameatx_np(AT_FDCWD, staged, AT_FDCWD, output, RENAME_EXCL).
   ldr x3, [x1, #24]
@@ -258,5 +272,5 @@ Lpublish_flag:
 Lrun_flag:
   .asciz "run-compiler"
   .p2align 2
-  .ascii "BINAWR03"
+  .ascii "BINAWR04"
 Lbody:

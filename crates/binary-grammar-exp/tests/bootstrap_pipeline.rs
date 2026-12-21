@@ -227,7 +227,7 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     assert!(!rejected_output.exists());
     // The paired rebuild recognizes this marker and must use the native
     // writer for the second and third generations, not the legacy writer.
-    assert_eq!(&expected_compiler[1944..1952], b"BINAWR03");
+    assert_eq!(&expected_compiler[1996..2004], b"BINAWR04");
     let write_executable = |bytes: &[u8], dest: &Path| {
         let mut child = Command::new(&compiler)
             .args(["write-executable", "-"]).arg(dest).env_clear()
@@ -305,6 +305,24 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     assert!(!failed_package.exists());
     assert_eq!(supervise_package(&source_path, &supervised_package).status.code(), Some(125));
     assert_eq!(fs::read(&supervised_package).unwrap(), result.stdout);
+    let batch = |jobs: &[(&Path, &Path)]| {
+        let mut command = Command::new(&compiler);
+        command.arg("run-compiler").arg(&next_compiler);
+        for (source, dest) in jobs { command.arg(source).arg(dest); }
+        command.env_clear().current_dir(&third).stdin(Stdio::null()).output().unwrap()
+    };
+    let first_package = root.join("batch-first.bpk");
+    let second_package = root.join("batch-second.bpk");
+    assert!(batch(&[(&source_path, &first_package), (&source_path, &second_package)]).status.success());
+    assert_eq!(fs::read(&first_package).unwrap(), result.stdout);
+    assert_eq!(fs::read(&second_package).unwrap(), result.stdout);
+    let before_error = root.join("batch-before-error.bpk");
+    let failed = root.join("batch-failed.bpk");
+    let after_error = root.join("batch-after-error.bpk");
+    let stopped = batch(&[(&source_path, &before_error), (&bad_source, &failed), (&source_path, &after_error)]);
+    assert_eq!(stopped.status.code(), Some(125));
+    assert_eq!(fs::read(&before_error).unwrap(), result.stdout);
+    assert!(!failed.exists() && !after_error.exists());
     fs::remove_dir_all(&second).unwrap();
     assert!(!run_file(&root.join("missing.bina")).status.success());
     assert!(!run_file(&root).status.success());
@@ -362,8 +380,8 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     assert_eq!(state, sha2::Sha256::digest(&page).to_vec());
     assert!(invoke([15,0,0], &[&state,&[0;65]]).is_empty());
     let layout = invoke([13,1,0], &[&4u32.to_le_bytes()]);
-    assert_eq!(layout.len(), 8 + 1952);
-    assert_eq!(&layout[layout.len() - 8..], b"BINAWR03");
+    assert_eq!(layout.len(), 8 + 2004);
+    assert_eq!(&layout[layout.len() - 8..], b"BINAWR04");
     assert_eq!(&layout[..4], &16384u32.to_le_bytes());
     assert_eq!(&layout[4..8], &256u32.to_le_bytes());
     assert!(invoke([13,0,0], &[&4u32.to_le_bytes()]).is_empty());

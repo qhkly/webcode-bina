@@ -159,13 +159,8 @@ Larg:
   // Reject trailing data before invoking the application.
   add x19, x20, #80
   cbnz x28, Lcall
-  mov x0, #0
   mov x1, x19
-  mov x2, #1
-  mov x16, #3
-  svc #0x80
-  b.cs Lfail
-  cbnz x0, Lfail
+  bl Lrequire_eof
 Lcall:
   mov x0, x19
   mov x1, #8
@@ -185,20 +180,10 @@ Lcall:
 Lraw_output:
   add x19, x19, #8
 Lwrite:
-  cbz x21, Ldone
-  mov x0, #1
+  mov x27, #1
   mov x1, x19
   mov x2, x21
-  mov x16, #4
-  svc #0x80
-  b.cs Lfail
-  cbz x0, Lfail
-  cmp x0, x21
-  b.hi Lfail
-  add x19, x19, x0
-  sub x21, x21, x0
-  b Lwrite
-Ldone:
+  bl Lpack_write_fd
   cbnz x28, Lnext
 Lsuccess:
   mov x0, #0
@@ -209,6 +194,14 @@ Lexit:
   mov x16, #1
   svc #0x80
   brk #0
+Lrequire_eof:
+  mov x0, #0
+  mov x2, #1
+  mov x16, #3
+  svc #0x80
+  b.cs Lfail
+  cbnz x0, Lfail
+  ret
 Lread_exact:
   mov x0, #0
 Lread_exact_fd:
@@ -249,6 +242,12 @@ Lopen_regular_file:
   and w10, w10, #0xf000
   cmp w10, #8, lsl #12
   b.ne Lfail
+  ret
+Lseek_file:
+  mov x2, #0
+  mov x16, #199
+  svc #0x80
+  b.cs Lfail
   ret
 Lclose_file:
   mov x0, x27
@@ -641,13 +640,8 @@ Lpack_digest_call:
   cbnz x9, Lfail
   cmp x28, #6
   b.eq Lpack_sign
-  mov x0, #0
   add x1, x20, #128
-  mov x2, #1
-  mov x16, #3
-  svc #0x80
-  b.cs Lfail
-  cbnz x0, Lfail
+  bl Lrequire_eof
 Lpack_sign:
   mov x9, #4
   str x9, [sp, #16]
@@ -847,13 +841,8 @@ Lemit_machine:
   cbnz x9, Lemit_store_root
   cmp x28, #9
   b.eq Lfail
-  mov x0, #0
   add x1, x20, #136
-  mov x2, #1
-  mov x16, #3
-  svc #0x80
-  b.cs Lfail
-  cbnz x0, Lfail
+  bl Lrequire_eof
   b Lemit_prepare
 // File mode takes an ordinary raw link package and an export name.
 Lemit_file:
@@ -903,10 +892,7 @@ Lemit_file_path:
   b.hi Lfail
 Lscan_seek:
   mov x0, x27
-  mov x2, #0
-  mov x16, #199
-  svc #0x80
-  b.cs Lfail
+  bl Lseek_file
   mov x21, #65533
   ldrb w9, [x20, #136]
   cmp w9, #5
@@ -994,10 +980,7 @@ Lemit_store_root:
   bl Lread_exact
   ldr w1, [x20, #136]
   ldr x0, [x20, #120]
-  mov x2, #0
-  mov x16, #199
-  svc #0x80
-  b.cs Lfail
+  bl Lseek_file
 Lemit_prepare:
   add x9, sp, #48, lsl #12
   add x9, x9, #48
@@ -1174,13 +1157,8 @@ Lemit_window_prefix:
   bl Lclose_file
 Lemit_window_eof:
   // Finish with the saved tables and root body, not the final function.
-  mov x0, #0
   add x1, x20, #136
-  mov x2, #1
-  mov x16, #3
-  svc #0x80
-  b.cs Lfail
-  cbnz x0, Lfail
+  bl Lrequire_eof
   add x0, sp, #64, lsl #12
   add x0, x0, #64
   ldr x2, [x0]

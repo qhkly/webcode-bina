@@ -2246,3 +2246,14 @@ dependency selection; there is no new manifest. Packages are checked in
 private scratch and discarded on failure. The compound lexer still uses
 the existing synthesized input path, and Rust still coordinates the outer
 link and emission phases.
+
+The seed emitter can now process a checked linked IR package larger than
+65,534 bytes. The host validates the complete package once and indexes its
+encoded bodies. The Bina scanner and lowering stages receive one bounded body
+window at a time, retaining the original function order and call IDs. The
+prefix stage receives the original tables and main body, and uses the
+fragment lengths for its offset table. Input-window, single-function, total
+machine-code and other existing limits remain enforced. The regression
+recreates the 65,597-byte linked emitter and runs the resulting executable.
+This changes the seed emitter path; the standalone paired rebuild's
+ordinary whole-package emission protocol is not yet windowed.

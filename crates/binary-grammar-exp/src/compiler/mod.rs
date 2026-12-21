@@ -839,8 +839,13 @@ fn emit_arm64_export_impl(policy:&Program,package:&[u8],name:&str,general:bool,c
     emit_arm64_export_dispatch(package,name,general,compiler_arena,&mut |stage,args|policy.call_export(stage,args))
 }
 pub(crate) fn arm64_export_request(package:&[u8],name:&str,general:bool)->R<(i64,Vec<u8>,usize)> {
-    if package.len()>65534 {return Err("ARM64 export input budget".into());}
-    let program=load_compiled_package(package)?;
+    if package.len() > 65_534 {
+        return Err(format!("ARM64 export input budget: linked package has {} bytes, limit is 65534", package.len()));
+    }
+    arm64_export_profile(&load_compiled_package(package)?, name, general)
+}
+
+fn arm64_export_profile(program: &Program, name: &str, general: bool) -> R<(i64, Vec<u8>, usize)> {
     if !program.0.imports.is_empty(){return Err("ARM64 export requires a closed module".into());}
     let id=program.0.exports.get(name).ok_or("unknown ARM64 export")?;
     let f=&program.0.functions[id];
@@ -856,8 +861,21 @@ pub(crate) fn arm64_export_request(package:&[u8],name:&str,general:bool)->R<(i64
 }
 
 pub(crate) fn emit_arm64_export_dispatch(package:&[u8],name:&str,general:bool,compiler_arena:bool,invoke:&mut dyn FnMut(&str,&[Val])->R<Val>)->R<Vec<u8>> {
-    let (id,signature,function_count)=arm64_export_request(package,name,general)?;
-    let input=Val::Bytes(Bytes::new(package)?);
+    let (profile, windows, input) = if package.len() > 65_534 {
+        let (program, ranges) = compiled::decode_with_body_ranges(package)?;
+        let profile = arm64_export_profile(&Program(program), name, general)?;
+        let main = ranges.last().ok_or("missing ARM64 root body")?.clone();
+        let header_end = ranges[0].start;
+        let mut root = package[..header_end].to_vec();
+        root.extend_from_slice(&package[main]);
+        if root.len() > 65_534 || ranges[..ranges.len() - 1].iter().any(|r| r.len() >= 65_534) {
+            return Err("ARM64 body window exceeds its input budget".into());
+        }
+        (profile, Some((ranges, header_end)), Val::Bytes(Bytes::new(&root)?))
+    } else {
+        (arm64_export_request(package, name, general)?, None, Val::Bytes(Bytes::new(package)?))
+    };
+    let (id, signature, function_count) = profile;
     let header=invoke("emit_export_begin",&[input.clone(),Val::Int(id)])?;
     let Val::Bytes(h)=&header else {return Err("invalid ARM64 export header".into())};
     if h.as_slice().len()!=function_count+2 || function_count>254{
@@ -871,10 +889,18 @@ pub(crate) fn emit_arm64_export_dispatch(package:&[u8],name:&str,general:bool,co
     // Each scan and lowering call advances at most sixteen records. The
     // scheduler has an independent total bound (512 records per body).
     for k in 0..function_count{
+        let (function_input, function_state, expected_end) = if let Some((ranges, _)) = &windows {
+            let range = ranges[k].clone();
+            let mut body = Vec::with_capacity(1 + range.len());
+            body.push(0);
+            body.extend_from_slice(&package[range]);
+            let end = body.len();
+            (Val::Bytes(Bytes::new(&body)?), Val::Bytes(Bytes::new(&[0, 1, k as u8])?), Some(end))
+        } else { (input.clone(), state.clone(), None) };
         let mut scan=Val::Bytes(Bytes::new(&[])?);
         let mut scan_done=false;
         for _ in 0..32 {
-            scan=invoke("emit_export_scan",&[input.clone(),header.clone(),state.clone(),scan])
+            scan=invoke("emit_export_scan",&[function_input.clone(),header.clone(),function_state.clone(),scan])
                 .map_err(|e|format!("ARM64 export scan {k}: {e}"))?;
             let Val::Bytes(s)=&scan else{return Err("invalid ARM64 scan state".into())};
             if s.as_slice().len()<12 || s.as_slice().len()>4611{return Err(format!("unsupported ARM64 scan {k}"));}
@@ -884,18 +910,21 @@ pub(crate) fn emit_arm64_export_dispatch(package:&[u8],name:&str,general:bool,co
         let mut lower=Val::Bytes(Bytes::new(&[])?);
         let mut lower_done=false;
         for _ in 0..32 {
-            lower=invoke("emit_export_lower",&[input.clone(),scan.clone(),lower])
+            lower=invoke("emit_export_lower",&[function_input.clone(),scan.clone(),lower])
                 .map_err(|e|format!("ARM64 export lower {k}: {e}"))?;
             let Val::Bytes(s)=&lower else{return Err("invalid ARM64 lower state".into())};
             if s.as_slice().len()<4 || s.as_slice().len()>16386{return Err(format!("unsupported ARM64 lower {k}"));}
             if s.as_slice()[..2]==[0,0]{lower_done=true;break;}
         }
         if !lower_done{return Err("ARM64 lower stage budget".into());}
-        let fragment=invoke("emit_export_fragment",&[header.clone(),state,scan,lower])?;
+        let fragment=invoke("emit_export_fragment",&[header.clone(),function_state,scan,lower])?;
         let Val::Bytes(s)=fragment else{return Err("invalid ARM64 export fragment".into())};
         let data=s.as_slice();
         if data.len()<7 || data.len()>16451 || (data.len()-3)%4!=0 || data[2]!=k as u8+1{
             return Err(format!("unsupported ARM64 export function {k}"));
+        }
+        if expected_end.is_some_and(|end| usize::from(u16::from_be_bytes([data[0], data[1]])) != end) {
+            return Err(format!("ARM64 export function {k} did not consume its body window"));
         }
         state=Val::Bytes(Bytes::new(&data[..3])?);
         lengths.extend_from_slice(&((data.len()-3) as u16).to_be_bytes());
@@ -903,7 +932,11 @@ pub(crate) fn emit_arm64_export_dispatch(package:&[u8],name:&str,general:bool,co
         fragments.extend_from_slice(&data[3..]);
     }
     let Val::Bytes(s)=state else{return Err("invalid ARM64 final state".into())};
-    let mut layout=s.as_slice().to_vec();
+    let mut layout = if let Some((_, header_end)) = windows {
+        let mut layout = (header_end as u16).to_be_bytes().to_vec();
+        layout.push(function_count as u8);
+        layout
+    } else { s.as_slice().to_vec() };
     layout.extend(lengths);
     let sig=if general{signature}else{Vec::new()};
     let result=invoke("emit_export_prefix",&[input,Val::Bytes(Bytes::new(&layout)?),Val::Int(id),Val::Bytes(Bytes::new(&sig)?),Val::Bool(compiler_arena)])?;

@@ -500,3 +500,82 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn oversized_linked_emitter_runs_with_function_windows() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!(
+        "bina-large-emitter-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+    ));
+    fs::create_dir(&root).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let sources = root.join("src");
+    fs::create_dir(&sources).unwrap();
+    let canonical = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/bootstrap");
+    for entry in fs::read_dir(canonical).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            fs::copy(entry.path(), sources.join(entry.file_name())).unwrap();
+        }
+    }
+
+    // Reproduce the real 65,597-byte linked emitter from the batch
+    // rollout: keep the same arithmetic, but use its original unrolled
+    // header helper. The previous seed export path rejected this fixture.
+    let header_path = sources.join("macho_header.bina");
+    let header = fs::read_to_string(&header_path).unwrap();
+    let (_, remainder) = header.split_once("fn le32").unwrap();
+    let mut original = String::from("fn div256(n:Int)->Int {\n");
+    for bit in (0..12).rev() {
+        let prev = if bit == 11 { "0".into() } else { format!("q{}", bit + 1) };
+        let step = 1 << bit;
+        original.push_str(&format!(
+            "    let q{bit}:Int=if n>=({prev}+{step})*256 {{ {prev}+{step} }} else {{ {prev} }};\n"
+        ));
+    }
+    original.push_str("    q0\n}\nfn le32");
+    fs::write(header_path, original + remainder).unwrap();
+
+    let seed = root.join("seed");
+    let emitter_seed = root.join("seed-emitter");
+    let compiler = root.join("compiler.native");
+    let executable = root.join("emitter.native");
+    bootstrap::build_compiler(&sources, &seed, bootstrap::BootstrapMode::Seed)?;
+    bootstrap::build_emitter(&sources, &seed, &emitter_seed)?;
+    bootstrap::build_native_pipeline(
+        &seed, &emitter_seed, &root, &sources.join("compile_pipeline.bina"), &compiler,
+    )?;
+    bootstrap::build_standalone_emitter(
+        &emitter_seed, &compiler, &sources.join("native_emitter_dispatch.bina"),
+        &root, &executable,
+    )?;
+
+    let call = |opcode: [u8; 3], args: &[&[u8]]| {
+        let mut child = Command::new(&executable).env_clear().current_dir(&root)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut frame = Vec::new();
+        for field in std::iter::once(&opcode[..]).chain(args.iter().copied())
+            .chain(std::iter::repeat(&[][..])).take(5)
+        {
+            frame.extend_from_slice(&(field.len() as u64).to_le_bytes());
+            frame.extend_from_slice(field);
+        }
+        child.stdin.take().unwrap().write_all(&frame).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        out.stdout
+    };
+    assert!(call([6, 0, 0], &[]).starts_with(b"BEMIT15"));
+    let page: Vec<_> = (0..4096).map(|i| (i * 137) as u8).collect();
+    assert_eq!(call([18, 0, 0], &[&page[..2004], &page[2004..]]), page);
+    let layout = call([13, 1, 0], &[&4u32.to_le_bytes()]);
+    assert_eq!(layout.len(), 2012);
+    assert_eq!(&layout[layout.len() - 8..], b"BINAWR04");
+    Ok(())
+}

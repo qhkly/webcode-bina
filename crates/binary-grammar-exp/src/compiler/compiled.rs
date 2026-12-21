@@ -865,6 +865,20 @@ impl<'a> Reader<'a> {
     }
 }
 pub(super) fn decode(bytes: &[u8]) -> R<Executable> {
+    decode_impl(bytes, None)
+}
+
+pub(super) fn decode_with_body_ranges(
+    bytes: &[u8],
+) -> R<(Executable, Vec<std::ops::Range<usize>>)> {
+    let mut ranges = Vec::new();
+    let program = decode_impl(bytes, Some(&mut ranges))?;
+    Ok((program, ranges))
+}
+
+fn decode_impl(
+    bytes: &[u8], mut ranges: Option<&mut Vec<std::ops::Range<usize>>>,
+) -> R<Executable> {
     if bytes.len() > MAX_BYTES || !bytes.starts_with(COMPILED_MAGIC) {
         return Err("invalid compiled IR header".into());
     }
@@ -928,13 +942,17 @@ pub(super) fn decode(bytes: &[u8]) -> R<Executable> {
     let mut functions = BTreeMap::new();
     for (id, ps) in params {
         let mut env = ps.iter().copied().collect();
+        let start = r.pos;
         let body = r.expr(&mut env, &sigs, 0)?;
+        if let Some(ranges) = ranges.as_deref_mut() { ranges.push(start..r.pos); }
         if body.ty() != sigs[&id].1 {
             return Err("invalid IR return type".into());
         }
         functions.insert(id, Function { params: ps, body });
     }
+    let start = r.pos;
     let main = r.expr(&mut BTreeMap::new(), &sigs, 0)?;
+    if let Some(ranges) = ranges { ranges.push(start..r.pos); }
     if r.pos != bytes.len() {
         return Err("trailing compiled IR bytes".into());
     }

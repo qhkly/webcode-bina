@@ -82,11 +82,19 @@ fn cli() -> R<()> {
         return Ok(());
     }
     if a[0] == "bootstrap-standalone-rebuild" {
-        let [_, trust, sources, compiler, emitter, scratch, output] = a.as_slice() else {
-            return Err("usage: bina bootstrap-standalone-rebuild --trust-native <sources-dir> <compiler-native> <emitter-native> <scratch-dir> <new-directory>".into());
+        let mut args = a.as_slice();
+        let require_native_link = args.last().is_some_and(|arg| arg == "--require-native-link");
+        if require_native_link { args = &args[..args.len()-1]; }
+        let [_, trust, sources, compiler, emitter, scratch, output] = args else {
+            return Err("usage: bina bootstrap-standalone-rebuild --trust-native <sources-dir> <compiler-native> <emitter-native> <scratch-dir> <new-directory> [--require-native-link]".into());
         };
         if trust != "--trust-native" {return Err("only trusted local executables may be run".into());}
-        binary_grammar_exp::bootstrap::rebuild_standalone_toolchain(Path::new(sources),Path::new(compiler),Path::new(emitter),Path::new(scratch),Path::new(output))?;
+        let rebuild = if require_native_link {
+            binary_grammar_exp::bootstrap::rebuild_standalone_toolchain_native_link
+        } else {
+            binary_grammar_exp::bootstrap::rebuild_standalone_toolchain
+        };
+        rebuild(Path::new(sources),Path::new(compiler),Path::new(emitter),Path::new(scratch),Path::new(output))?;
         return Ok(());
     }
     if a[0] == "bootstrap-standalone-emitter" {

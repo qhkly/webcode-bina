@@ -2079,3 +2079,15 @@ BEMIT13 retains its previous import fallback. The paired three-generation
 regression passed in 91.73 seconds after consolidating dispatch to fit the
 self-compiler budget. Rust still checks packages, decodes the returned
 record frames, manages identity maps and orchestrates the rebuild.
+
+### Native-link acceptance without compatibility fallback
+
+Run the paired rebuild with `bootstrap-standalone-rebuild --trust-native
+<sources> <compiler.native> <emitter.native> <scratch> <new-directory>
+--require-native-link` to make the raw native linker mandatory. This rejects
+an older emitter or an unavailable native linker operation instead of taking
+a Rust compatibility route. The existing command remains compatible with
+older locally trusted artifacts when the flag is omitted. The ARM64 paired
+rebuild regression uses this mode for its second and third generations and
+compares both binaries byte for byte. This gate does not remove the Rust
+host's file/process I/O, package checks, or orchestration.

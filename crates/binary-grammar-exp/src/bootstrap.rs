@@ -959,11 +959,19 @@ fn rebuild_fresh_pair(
     previous: &Path,
     scratch: &Path,
     emitter: &crate::native_compiler::StandaloneEmitter,
+    require_native_link: bool,
 ) -> R<(Vec<u8>,Vec<u8>)> {
     use std::collections::BTreeMap;
     let previous = fs::canonicalize(previous).map_err(|e| e.to_string())?;
     let temp = crate::native_compiler::Scratch::new(scratch)?;
     let native_imports = emitter.supports_import_aliases()?;
+    let extended = emitter.supports_link_graph()?;
+    let native_writer = emitter.supports_package_writer()?;
+    let relocation = emitter.supports_relocation()?;
+    let raw_link = emitter.supports_raw_link()?;
+    if require_native_link && !(native_imports && extended && native_writer && relocation && raw_link) {
+        return Err("native-link acceptance requires the full native emitter linker protocol".into());
+    }
     let compile = |code: &str| -> R<(compiler::Program,Vec<String>,Vec<u8>,Vec<u8>)> {
         let bytes = crate::native_compiler::call_standalone(&previous,&temp,code.as_bytes())?;
         let checked = compiler::load_compiled_package(&bytes)?;
@@ -980,10 +988,6 @@ fn rebuild_fresh_pair(
         } else { expected_symbols };
         Ok((checked,aliases,symbols,bytes))
     };
-    let extended = emitter.supports_link_graph()?;
-    let native_writer = emitter.supports_package_writer()?;
-    let relocation = emitter.supports_relocation()?;
-    let raw_link = emitter.supports_raw_link()?;
     let build = |modules: Vec<(&str,String)>, deps: &str, root: &str, entry: &str,
                  filename: &str, extras: &[(&str,&str)]| -> R<Vec<u8>> {
         let mut programs = BTreeMap::new();
@@ -1009,8 +1013,15 @@ fn rebuild_fresh_pair(
         let targets: Vec<_> = extras.iter().map(|(alias,_)|(*alias,format!("standalone_{alias}"))).collect();
         let extra_edges: Vec<_> = targets.iter().map(|(alias,name)|(*alias,name.as_str())).collect();
         let mut policy = |op,a:&[u8],b:&[u8]| {
-            if op >= 11 && !native_writer { return Ok(None); }
-            emitter.link_operation(op,a,b,extended)
+            let result = if op >= 11 && !native_writer {
+                None
+            } else {
+                emitter.link_operation(op,a,b,extended)?
+            };
+            if require_native_link && result.is_none() {
+                return Err(format!("native-link acceptance forbids Rust fallback for operation {op}"));
+            }
+            Ok(result)
         };
         let (programs,edges) = link_fresh_modules(programs,deps,root,&extra_edges,
             if extended { Some(&mut policy) } else { None },Some(&aliases))?;
@@ -1103,6 +1114,29 @@ pub fn rebuild_standalone_toolchain(
     scratch: &Path,
     output: &Path,
 ) -> R<()> {
+    rebuild_standalone_toolchain_with_policy(sources, previous_compiler, previous_emitter, scratch, output, false)
+}
+
+/// Acceptance mode: require native link and packaging operations. Rust still
+/// owns file/process I/O, package verification, and rebuild orchestration.
+pub fn rebuild_standalone_toolchain_native_link(
+    sources: &Path,
+    previous_compiler: &Path,
+    previous_emitter: &Path,
+    scratch: &Path,
+    output: &Path,
+) -> R<()> {
+    rebuild_standalone_toolchain_with_policy(sources, previous_compiler, previous_emitter, scratch, output, true)
+}
+
+fn rebuild_standalone_toolchain_with_policy(
+    sources: &Path,
+    previous_compiler: &Path,
+    previous_emitter: &Path,
+    scratch: &Path,
+    output: &Path,
+    require_native_link: bool,
+) -> R<()> {
     #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     {
         if output.symlink_metadata().is_ok() {
@@ -1111,7 +1145,7 @@ pub fn rebuild_standalone_toolchain(
         let mut emitter =
             crate::native_compiler::StandaloneEmitter::open(previous_emitter, scratch)?;
         let (compiler_unit, emitter_unit) =
-            rebuild_fresh_pair(sources, previous_compiler, scratch, &emitter)?;
+            rebuild_fresh_pair(sources, previous_compiler, scratch, &emitter, require_native_link)?;
         let compiler_code = emitter.emit(&compiler_unit, "compile_pipeline", true)?;
         let compiler = emitter.package_executable(compiler_code, 1)?;
         let machine_code = emitter.emit(

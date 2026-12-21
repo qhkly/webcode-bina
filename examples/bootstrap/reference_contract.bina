@@ -1,0 +1,109 @@
+pub fn matching_targets(expected:Bytes,types:Bytes)->Bytes {
+    if byte_len(expected)!=8 || byte_len(types)>2048 {bytes(0x)}else{
+        let result:Bytes=while out:Bytes=bytes(0x); byte_len(out)*8+8<=byte_len(types){
+            let offset:Int=byte_len(out)*8;
+            byte_push(out,if byte_slice(types,offset,offset+8)==expected{1}else{0})
+        };
+        if byte_len(result)*8==byte_len(types){result}else{bytes(0x)}
+    }
+}
+pub fn replacement_plan(rows:Bytes)->Bytes {
+    if byte_len(rows)>4096 {bytes(0xff)}else{
+        let count:Int=while n:Int=0;(n+1)*16<=byte_len(rows){n+1};
+        if count*16!=byte_len(rows){bytes(0xff)}else{
+            let state:Bytes=while state:Bytes=bytes(0x0000);byte_at(state,0)+byte_at(state,1)*256<count{
+                let index:Int=byte_at(state,0)+byte_at(state,1)*256;
+                let pos:Int=index*16;
+                let tail:Bytes=byte_slice(state,2,byte_len(state));
+                let patch:Bytes=if byte_slice(rows,pos,pos+8)==byte_slice(rows,pos+8,pos+16){tail}else{
+                    byte_concat(tail,byte_push(byte_push(byte_push(bytes(0x02),index),1),index))
+                };
+                byte_concat(byte_push(byte_push(bytes(0x),if index==255{0}else{index+1}),if index==255{1}else{0}),patch)
+            };
+            byte_slice(state,2,byte_len(state))
+        }
+    }
+}
+fn edge(plan:Bytes,from:Int,to:Int)->Bytes {
+    byte_push(byte_push(byte_push(plan,1),from),to)
+}
+fn allocate(plan:Bytes,id:Int)->Bytes {
+    byte_push(byte_push(byte_push(plan,0),id),0)
+}
+fn binding(plan:Bytes,stmt:Int,id:Int,role:Int,value:Int)->Bytes {
+    edge(edge(edge(allocate(plan,id),stmt,id),id,role),id,value)
+}
+fn fact(plan:Bytes,index:Int)->Bytes {
+    let stmt:Int=1+index*4;
+    let pred:Int=if index==0{137}else{138+index*2};
+    let value:Int=pred+1;
+    let head:Bytes=edge(allocate(plan,stmt),stmt,133);
+    let a:Bytes=binding(head,stmt,stmt+1,134,0);
+    let b:Bytes=binding(a,stmt,stmt+2,135,pred);
+    binding(b,stmt,stmt+3,136,value)
+}
+pub fn construction_plan(fields:Int,durable:Bool)->Bytes {
+    if fields<1 || fields>32{bytes(0xff)}else{
+        let head:Bytes=fact(allocate(bytes(0x),0),0);
+        let initial:Bytes=if durable{edge(head,139,0)}else{head};
+        while plan:Bytes=initial;byte_len(plan)<byte_len(initial)+fields*42{
+            let index:Int=1+(while n:Int=0;byte_len(initial)+(n+1)*42<=byte_len(plan){n+1});
+            fact(plan,index)
+        }
+    }
+}
+fn role_value(row:Bytes,role:Bytes)->Int {
+    let k:Int=while i:Int=0;if i<6{byte_slice(row,i*8,i*8+8)!=role}else{false}{i+1};
+    if k==6 {255}else{
+        if k==0 || k==2 || k==4 {k+1}else{k-1}
+    }
+}
+pub fn decode_facts(roles:Bytes,rows:Bytes)->Bytes {
+    if byte_len(roles)!=24 || byte_len(rows)>3072{bytes(0xff)}else{
+        let result:Bytes=while out:Bytes=bytes(0x);byte_len(out)*16+48<=byte_len(rows){
+            let pos:Int=byte_len(out)*16;
+            let row:Bytes=byte_slice(rows,pos,pos+48);
+            byte_push(byte_push(byte_push(out,role_value(row,byte_slice(roles,0,8))),role_value(row,byte_slice(roles,8,16))),role_value(row,byte_slice(roles,16,24)))
+        };
+        if byte_len(result)*16==byte_len(rows){result}else{bytes(0xff)}
+    }
+}
+pub fn encode_operations(rows:Bytes)->Bytes {
+    if byte_len(rows)>2176{bytes(0xff)}else{
+        let state:Bytes=while state:Bytes=bytes(0x00);(byte_at(state,0)+1)*17<=byte_len(rows){
+            let index:Int=byte_at(state,0);
+            let pos:Int=index*17;
+            let tag:Int=byte_at(rows,pos);
+            let prefix:Bytes=byte_push(bytes(0x),index+1);
+            let output:Bytes=byte_slice(state,1,byte_len(state));
+            if tag==1 || tag==2 {
+                byte_concat(prefix,byte_concat(output,byte_slice(rows,pos,pos+9)))
+            }else{
+                if tag==3 || tag==4 {
+                    byte_concat(prefix,byte_concat(output,byte_slice(rows,pos,pos+17)))
+                }else{byte_concat(prefix,byte_push(output,255))}
+            }
+        };
+        if byte_at(state,0)*17==byte_len(rows){byte_slice(state,1,byte_len(state))}else{bytes(0xff)}
+    }
+}
+pub fn decode_operations(data:Bytes)->Bytes {
+    if byte_len(data)>2176{bytes(0xff)}else{
+        let state:Bytes=while state:Bytes=bytes(0x0000);byte_at(state,0)+byte_at(state,1)*256<byte_len(data){
+            let pos:Int=byte_at(state,0)+byte_at(state,1)*256;
+            let tag:Int=byte_at(data,pos);
+            let size:Int=if tag==1 || tag==2{9}else{if tag==3 || tag==4{17}else{0}};
+            if size==0 || pos+size>byte_len(data) || byte_len(state)>=2178{
+                byte_push(byte_push(bytes(0x),255),255)
+            }else{
+                let next:Int=pos+size;
+                let high:Int=while n:Int=0;(n+1)*256<=next{n+1};
+                let prefix:Bytes=byte_push(byte_push(bytes(0x),next-high*256),high);
+                let row:Bytes=if size==9{byte_concat(byte_slice(data,pos,next),bytes(0x0000000000000000))}else{byte_slice(data,pos,next)};
+                byte_concat(prefix,byte_concat(byte_slice(state,2,byte_len(state)),row))
+            }
+        };
+        if byte_at(state,0)+byte_at(state,1)*256==byte_len(data){byte_slice(state,2,byte_len(state))}else{bytes(0xff)}
+    }
+}
+fn main()->Int{0}

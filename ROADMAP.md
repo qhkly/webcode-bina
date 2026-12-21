@@ -1,5 +1,7 @@
 # Bina roadmap / 路线图
 
+Design gate: [Bina North Star](docs/NORTH-STAR.md) · [中文](docs/NORTH-STAR.zh-CN.md). Apply this direction to every milestone.
+
 Milestones are goals, not delivery dates. Features become supported only after reproducible acceptance tests.
 
 | Milestone | Scope | Acceptance |
@@ -43,3 +45,7 @@ See [product plan and acceptance gates](docs/PRODUCT-PLAN.md). Deliver an early 
 ## Open architecture and MCP
 
 See [architecture and release boundaries](docs/ARCHITECTURE.md) and [local MCP preview](docs/MCP.md). The graph is authoritative; runtime and compiler are independent consumers.
+
+## Reference semantics and lifetime
+
+The [first executable slice](docs/REFERENCES.md) tests shared node references, explicit mutation authority, atomic slot updates and bounded reclamation on persistent order data. Graph-derived field contracts, semantic lookup and hosted typed persistent construction now have executable coverage. Next: predictable temporary lifetimes, first-class typed references, and native/interpreted parity, following the [lifetime decision](docs/LIFETIME.md). A general GC is not a milestone requirement.

@@ -1,6 +1,6 @@
 //! Minimal ARM64 macOS executable for a trusted, closed scalar export.
 //! No linker, assembler, external signer, or Bina runner at execution time.
-//! The generated program returns the low eight bits through the OS exit status.
+//! Scalars return the low eight bits as exit status; Bytes are written to stdout.
 use crate::native_image::{self, Entry};
 use sha2::{Digest, Sha256};
 
@@ -56,6 +56,7 @@ fn signature_policy() -> Result<crate::compiler::Program, String> {
         "../../../examples/bootstrap/macho_signature.bina"
     ))
 }
+#[cfg(test)]
 fn signature_size(policy: &crate::compiler::Program, text_size: usize) -> Result<usize, String> {
     use crate::compiler::Val;
     match policy.call_export("signature_size", &[Val::Int(text_size as i64)])? {
@@ -67,6 +68,7 @@ fn signature_size(policy: &crate::compiler::Program, text_size: usize) -> Result
 fn signature(policy: &crate::compiler::Program, code: &[u8]) -> Result<Vec<u8>, String> {
     signature_with(policy, code, |page| Ok(Sha256::digest(page).into()))
 }
+#[cfg(test)]
 fn signature_with(
     policy: &crate::compiler::Program,
     code: &[u8],
@@ -238,40 +240,103 @@ fn from_image_with(
     image: &[u8],
     hash: impl FnMut(&[u8]) -> Result<[u8; 32], String>,
 ) -> Result<Vec<u8>, String> {
+    let layout = crate::compiler::check_source(include_str!(
+        "../../../examples/bootstrap/macho_header.bina"
+    ))?;
+    let policy = signature_policy()?;
+    from_image_with_policy(image, hash, |name, args| match name {
+        "executable_text_size"
+        | "executable_prefix"
+        | "executable_stdout_text_size"
+        | "executable_stdout_prefix"
+        | "executable_filter_text_size"
+        | "executable_filter_prefix"
+        | "executable_stage_text_size"
+        | "executable_stage_prefix" => layout.call_export(name, args),
+        _ => policy.call_export(name, args),
+    })
+}
+
+fn from_image_with_policy(
+    image: &[u8],
+    mut hash: impl FnMut(&[u8]) -> Result<[u8; 32], String>,
+    mut call: impl FnMut(&str, &[crate::compiler::Val]) -> Result<crate::compiler::Val, String>,
+) -> Result<Vec<u8>, String> {
     let entries = native_image::decode(image)?;
     let [Entry {
-        arity: 0,
-        result: 0 | 1,
+        arity,
+        types,
+        result,
         code,
         ..
     }] = entries.as_slice()
     else {
-        return Err("executable requires exactly one zero-argument Int or Bool export".into());
+        return Err("executable requires exactly one supported export".into());
     };
-    use crate::compiler::{check_source, Val};
-    let layout = check_source(include_str!(
-        "../../../examples/bootstrap/macho_header.bina"
-    ))?;
+    use crate::compiler::{Bytes, Val};
+    if *result == 3 || types.contains(&3) {
+        return Err("standalone reference exports require a trusted typed caller".into());
+    }
     let code_len = Val::Int(code.len() as i64);
-    let text_size = match layout.call_export("executable_text_size", &[code_len.clone()])? {
+    let (size_export, prefix_export, stub_len) = if *arity == 1 && types[0] == 2 && *result == 2 {
+        (
+            "executable_filter_text_size",
+            "executable_filter_prefix",
+            232,
+        )
+    } else if *arity >= 2 && *result == 2 && types[..*arity as usize].iter().all(|&t| t == 2) {
+        ("executable_stage_text_size", "executable_stage_prefix", 320)
+    } else if *arity != 0 {
+        return Err("executable requires a zero-argument export or Bytes -> Bytes filter".into());
+    } else if *result == 2 {
+        (
+            "executable_stdout_text_size",
+            "executable_stdout_prefix",
+            124,
+        )
+    } else {
+        ("executable_text_size", "executable_prefix", 48)
+    };
+    let text_size = match call(size_export, &[code_len.clone()])? {
         Val::Int(n) if n > 0 && n <= 540672 => n as usize,
         _ => return Err("invalid Bina executable text size".into()),
     };
-    let policy = signature_policy()?;
-    let sig_size = signature_size(&policy, text_size)?;
-    let mut b =
-        match layout.call_export("executable_prefix", &[code_len, Val::Int(sig_size as i64)])? {
-            Val::Bytes(bytes) if bytes.as_slice().len() == ENTRY_OFFSET + 48 => {
-                bytes.as_slice().to_vec()
-            }
-            _ => return Err("invalid Bina executable prefix".into()),
-        };
+    let sig_size = match call("signature_size", &[Val::Int(text_size as i64)])? {
+        Val::Int(n) if n > 0 && n <= 16384 => n as usize,
+        _ => return Err("invalid Bina signature size".into()),
+    };
+    let mut prefix_args = vec![code_len, Val::Int(sig_size as i64)];
+    if *arity >= 2 {
+        prefix_args.push(Val::Int(*arity as i64));
+    }
+    let mut b = match call(prefix_export, &prefix_args)? {
+        Val::Bytes(bytes)
+            if bytes.as_slice().len() == ENTRY_OFFSET + stub_len
+                || (prefix_export == "executable_filter_prefix"
+                    && matches!(bytes.as_slice().len().checked_sub(ENTRY_OFFSET), Some(324 | 412 | 528 | 704 | 768 | 928 | 980))) =>
+        {
+            bytes.as_slice().to_vec()
+        }
+        _ => return Err("invalid Bina executable prefix".into()),
+    };
     if b.len() + code.len() > text_size {
         return Err("invalid Bina executable layout".into());
     }
     b.extend(code);
     b.resize(text_size, 0);
-    b.extend(signature_with(&policy, &b, hash)?);
+    let mut hashes = Vec::new();
+    for page in b.chunks(4096) {
+        hashes.extend_from_slice(&hash(page)?);
+    }
+    match call(
+        "signature_finish",
+        &[Val::Int(text_size as i64), Val::Bytes(Bytes::new(&hashes)?)],
+    )? {
+        Val::Bytes(bytes) if bytes.as_slice().len() == sig_size => {
+            b.extend_from_slice(bytes.as_slice())
+        }
+        _ => return Err("invalid Bina signature structure".into()),
+    }
     Ok(b)
 }
 
@@ -286,6 +351,19 @@ pub fn write_executable_with(
     output: &std::path::Path,
     sha256_image: Option<&std::path::Path>,
 ) -> Result<(), String> {
+    write_executable_with_policies(input, output, sha256_image, None)
+}
+
+/// Use trusted native images for all Mach-O construction policies.
+pub fn write_executable_with_policies(
+    input: &std::path::Path,
+    output: &std::path::Path,
+    sha256_image: Option<&std::path::Path>,
+    policies: Option<(&std::path::Path, &std::path::Path)>,
+) -> Result<(), String> {
+    if policies.is_some() && sha256_image.is_none() {
+        return Err("native Mach-O policies require a SHA-256 image".into());
+    }
     #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     {
         use std::{fs::File, io::Read};
@@ -303,7 +381,20 @@ pub fn write_executable_with(
         let executable = if let Some(path) = sha256_image {
             let mut hasher =
                 crate::native_compiler::NativeSha256::open(path, &std::env::temp_dir())?;
-            from_image_with(&image, |page| hasher.page(page))?
+            if let Some((header, signature)) = policies {
+                let mut policy = crate::native_compiler::NativeMachO::open(
+                    header,
+                    signature,
+                    &std::env::temp_dir(),
+                )?;
+                from_image_with_policy(
+                    &image,
+                    |page| hasher.page(page),
+                    |name, args| policy.call(name, args),
+                )?
+            } else {
+                from_image_with(&image, |page| hasher.page(page))?
+            }
         } else {
             from_image(&image)?
         };
@@ -311,7 +402,7 @@ pub fn write_executable_with(
     }
     #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
     {
-        let _ = (input, output, sha256_image);
+        let _ = (input, output, sha256_image, policies);
         Err("executable generation currently requires ARM64 macOS".into())
     }
 }
@@ -369,8 +460,8 @@ mod tests {
         }
     }
     #[test]
-    fn rejects_non_scalar_or_nonzero_arity() {
-        for (arity, result) in [(1, 0), (0, 2)] {
+    fn rejects_nonzero_arity() {
+        for (arity, result) in [(1, 0), (1, 2)] {
             let image = native_image::encode(&[Entry {
                 arity,
                 result,

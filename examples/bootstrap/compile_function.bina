@@ -22,7 +22,7 @@ fn at(t: Bytes,i: Int) -> Int { if i*9 < byte_len(t) { byte_at(t,i*9) } else { 0
 fn codes_step(body: Bytes,s: Bytes) -> Bytes {
     let i: Int = byte_len(s);
     let c: Int = at(body,i);
-    byte_push(s,if c >= 88 && c <= 90 { 89 } else {
+    byte_push(s,if c >= 88 && c <= 91 { 89 } else {
         if c >= 16 && c <= 18 { 87 } else {
             if c == 83 || ((c == 86 || c == 81) && at(body,i+1) == 40) { 67 } else { c }
         }

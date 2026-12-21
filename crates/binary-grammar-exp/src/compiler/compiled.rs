@@ -23,6 +23,7 @@ fn ty(t: Ty) -> u8 {
         Ty::Int => 0,
         Ty::Bool => 1,
         Ty::Bytes => 2,
+        Ty::Ref => 3,
     }
 }
 fn op(o: Op) -> u8 {
@@ -88,6 +89,7 @@ impl Writer {
         *budget -= 1;
         match e {
             Expr::Located(..) => unreachable!("locations stripped before encoding"),
+            Expr::Lit(Val::Ref(_)) => return Err("reference literal forbidden".into()),
             Expr::Lit(Val::Int(n)) => {
                 self.u8(0);
                 self.0.extend(n.to_le_bytes());
@@ -160,24 +162,70 @@ impl Writer {
 // A semantic record stream, not preencoded BINAIR01 bytes. Bina decides
 // tags, lengths, endian order, signature and name layouts. The host only
 // supplies typed payloads and traverses the existing structural IR.
-struct BinaWriter<'a> {
-    bytes: Vec<u8>,
-    policy: &'a super::Program,
+enum RecordPolicy<'a, 'b> {
+    Checked(&'a super::Program),
+    Native(&'a mut super::LinkPolicy<'b>),
 }
-impl BinaWriter<'_> {
+struct BinaWriter<'a, 'b> {
+    bytes: Vec<u8>,
+    policy: RecordPolicy<'a, 'b>,
+    batch: Option<Vec<u8>>,
+}
+impl BinaWriter<'_, '_> {
+    fn flush(&mut self) -> R<()> {
+        let Some(batch) = self.batch.as_mut() else { return Ok(()); };
+        if batch.is_empty() { return Ok(()); }
+        let result = match &mut self.policy {
+            RecordPolicy::Checked(policy) => {
+                let result = policy.call_export("package_batch", &[
+                    Val::Bytes(super::Bytes::new(batch.as_slice())?),
+                ])?;
+                let Val::Bytes(result) = result else { return Err("invalid Bina package batch".into()); };
+                result.as_slice().to_vec()
+            }
+            RecordPolicy::Native(policy) => policy(11, batch, &[])?
+                .ok_or("missing native package batch writer")?,
+        };
+        let Some((&1, payload)) = result.as_slice().split_first() else {
+            return Err("Bina package batch rejected".into());
+        };
+        batch.clear();
+        self.append(payload)
+    }
+    fn append(&mut self, data: &[u8]) -> R<()> {
+        if self.bytes.len().checked_add(data.len()).is_none_or(|n| n > MAX_BYTES) {
+            return Err("IR byte limit".into());
+        }
+        self.bytes.extend_from_slice(data);
+        Ok(())
+    }
     fn record(&mut self, kind: i64, data: &[u8]) -> R<()> {
-        let result = self.policy.call_export("package_record", &[
-            Val::Int(kind), Val::Bytes(super::Bytes::new(data)?),
-        ])?;
-        let Val::Bytes(result) = result else { return Err("invalid Bina package record".into()); };
+        if self.batch.is_some() && data.len() <= 253 {
+            if self.batch.as_ref().unwrap().len() + 3 + data.len() > 256 {
+                self.flush()?;
+            }
+            let batch = self.batch.as_mut().unwrap();
+            batch.push(kind as u8);
+            batch.extend_from_slice(&(data.len() as u16).to_be_bytes());
+            batch.extend_from_slice(data);
+            return Ok(());
+        }
+        self.flush()?;
+        let result = match &mut self.policy {
+            RecordPolicy::Checked(policy) => {
+                let result = policy.call_export("package_record", &[
+                    Val::Int(kind), Val::Bytes(super::Bytes::new(data)?),
+                ])?;
+                let Val::Bytes(result) = result else { return Err("invalid Bina package record".into()); };
+                result.as_slice().to_vec()
+            }
+            RecordPolicy::Native(policy) => policy(12, data, &[kind as u8])?
+                .ok_or("missing native package record writer")?,
+        };
         if result.as_slice().is_empty() && !(kind == 7 && data.is_empty()) {
             return Err("Bina package record rejected".into());
         }
-        if self.bytes.len().checked_add(result.as_slice().len()).is_none_or(|n| n > MAX_BYTES) {
-            return Err("IR byte limit".into());
-        }
-        self.bytes.extend_from_slice(result.as_slice());
-        Ok(())
+        self.append(result.as_slice())
     }
     fn id(&mut self, id: NodeId) -> R<()> { self.record(1, &id.0.to_be_bytes()) }
     fn name(&mut self, name: &str) -> R<()> { self.record(2, name.as_bytes()) }
@@ -193,6 +241,7 @@ impl BinaWriter<'_> {
         while let Expr::Located(_, inner) = e { e = inner; }
         Ok(match e {
             Expr::Located(..) => unreachable!(),
+            Expr::Lit(Val::Ref(_)) => return Err("reference literal forbidden".into()),
             Expr::Lit(Val::Int(n)) => { self.record(4,&n.to_be_bytes())?; vec![] }
             Expr::Lit(Val::Bool(v)) => { self.record(5,&[*v as u8])?; vec![] }
             Expr::Lit(Val::Bytes(v)) => {
@@ -259,10 +308,21 @@ impl BinaWriter<'_> {
                 edges.extend_from_slice(&index.to_be_bytes());
                 nodes.push(Some((child,depth+1)));
             }
-            let next = self.policy.call_export("package_walk", &[
-                Val::Bytes(pending), Val::Bytes(super::Bytes::new(&edges)?),
-            ])?;
-            let Val::Bytes(next) = next else { return Err("invalid Bina traversal result".into()); };
+            let next = match &mut self.policy {
+                RecordPolicy::Checked(policy) => {
+                    let next = policy.call_export("package_walk", &[
+                        Val::Bytes(pending), Val::Bytes(super::Bytes::new(&edges)?),
+                    ])?;
+                    let Val::Bytes(next) = next else { return Err("invalid Bina traversal result".into()); };
+                    next
+                }
+                // Keep traversal local to avoid one process per expression.
+                // Native Bina owns the record bytes, not yet the walk.
+                RecordPolicy::Native(_) => {
+                    edges.extend_from_slice(&pending.as_slice()[4..]);
+                    super::Bytes::new(&edges)?
+                }
+            };
             if next.as_slice().len() != remaining*4 { return Err("invalid Bina traversal state".into()); }
             pending = next;
         }
@@ -277,7 +337,106 @@ fn write_with_bina(p: &Executable, policy: &super::Program) -> R<Vec<u8>> {
     if !policy.exports().iter().any(|f| f.name == "package_walk") {
         return Err("Bina package traversal unavailable".into());
     }
-    let mut w = BinaWriter { bytes: Vec::new(), policy };
+    let batch = policy.exports().iter().any(|f| f.name == "package_batch").then(Vec::new);
+    write_records(p, BinaWriter { bytes: Vec::new(), policy: RecordPolicy::Checked(policy), batch })
+}
+fn write_with_native(p: &Executable, policy: &mut super::LinkPolicy<'_>) -> R<Vec<u8>> {
+    write_records(p, BinaWriter {
+        bytes: Vec::new(), policy: RecordPolicy::Native(policy), batch: Some(Vec::new()),
+    })
+}
+/// Package a linked raw program using the same native record writer as the
+/// checked path. Function headers and relocated expressions are already
+/// canonical; record 7 lets Bina join them without interpreting them again.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub(super) fn write_raw_native_link<'h>(
+    function_count: usize,
+    functions: impl Iterator<Item = (u64, &'h [u8])>,
+    entry: &str,
+    entry_id: u64,
+    bodies: &[u8],
+    policy: &mut super::LinkPolicy<'_>,
+) -> R<Vec<u8>> {
+    const RAW_CHUNK: usize = 8192;
+    let mut w = BinaWriter {
+        bytes: Vec::new(),
+        policy: RecordPolicy::Native(policy),
+        batch: Some(Vec::new()),
+    };
+    let count = u32::try_from(function_count).map_err(|_| "IR count overflow")?;
+    let counts = [count.to_be_bytes(), 0u32.to_be_bytes(), 1u32.to_be_bytes()].concat();
+    w.record(0, &counts)?;
+    let mut written = 0usize;
+    for (id, tail) in functions {
+        w.id(NodeId(id))?;
+        w.record(7, tail)?;
+        written += 1;
+    }
+    if written != function_count {
+        return Err("raw package function count mismatch".into());
+    }
+    w.name(entry)?;
+    w.id(NodeId(entry_id))?;
+    for chunk in bodies.chunks(RAW_CHUNK) {
+        w.record(7, chunk)?;
+    }
+    // The existing paired image has a deterministic Int(0) top-level body.
+    w.record(4, &0i64.to_be_bytes())?;
+    w.flush()?;
+    Ok(w.bytes)
+}
+
+#[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
+#[test]
+fn raw_native_packager_batches_semantic_records_and_bounds_raw_fragments() {
+    fn encode(kind: u8, bytes: &[u8]) -> Vec<u8> {
+        match kind {
+            0 => {
+                let mut out = COMPILED_MAGIC.to_vec();
+                for n in bytes.chunks_exact(4) {
+                    out.extend(n.iter().rev().copied());
+                }
+                out
+            }
+            1 => bytes.iter().rev().copied().collect(),
+            2 => [vec![bytes.len() as u8], bytes.to_vec()].concat(),
+            4 => [vec![0], bytes.iter().rev().copied().collect()].concat(),
+            7 => bytes.to_vec(),
+            _ => panic!("unexpected package record kind {kind}"),
+        }
+    }
+    let mut calls = Vec::new();
+    let mut policy = |op: u8, a: &[u8], b: &[u8]| {
+        calls.push((op, a.len()));
+        match op {
+            11 => {
+                assert!(a.len() <= 256);
+                let mut data = a;
+                let mut out = vec![1];
+                while !data.is_empty() {
+                    let len = u16::from_be_bytes([data[1], data[2]]) as usize;
+                    out.extend(encode(data[0], &data[3..3 + len]));
+                    data = &data[3 + len..];
+                }
+                Ok(Some(out))
+            }
+            12 => Ok(Some(encode(b[0], a))),
+            _ => Err("unexpected package writer operation".into()),
+        }
+    };
+    let bodies = vec![7; 8193];
+    let tail = [1, 2];
+    let output = write_raw_native_link(1, [(42, tail.as_slice())].into_iter(), "run", 42, &bodies, &mut policy).unwrap();
+    let expected = [
+        COMPILED_MAGIC.to_vec(), 1u32.to_le_bytes().to_vec(), 0u32.to_le_bytes().to_vec(),
+        1u32.to_le_bytes().to_vec(), 42u64.to_le_bytes().to_vec(), tail.to_vec(),
+        vec![3, b'r', b'u', b'n'], 42u64.to_le_bytes().to_vec(), bodies, vec![0; 9],
+    ].concat();
+    assert_eq!(output.len(), expected.len());
+    assert!(output == expected);
+    assert_eq!(calls.iter().filter(|(op,_)| *op == 12).copied().collect::<Vec<_>>(), [(12, 8192)]);
+}
+fn write_records(p: &Executable, mut w: BinaWriter<'_, '_>) -> R<Vec<u8>> {
     let mut header = Vec::new();
     for n in [p.functions.len(),p.imports.len(),p.exports.len()] {
         header.extend_from_slice(&u32::try_from(n).map_err(|_| "IR count overflow")?.to_be_bytes());
@@ -301,6 +460,7 @@ fn write_with_bina(p: &Executable, policy: &super::Program) -> R<Vec<u8>> {
     let mut budget = MAX_EXPRS;
     for f in p.functions.values() { w.expr(&f.body,0,&mut budget)?; }
     w.expr(&p.main,0,&mut budget)?;
+    w.flush()?;
     // Independent structural reader catches malformed trusted policy output.
     decode(&w.bytes)?;
     Ok(w.bytes)
@@ -400,6 +560,38 @@ pub(super) fn encode_with_ids(p: &Executable, policy: Option<&super::Program>) -
     encode_with_policies(p,policy,None)
 }
 pub(super) fn encode_with_policies(p: &Executable, policy: Option<&super::Program>, writer: Option<&super::Program>) -> R<Vec<u8>> {
+    encode_inner(p, policy, writer, None, None)
+}
+
+pub(super) fn encode_with_link_ids(p: &Executable, policy: &mut super::LinkPolicy<'_>) -> R<Vec<u8>> {
+    let count = p.functions.len() + p.imports.len();
+    if count > 4096 {
+        return Err("native canonical identity budget".into());
+    }
+    let keys: Vec<_> = p.functions.keys().chain(p.imports.keys()).copied().collect();
+    let input: Vec<u8> = keys.iter().flat_map(|id| id.0.to_le_bytes()).collect();
+    let bytes = policy(8, &input, &1u32.to_le_bytes())?
+        .ok_or("missing native canonical identity allocation")?;
+    if bytes.len() != count * 16 {
+        return Err("invalid native canonical identity length".into());
+    }
+    let mut ids = BTreeMap::new();
+    for (index, (key, record)) in keys.iter().zip(bytes.chunks_exact(16)).enumerate() {
+        let old = u64::from_le_bytes(record[..8].try_into().unwrap());
+        let new = u64::from_le_bytes(record[8..].try_into().unwrap());
+        if old != key.0 || new != index as u64 + 1 || ids.insert(*key, NodeId(new)).is_some() {
+            return Err("invalid native canonical identity allocation".into());
+        }
+    }
+    let writer = match policy(11, &[], &[])? {
+        None => None,
+        Some(reply) if reply == [1] => Some(policy),
+        Some(_) => return Err("invalid native package writer probe".into()),
+    };
+    encode_inner(p, None, None, Some(ids), writer)
+}
+
+fn encode_inner(p: &Executable, policy: Option<&super::Program>, writer: Option<&super::Program>, native_ids: Option<BTreeMap<NodeId, NodeId>>, native_writer: Option<&mut super::LinkPolicy<'_>>) -> R<Vec<u8>> {
     if p.functions.len() + p.imports.len() > MAX_FUNCTIONS {
         return Err("IR function limit".into());
     }
@@ -411,10 +603,15 @@ pub(super) fn encode_with_policies(p: &Executable, policy: Option<&super::Progra
     let mut p = p.clone();
     let function_count = p.functions.len();
     let import_count = p.imports.len();
-    let mut globals = CanonicalIds::new(policy)?;
-    for id in p.functions.keys().chain(p.imports.keys()) {
-        globals.step(0,*id)?;
-    }
+    let mut globals = if let Some(ids) = native_ids {
+        CanonicalIds::Reference { ids, next: (function_count + import_count) as u64 + 1 }
+    } else {
+        let mut ids = CanonicalIds::new(policy)?;
+        for id in p.functions.keys().chain(p.imports.keys()) {
+            ids.step(0,*id)?;
+        }
+        ids
+    };
     normalize(&mut p.main, &mut globals, &mut CanonicalIds::new(policy)?)?;
     p.functions = std::mem::take(&mut p.functions)
         .into_iter()
@@ -436,6 +633,7 @@ pub(super) fn encode_with_policies(p: &Executable, policy: Option<&super::Progra
     }
     for id in p.exports.values_mut() { *id = globals.step(1,*id)?; }
     if let Some(writer) = writer { return write_with_bina(&p,writer); }
+    if let Some(writer) = native_writer { return write_with_native(&p, writer); }
     let mut w = Writer(COMPILED_MAGIC.to_vec());
     w.u32(p.functions.len())?;
     w.u32(p.imports.len())?;
@@ -508,6 +706,7 @@ impl<'a> Reader<'a> {
             0 => Ok(Ty::Int),
             1 => Ok(Ty::Bool),
             2 => Ok(Ty::Bytes),
+            3 => Ok(Ty::Ref),
             _ => Err("invalid IR type".into()),
         }
     }
@@ -666,6 +865,20 @@ impl<'a> Reader<'a> {
     }
 }
 pub(super) fn decode(bytes: &[u8]) -> R<Executable> {
+    decode_impl(bytes, None)
+}
+
+pub(super) fn decode_with_body_ranges(
+    bytes: &[u8],
+) -> R<(Executable, Vec<std::ops::Range<usize>>)> {
+    let mut ranges = Vec::new();
+    let program = decode_impl(bytes, Some(&mut ranges))?;
+    Ok((program, ranges))
+}
+
+fn decode_impl(
+    bytes: &[u8], mut ranges: Option<&mut Vec<std::ops::Range<usize>>>,
+) -> R<Executable> {
     if bytes.len() > MAX_BYTES || !bytes.starts_with(COMPILED_MAGIC) {
         return Err("invalid compiled IR header".into());
     }
@@ -729,13 +942,17 @@ pub(super) fn decode(bytes: &[u8]) -> R<Executable> {
     let mut functions = BTreeMap::new();
     for (id, ps) in params {
         let mut env = ps.iter().copied().collect();
+        let start = r.pos;
         let body = r.expr(&mut env, &sigs, 0)?;
+        if let Some(ranges) = ranges.as_deref_mut() { ranges.push(start..r.pos); }
         if body.ty() != sigs[&id].1 {
             return Err("invalid IR return type".into());
         }
         functions.insert(id, Function { params: ps, body });
     }
+    let start = r.pos;
     let main = r.expr(&mut BTreeMap::new(), &sigs, 0)?;
+    if let Some(ranges) = ranges { ranges.push(start..r.pos); }
     if r.pos != bytes.len() {
         return Err("trailing compiled IR bytes".into());
     }
@@ -745,4 +962,161 @@ pub(super) fn decode(bytes: &[u8]) -> R<Executable> {
         exports,
         imports,
     })
+}
+
+/// Serialize one checked expression for native linker operations.
+pub(super) fn expression_bytes(expr: &Expr) -> R<Vec<u8>> {
+    let mut writer = Writer(Vec::new());
+    let mut budget = MAX_EXPRS;
+    writer.expr(expr, 0, &mut budget)?;
+    Ok(writer.0)
+}
+
+/// Relocate the encoded expression using the native linker policy, then
+/// decode against the target signatures and original lexical environment.
+pub(super) fn relocate_expression(
+    expr: &Expr,
+    params: &[(NodeId,Ty)],
+    mapping: &BTreeMap<NodeId,NodeId>,
+    sigs: &BTreeMap<NodeId,Sig>,
+    relocate: &mut dyn FnMut(&[u8], &[u8]) -> R<Vec<u8>>,
+) -> R<Expr> {
+    let mut writer=Writer(Vec::new());
+    let mut budget=MAX_EXPRS;
+    writer.expr(expr,0,&mut budget)?;
+    let mut map=Vec::new();
+    for (old,new) in mapping {
+        map.extend_from_slice(&old.0.to_le_bytes());
+        map.extend_from_slice(&new.0.to_le_bytes());
+    }
+    let bytes=relocate(&writer.0,&map)?;
+    if bytes.len()!=writer.0.len() {return Err("invalid relocated expression length".into());}
+    let mut reader=Reader{bytes:&bytes,pos:0,budget:MAX_EXPRS};
+    let result=reader.expr(&mut params.iter().copied().collect(),sigs,0)?;
+    if reader.pos!=bytes.len() || result.ty()!=expr.ty() {return Err("invalid relocated expression".into());}
+    Ok(result)
+}
+
+#[cfg(test)]
+mod native_identity_tests {
+    use super::*;
+
+    #[test]
+    fn native_export_canonicalizes_sparse_function_ids() -> R<()> {
+        let program = super::super::check_source(
+            "fn unused()->Int{99} fn add(x:Int)->Int{x+2} pub fn answer()->Int{add(40)} fn main()->Int{0}",
+        )?;
+        let program = super::super::load_compiled_package(&super::super::compile_package(&program)?)?;
+        let expected = super::super::native_export_unit(program.clone(), "answer")?;
+        let source = include_str!("../../../../examples/bootstrap/native_emitter_dispatch.bina");
+        let le = source.split("fn le32(").nth(1).unwrap().split("fn be16(").next().unwrap();
+        let alloc = source.split("fn le_id(").nth(1).unwrap().split("fn mark(").next().unwrap();
+        let source = format!("fn le32({le}fn le_id({alloc} fn main()->Int{{0}}")
+            .replace("fn allocate(", "pub fn allocate(");
+        let allocator = super::super::check_source(&source)?;
+        let mut calls = 0;
+        let mut policy = |op, input: &[u8], arg: &[u8]| -> R<Option<Vec<u8>>> {
+            match op {
+                9 => {
+                    let count = u16::from_be_bytes(arg[..2].try_into().unwrap()) as usize;
+                    let root = u16::from_be_bytes(arg[2..].try_into().unwrap()) as usize;
+                    let mut flags = vec![0; count];
+                    flags[root-1] = 1;
+                    loop {
+                        let before = flags.clone();
+                        for edge in input.chunks_exact(4) {
+                            let from = u16::from_be_bytes(edge[..2].try_into().unwrap()) as usize;
+                            let to = u16::from_be_bytes(edge[2..].try_into().unwrap()) as usize;
+                            if flags[from-1] == 1 { flags[to-1] = 1; }
+                        }
+                        if before == flags { break; }
+                    }
+                    Ok(Some(flags))
+                }
+                8 => {
+                    calls += 1;
+                    assert_eq!(input.len(), 16);
+                    let Val::Bytes(bytes) = allocator.call_export("allocate", &[Val::Bytes(Bytes::new(input)?), Val::Bytes(Bytes::new(arg)?)])? else {
+                        return Err("allocator returned non-bytes".into());
+                    };
+                    Ok(Some(bytes.as_slice().to_vec()))
+                }
+                11 | 20 => Ok(None),
+                _ => Err("unexpected operation".into()),
+            }
+        };
+        let actual = super::super::native_export_unit_with_policy(program, "answer", Some(&mut policy))?;
+        assert_eq!(calls, 1);
+        assert_eq!(expected, actual);
+        assert_eq!(super::super::load_compiled_package(&actual)?.call_export("answer", &[])?, Val::Int(42));
+        Ok(())
+    }
+
+    #[test]
+    fn native_record_writer_is_used_and_fails_closed() -> R<()> {
+        let small = super::super::check_source("pub fn answer()->Bytes{bytes(0xab)} fn main()->Int{0}")?;
+        let mut expected = super::super::compile_package(&small)?;
+        // Construct a large literal via the validated binary format; the
+        // surface lexer bounds a single hex token.
+        let literal = [7,1,0,0,0,0xab];
+        let pos = expected.windows(literal.len()).position(|w| w == literal)
+            .ok_or("missing fixture literal")?;
+        let replacement = [&[7][..], &1024u32.to_le_bytes(), &vec![0xab;1024]].concat();
+        expected.splice(pos..pos+literal.len(), replacement);
+        let program = super::super::load_compiled_package(&expected)?;
+        assert_eq!(super::super::compile_package(&program)?, expected);
+        let writer = super::super::check_source(include_str!("../../../../examples/bootstrap/package_writer.bina"))?;
+        let mut batch_calls = 0;
+        let mut record_calls = 0;
+        let mut invoke = |op, a: &[u8], b: &[u8]| -> R<Option<Vec<u8>>> {
+            let (name,args) = match op {
+                8 => return Ok(Some(a.chunks_exact(8).enumerate().flat_map(|(i,id)| {
+                    [id, &(i as u64+1).to_le_bytes()].concat()
+                }).collect())),
+                11 => {
+                    if !a.is_empty() { batch_calls += 1; }
+                    ("package_batch",vec![Val::Bytes(Bytes::new(a)?)])
+                }
+                12 => {
+                    record_calls += 1;
+                    ("package_record",vec![Val::Int(i64::from(b[0])),Val::Bytes(Bytes::new(a)?)])
+                }
+                _ => return Err("unexpected operation".into()),
+            };
+            let Val::Bytes(result) = writer.call_export(name,&args)? else {
+                return Err("expected writer bytes".into());
+            };
+            Ok(Some(result.as_slice().to_vec()))
+        };
+        assert_eq!(encode_with_link_ids(&program.0,&mut invoke)?,expected);
+        assert!(batch_calls >= 2);
+        assert_eq!(record_calls,1);
+
+        let mut bad = |op, a: &[u8], _: &[u8]| -> R<Option<Vec<u8>>> {
+            match op {
+                8 => Ok(Some(a.chunks_exact(8).enumerate().flat_map(|(i,id)| {
+                    [id, &(i as u64+1).to_le_bytes()].concat()
+                }).collect())),
+                11 if a.is_empty() => Ok(Some(vec![1])),
+                11 => Ok(Some(vec![1])), // success marker with missing records
+                _ => Ok(None),
+            }
+        };
+        assert!(encode_with_link_ids(&program.0,&mut bad).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn native_canonicalization_rejects_invalid_mapping() -> R<()> {
+        let p = super::super::check_source("pub fn answer()->Int{42} fn main()->Int{0}")?;
+        let mut missing = |_:u8,_:&[u8],_:&[u8]| Ok(None);
+        assert!(encode_with_link_ids(&p.0, &mut missing).is_err());
+        let mut short = |_:u8,_:&[u8],_:&[u8]| Ok(Some(vec![0; 1]));
+        assert!(encode_with_link_ids(&p.0, &mut short).is_err());
+        let mut wrong = |_:u8,input:&[u8],_:&[u8]| {
+            Ok(Some(input.chunks_exact(8).flat_map(|id| [id, &99u64.to_le_bytes()].concat()).collect()))
+        };
+        assert!(encode_with_link_ids(&p.0, &mut wrong).is_err());
+        Ok(())
+    }
 }

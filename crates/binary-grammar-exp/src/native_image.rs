@@ -14,8 +14,8 @@ pub struct Entry {
 impl Entry {
     fn validate(&self) -> Result<(), String> {
         if self.arity > 8
-            || self.result > 2
-            || self.types.iter().any(|&t| t > 2)
+            || self.result > 3
+            || self.types.iter().any(|&t| t > 3)
             || self.types[self.arity as usize..].iter().any(|&t| t != 0)
             || self.code.is_empty()
             || self.code.len() > MAX_UNIT
@@ -47,7 +47,28 @@ pub fn encode(entries: &[Entry]) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-pub fn decode(mut bytes: &[u8]) -> Result<Vec<Entry>, String> {
+pub fn decode(bytes: &[u8]) -> Result<Vec<Entry>, String> {
+    decode_with_metadata(bytes, |kind, header| match kind {
+        MetadataKind::Image if &header[..8] == MAGIC => {
+            Ok(u32::from_le_bytes(header[8..12].try_into().unwrap()) as i64)
+        }
+        MetadataKind::Image => Err("invalid native image".into()),
+        MetadataKind::Entry => Ok(u32::from_le_bytes(header[10..14].try_into().unwrap()) as i64),
+    })
+}
+
+#[derive(Clone, Copy)]
+pub enum MetadataKind {
+    Image,
+    Entry,
+}
+
+/// A trusted metadata policy determines the entry count and code lengths.
+/// Physical slice bounds and safe ABI limits remain enforced by the loader.
+pub fn decode_with_metadata(
+    mut bytes: &[u8],
+    mut metadata: impl FnMut(MetadataKind, &[u8]) -> Result<i64, String>,
+) -> Result<Vec<Entry>, String> {
     fn take<'a>(bytes: &mut &'a [u8], n: usize) -> Result<&'a [u8], String> {
         if bytes.len() < n {
             return Err("truncated native image".into());
@@ -56,30 +77,26 @@ pub fn decode(mut bytes: &[u8]) -> Result<Vec<Entry>, String> {
         *bytes = tail;
         Ok(head)
     }
-    fn word(bytes: &mut &[u8]) -> Result<usize, String> {
-        Ok(u32::from_le_bytes(take(bytes, 4)?.try_into().unwrap()) as usize)
-    }
-    if bytes.len() > MAX_IMAGE || take(&mut bytes, 8)? != MAGIC {
+    if bytes.len() > MAX_IMAGE {
         return Err("invalid native image".into());
     }
-    let count = word(&mut bytes)?;
-    if count == 0 || count > MAX_ENTRIES {
+    let header = take(&mut bytes, 12)?;
+    let count = metadata(MetadataKind::Image, header)?;
+    if count <= 0 || count > MAX_ENTRIES as i64 {
         return Err("invalid native image entry count".into());
     }
-    let mut entries = Vec::with_capacity(count);
+    let mut entries = Vec::with_capacity(count as usize);
     for _ in 0..count {
-        let arity = take(&mut bytes, 1)?[0];
-        let types = take(&mut bytes, 8)?.try_into().unwrap();
-        let result = take(&mut bytes, 1)?[0];
-        let len = word(&mut bytes)?;
-        if len == 0 || len > MAX_UNIT || len % 4 != 0 {
+        let header = take(&mut bytes, 14)?;
+        let len = metadata(MetadataKind::Entry, header)?;
+        if len <= 0 || len > MAX_UNIT as i64 || len % 4 != 0 {
             return Err("invalid native image code size".into());
         }
         let entry = Entry {
-            arity,
-            types,
-            result,
-            code: take(&mut bytes, len)?.to_vec(),
+            arity: header[0],
+            types: header[1..9].try_into().unwrap(),
+            result: header[9],
+            code: take(&mut bytes, len as usize)?.to_vec(),
         };
         entry.validate()?;
         entries.push(entry);
@@ -93,6 +110,27 @@ pub fn decode(mut bytes: &[u8]) -> Result<Vec<Entry>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn metadata_policy_cannot_exceed_loader_bounds() {
+        let bytes = encode(&[Entry {
+            arity: 0,
+            types: [0; 8],
+            result: 0,
+            code: vec![0; 4],
+        }])
+        .unwrap();
+        for count in [-1, 0, 4097, i64::MAX] {
+            assert!(decode_with_metadata(&bytes, |_, _| Ok(count)).is_err());
+        }
+        for size in [-1, 0, 1, 8, 524289, i64::MAX] {
+            assert!(decode_with_metadata(&bytes, |kind, _| Ok(match kind {
+                MetadataKind::Image => 1,
+                MetadataKind::Entry => size,
+            }))
+            .is_err());
+        }
+    }
+
     #[test]
     fn bounded_image_roundtrip() {
         let entry = Entry {

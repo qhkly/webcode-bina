@@ -138,4 +138,23 @@ pub fn setup(n:Int)->Bytes {
         byte_concat(initial,byte_concat(pad,byte_concat(bytes(0x00000000),be32(n*8))))
     } else {bytes(0x)}
 }
+fn compress(state:Bytes,block:Bytes)->Bytes {
+    if byte_len(state)!=32 || byte_len(block)!=64 {bytes(0x)}else{
+        let schedule:Bytes=while w:Bytes=block;byte_len(w)<256{schedule_chunk(w)};
+        let work:Bytes=while work:Bytes=byte_concat(state,bytes(0x00));byte_at(work,32)<64{
+            let start:Int=byte_at(work,32);
+            byte_push(rounds_chunk(byte_slice(work,0,32),schedule,start),start+8)
+        };
+        finish(state,byte_slice(work,0,32))
+    }
+}
+pub fn compress_blocks(state:Bytes,data:Bytes)->Bytes {
+    if byte_len(state)!=32 || byte_len(data)<64 || byte_len(data)>256 || quotient(byte_len(data),64)*64!=byte_len(data) {bytes(0x)}else{
+        let work:Bytes=while work:Bytes=byte_push(state,0);byte_at(work,32)*64<byte_len(data){
+            let index:Int=byte_at(work,32);
+            byte_push(compress(byte_slice(work,0,32),byte_slice(data,index*64,index*64+64)),index+1)
+        };
+        byte_slice(work,0,32)
+    }
+}
 fn main()->Int { 0 }

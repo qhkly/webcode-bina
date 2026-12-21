@@ -12,8 +12,8 @@ fn scanner_source() -> String {
 fn bytes(v: &[u8]) -> Val { Val::Bytes(Bytes::new(v).unwrap()) }
 fn test_binary_matrix(policy: &Program) -> Result<(), String> {
     for op in 5..=18 {
-        for a in 0..3 {
-            for b in 0..3 {
+        for a in 0..4 {
+            for b in 0..4 {
                 let expected = match op {
                     8 | 9 => a == b,
                     14 | 15 => a == 1 && b == 1,
@@ -34,13 +34,13 @@ fn test_binary_matrix(policy: &Program) -> Result<(), String> {
         (3, &[2], &[], 0), (4, &[2,0,0], &[], 2),
         (20, &[], &[], 0), (21, &[], &[], 1), (22, &[], &[], 2),
         (23, &[], &[2], 2), (24, &[1], &[], 1), (25, &[], &[0], 0),
-        (23, &[], &[], -1), (24, &[3], &[], -1), (25, &[], &[0,1], -1),
+        (23, &[], &[], -1), (24, &[3], &[], 3), (23, &[], &[3], 3), (1, &[1,3,3], &[], 3), (2, &[1,3], &[3], 3), (24, &[4], &[], -1), (25, &[], &[0,1], -1),
         (26, &[], &[], -1),
     ] {
         assert_eq!(policy.call_export("result_type", &[Val::Int(rule), bytes(actual), bytes(expected)])?, Val::Int(result));
     }
     for rule in -1..=20 {
-        for invalid in [&[3][..], &[255][..]] {
+        for invalid in [&[4][..], &[255][..]] {
             assert_eq!(policy.call_export("type_rule", &[Val::Int(rule), bytes(invalid), bytes(invalid)])?, Val::Bool(false));
         }
     }
@@ -57,6 +57,7 @@ fn bina_type_policy_checks_real_source_and_roundtrips() -> Result<(), String> {
         test_binary_matrix(policy)?;
         for source in [
             "fn main()->Int{let x:Int=5; while i:Int=x;i<8{i+1}}",
+            "fn same(a:Ref,b:Ref)->Bool{a==b} fn identity(a:Ref)->Ref{let b:Ref=a;b} fn main()->Int{42}",
             "fn f(x:Int,y:Bool)->Int{if y{x}else{0}} fn main()->Int{f(4,true)}",
             "fn main()->Bool{bytes(0x01)==byte_push(bytes(0x),1)}",
             "fn main()->Int{byte_at(byte_slice(byte_concat(bytes(0x01),bytes(0x0203)),1,3),0)+byte_len(bytes(0x01))}",
@@ -75,6 +76,9 @@ fn bina_type_policy_checks_real_source_and_roundtrips() -> Result<(), String> {
             assert_eq!(compiler::compile_package(&checked)?, compiler::compile_package(&reference)?);
         }
         for source in [
+            "fn bad(x:Ref)->Int{x+1} fn main()->Int{0}",
+            "fn bad(x:Ref)->Bool{x==1} fn main()->Int{0}",
+            "fn main()->Ref{1}",
             "fn main()->Int{true}", "fn main()->Int{true+1}",
             "fn main()->Bool{1&&2}", "fn main()->Bool{1==true}",
             "fn main()->Bool{true<false}", "fn main()->Int{if 1{1}else{2}}",

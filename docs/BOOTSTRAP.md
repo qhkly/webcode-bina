@@ -1260,11 +1260,11 @@ or effects ABI.
 Bina prepares the checked module, scans and lowers each function in
 resumable batches of at most sixteen prefix records, then assembles the
 selected export entry and function table. The host validates the export
-signature and schedules at most 128 functions, each with at most 32
+signature and schedules at most 254 functions, each with at most 32
 scan batches and 32 lowering batches, without a Rust code-generation
 fallback. Each batch retains the ordinary interpreter fuel limit.
 Offset division uses fixed binary digit decisions rather than repeated
-subtraction. Export mode accepts up to 65534 input bytes, 128 functions, 512 KiB
+subtraction. Export mode accepts up to 65534 input bytes, 254 functions, 512 KiB
 of total machine code, and 512 prefix records per body, with a
 16384-byte per-body lowering-state bound. Each Bina lowering call
 returns one machine-code fragment and its checked next cursor.
@@ -1546,7 +1546,7 @@ preparation, rebuild and execution, not from building the Rust host itself
 or from the separate legacy application-native linking path.
 ARM64 macOS is the tested platform; Linux still needs independent validation.
 
-### Standalone macOS ARM64 scalar applications (experimental)
+### Standalone macOS ARM64 applications (experimental)
 
 ```sh
 bina bootstrap-native-compile compiler-dir emitter-dir scratch-dir app.bina app.bpk
@@ -1565,7 +1565,7 @@ policies are invoked by the Rust host through the checked interpreter.
 The host provides file publication and dispatches the page hashes. No rustc, clang, ld or codesign is invoked.
 The resulting executable needs macOS and its system dynamic loader, not the
 Bina CLI, Rust runner, source, checked package or image. The OS exit status
-is the low eight bits of the scalar result (native failure uses 125).
+is the low eight bits of the scalar result (native failure uses 125). A zero-argument Bytes export instead writes its binary result directly to stdout using the macOS write syscall, then exits with status zero. The output trampoline handles partial writes, rejects lengths above 65536, and exits with 125 on native or write failure.
 This is not a general-purpose application ABI, an external distribution
 signature, a sandbox, or a fully self-hosted compiler. Only trusted local
 images may be packaged. Other export signatures and output replacement
@@ -1578,8 +1578,7 @@ OS process returns exit status 42. The header policy is compared byte for
 byte with the former Rust implementation across six code sizes, including
 page boundaries and the maximum supported unit. The self-hosted compiler
 also compiles the policy and its native ARM64 execution produces identical
-header bytes. Wiring native header and signature structure execution into the packager,
-remaining host logic, file I/O, full application entry points and other
+header bytes. Remaining host logic, file I/O, full application entry points and other
 platforms remain separate acceptance gates.
 
 Format references: Apple's Mach-O loader definitions
@@ -1588,6 +1587,42 @@ macOS 26 minimal dyld/16 KiB layout observations
 (https://github.com/badoriie/arm64-macho-from-scratch).
 The implementation was independently written and verified against a local
 Apple linker fixture and real process execution.
+
+### Native image metadata validation
+
+The optional native runner metadata policy is generated from
+`examples/bootstrap/native_image_format.bina`:
+
+```sh
+bina bootstrap-native-compile <compiler-dir> <emitter-dir> <scratch-dir> examples/bootstrap/native_image_format.bina metadata.bpk
+bina bootstrap-native-metadata-image <emitter-dir> <scratch-dir> metadata.bpk metadata.image
+bina-native-runner --trusted-image app.image --metadata-image metadata.image
+```
+
+Both images must be trusted local compiler output. The native policy checks
+the magic, entry count, type tags, arity and code size before mapping the
+target image. The Rust loader still reads the seed metadata image, enforces
+physical bounds and safe ABI limits, and performs OS memory mapping and
+dispatch. This is an incremental migration, not a security sandbox or an
+independent compiler.
+
+### Native call protocol validation
+
+The optional call protocol policy is generated from
+`examples/bootstrap/native_call_protocol.bina`:
+
+```sh
+bina bootstrap-native-compile <compiler-dir> <emitter-dir> <scratch-dir> examples/bootstrap/native_call_protocol.bina protocol.bpk
+bina bootstrap-native-protocol-image <emitter-dir> <scratch-dir> protocol.bpk protocol.image
+bina-native-runner --trusted-image app.image --metadata-image metadata.image --protocol-image protocol.image
+```
+
+The Bina machine code validates entry indexes, argument words and result
+words. The loader retains its physical memory bounds and OS I/O. Both
+optional policy images are explicitly trusted, and the legacy runner
+invocation remains available. The tests cover malformed entry indexes,
+oversized byte lengths and mismatched policy ABIs with both policies
+enabled simultaneously.
 
 ### Native SHA-256 signing
 
@@ -1610,3 +1645,625 @@ it does not compute the SHA-256 algorithm on this path. Omitting
 all padding residues across two block lengths, the upper length boundary,
 native hashes, and the generated executable bytes against the reference.
 The signed executable runs after relocation with its input images removed.
+
+### Native Mach-O construction policies
+
+The optional full-native construction path executes the Bina-generated
+header, signature structure and SHA-256 machine code instead of invoking
+the checked interpreter or Rust SHA-256. Starting with the compiler and
+emitter distributions and the SHA-256 image described above:
+
+```sh
+bina bootstrap-native-compile <compiler-dir> <emitter-dir> <scratch-dir> examples/bootstrap/macho_header.bina header.bpk
+bina bootstrap-native-macho-policy-image <emitter-dir> <scratch-dir> header.bpk header header.image
+bina bootstrap-native-compile <compiler-dir> <emitter-dir> <scratch-dir> examples/bootstrap/macho_signature.bina signature.bpk
+bina bootstrap-native-macho-policy-image <emitter-dir> <scratch-dir> signature.bpk signature signature.image
+bina bootstrap-native-app-executable-full-native --trust-native app.image app sha256.image header.image signature.image
+```
+
+All images must be trusted local compiler output. The host still handles
+ABI dispatch, byte-buffer assembly, padding the executable layout, and
+file publication. The original paths remain available. The end-to-end
+regression verifies byte equality, rejects swapped policy images, removes
+the source images, relocates the executable and checks exit status 42.
+The header policy now includes eight exports (scalar, stdout, stdin/stdout filter, and framed multi-argument stage size/prefix); rebuild earlier header images. The stdout regression compares the native and reference executable bytes, then runs the relocated output program without the source or images and verifies exact binary stdout.
+This does not yet constitute a standalone self-hosted compiler.
+
+### Standalone binary filters
+
+An exported `Bytes -> Bytes` function can run as a standalone macOS ARM64
+program: it reads raw stdin until EOF, invokes the native Bina function
+with that byte sequence and writes the returned bytes to stdout.
+
+```bina
+pub fn filter(input:Bytes)->Bytes { input }
+fn main()->Int { 0 }
+```
+
+Compile the checked package, emit the `filter` entry and package its image
+using either standalone executable command above. The optional full-native
+packaging path requires the eight-entry header image. Input and output are
+each bounded to 65536 bytes; an extra input byte is detected and rejected
+with exit status 125 before invoking the application. Read/write errors or
+native failure also exit with 125. The trampoline performs macOS read,
+write and exit system calls directly; no Bina runner or interpreter is
+required at runtime. The assembly reference for the embedded trampoline
+is `examples/bootstrap/macho_filter_arm64.s` (not needed at runtime).
+
+The end-to-end test compares the full-native and reference executable
+bytes, deletes the source and images, relocates the executable, and checks
+binary round trips for 0, 1, 4097 and 65536 bytes plus rejection of 65537
+bytes. This is a bounded input/output primitive, not yet a standalone
+compiler or general filesystem API.
+
+### Standalone native compiler stages
+
+The seven direct compiler stages can now run as individual macOS ARM64
+executables. Starting with the trusted compiler image created by
+`bootstrap-native-prepare`:
+
+```sh
+bina bootstrap-native-compile-stages --trust-native prepared/runner.image scratch-dir source.bina output.bpk
+```
+
+The transitional Rust driver packages each entry into a standalone Mach-O
+executable and sends each call as a frame: for every Bytes argument, an
+eight-byte little-endian length followed by exactly that many bytes.
+An executable supports two through eight such arguments, each bounded
+to 65536 bytes, followed by EOF. Its returned Bytes are raw stdout.
+Truncated, oversized or trailing input exits with status 125.
+The assembly reference is `examples/bootstrap/macho_stage_arm64.s`.
+
+The direct compiler stages run without a Rust native runner or checked
+interpreter. The current driver still performs packaging, compiler-stage
+orchestration and final checked package validation; it is not a standalone
+self-hosted compiler. The image must be trusted local output with the
+seven entries in the documented direct-stage order. This path does not
+authenticate or sandbox machine code.
+
+### Independent source-to-BPK compiler
+
+```sh
+bina bootstrap-native-pipeline compiler-dir emitter-dir scratch-dir examples/bootstrap/compile_pipeline.bina compiler.native
+./compiler.native < source.bina > source.bpk
+bina bootstrap-native-pipeline-rebuild --trust-native examples/bootstrap ./compiler.native scratch-dir compiler-next.native
+```
+
+The compiler controller, lexical analysis, parsing, type checking, lowering and
+package assembly run in one ARM64 macOS executable. No Rust runtime, checked
+interpreter or helper executable is needed for source-to-BPK compilation.
+An empty result denotes rejected source; callers must check it before publishing.
+The native emitter accepts at most 254 functions (the one-byte table branch
+requires n+1 <= 255). The compiler-arena variant uses a bounded 1,048,576-call
+fuel budget; normal applications retain 4096 calls. The per-continuation
+limits and 65536-byte value bounds remain enforced.
+
+The two-generation regression deletes the seed compiler/emitter distributions,
+rebuilds twice using the preceding executable for every source module, compares
+the three executables byte-for-byte, relocates the last executable and checks
+its output against the reference checked packages. Rebuild still uses the
+Rust host for package linking, preparation of the emitter and Mach-O
+publication; autonomous native executable regeneration without that host
+is the remaining self-hosting gate.
+
+### Independent compiler and emitter pair
+
+The five ARM64 generation stages also execute in a single standalone
+Mach-O program, built from `native_emitter_dispatch.bina` and its linked
+emitter dependencies.
+
+```sh
+bina bootstrap-standalone-emitter --trust-native emitter-dir compiler.native examples/bootstrap/native_emitter_dispatch.bina scratch-dir emitter.native
+bina bootstrap-standalone-emit --trust-native emitter.native scratch-dir source.bpk answer answer.image
+bina bootstrap-standalone-rebuild --trust-native examples/bootstrap compiler.native emitter.native scratch-dir next
+```
+
+The emitter receives five length-prefixed Bytes arguments. Its first argument
+is a three-byte operation, entry ID and compiler-arena flag. Operations 0–4
+select the header, scan, lowering, fragment and prefix stages respectively.
+Each invocation returns raw bounded Bytes. Larger native units are assembled
+from multiple fragments by the host. The executable contains the five stages,
+not a Rust native runner, and can be executed without the original packages.
+
+The paired rebuild compiles every compiler and emitter source module using
+the previous compiler executable and generates both new executable bodies
+using the previous emitter executable. It requires no seed compiler,
+seed emitter, interpreted compiler policy or native runner. The regression
+rebuilds two generations after deleting the seeds and earlier executables,
+compares both binaries across three generations, then compiles and executes
+a standalone application. The current Rust host still links checked modules,
+schedules emitter calls, assembles the fragments and packages the Mach-O files.
+The paired rebuild is therefore not yet an autonomous native toolchain rebuild.
+
+### Emitter-owned continuation scheduling (BEMIT2)
+
+The independent emitter supports operation 6 for protocol identification
+(`BEMIT2`) and operation 5 for one complete machine-code fragment. Arguments
+are the checked package, export signature, and previous continuation;
+the fourth payload is empty. The emitter itself performs the bounded scan
+and lowering loops and records each fragment length in its continuation.
+The response is a two-byte big-endian continuation length, continuation
+bytes, and machine code. An empty continuation marks the final prefix;
+an empty response rejects the request. The host now only transfers frames,
+checks bounded progress, and concatenates the final prefix and fragments.
+Earlier emitters remain usable through the original stage protocol.
+The paired rebuild verifies that the new emitter regenerates both toolchain
+binaries byte-for-byte. Module linking and final packaging remain host work.
+
+### Native call relocation (BEMIT3)
+
+Operation 7 relocates a single encoded BINAIR01 expression body. The
+second payload contains old/new eight-byte little-endian ID pairs.
+The Bina linker walks the prefix expression records, replaces call
+targets, preserves lexical IDs and literal payloads, and rejects missing
+targets, truncated records or incomplete expressions. The host provides
+the resolved mapping from the checked dependency graph and rechecks the
+returned expression against linked signatures and lexical types.
+
+The paired rebuild uses this operation for both compiler and emitter
+modules whenever the preceding emitter identifies itself as BEMIT3.
+BEMIT2 and older executables retain their original linking path.
+The three-generation test checks identical output binaries with this
+native relocation path enabled and directly checks malformed mappings,
+truncated input and literal preservation. Dependency resolution, global
+ID allocation, reachability pruning and final package encoding remain
+host work; this is not yet a complete standalone linker.
+
+### Native symbol resolution and reachability (BEMIT4)
+
+The independent emitter additionally implements three linker operations:
+operation 8 assigns consecutive global IDs to the sorted local function
+IDs of a module, returning old/new eight-byte little-endian ID pairs.
+The starting ID is a four-byte little-endian integer; the last assigned
+ID cannot exceed 65536. Operation 10 resolves a name and complete typed
+signature against a module's export table, returning the matching
+eight-byte ID and rejecting absent, ambiguous or truncated records.
+Operation 9 computes the transitive closure of an entry in a directed
+call graph, using four-byte big-endian source/target edge records and a
+four-byte node-count/root request. It returns one selection byte per
+node, retaining cycles only when reachable. This bounded bootstrap
+path supports up to 4096 nodes and 16384 edges, subject to native fuel
+and value budgets.
+
+Both linked toolchain units use these operations with BEMIT4. The host
+still verifies the allocation, symbol match and closure and retains
+the checked dependency lock, package cache, IR serialization and final
+executable assembly. BEMIT3 retains native expression relocation;
+older emitters retain the previous compatibility path. Regression tests
+check the 65536 ID boundary, incompatible signatures, duplicate symbols,
+truncated tables, reversed edges and disconnected cycles, as well as
+byte-identical compiler/emitter binaries across three generations.
+
+### Reference type support
+
+The Bina type-policy, package-writer and standalone compiler stages
+now share the existing checked package reference tag 3. The standalone
+compiler can emit a checked package for a program importing the typed
+reference capabilities, without invoking the Rust seed compiler for
+that source. The third-generation native compiler is tested on
+`examples/order-system/reference-typed.bina` and must produce the same
+bytes as the seed; invalid scalar/reference combinations are rejected.
+See [reference semantics](REFERENCES.md#self-hosted-compiler-support-for-ref).
+Native execution of reference effects and standalone quoted-text
+lexing are separate remaining milestones.
+
+### Native opaque reference computation
+
+The ARM64 emitter, native image metadata and typed call protocol now
+carry Ref identities through closed native functions. Actual CPU tests
+compare selection, equality and loop/function forwarding with the
+interpreter. The isolated runner rejects zero and Ref outputs not
+among its reference inputs. See
+[closed reference computation](REFERENCES.md#native-closed-reference-computation).
+Graph effects and their transaction host remain to be migrated.
+
+### Native graph contract policy
+
+The Bina compiler and emitter now build a native target-selection policy
+used by the real typed graph transaction adapter. The policy determines
+eligible values for both object construction and field assignment, with
+identical durable checkpoints to the reference implementation.
+See [Bina-owned target contract selection](REFERENCES.md#bina-owned-target-contract-selection).
+Native execution of the entire graph transaction is not yet supported.
+
+The reference contract image now includes a second export,
+`replacement_plan`, compiled and emitted by the Bina toolchain.
+It generates bounded binary-relation replacement plans from the
+existing transaction overlay. The host validates the plan and commits
+it atomically. See [replacement plans](REFERENCES.md#bina-owned-replacement-plans).
+Regenerate older single-export policy images before using the new adapter.
+
+The native reference policy also generates the complete constructor
+allocation and fact-link layout, reusing the existing graph grammar.
+The host checks and applies the bounded plan atomically. See
+[constructor layout](REFERENCES.md#bina-owned-constructor-layout).
+The three-export policy replaces older one- and two-export images.
+
+The native reference policy also decodes bounded batches of ordinary
+binary-relation facts into their semantic role/value endpoints.
+The existing graph reader validates each returned endpoint and
+supports direct read-only inspection through the same policy.
+See [semantic fact decoding](REFERENCES.md#bina-owned-semantic-fact-decoding).
+The reference policy image now contains four exports; older images
+need regeneration. Physical adjacency access and durability remain
+host responsibilities.
+
+The five-export reference policy now generates canonical graph
+operation encodings used by the real transaction commit path.
+The storage host verifies exact operation equivalence before writing
+the existing WAL or portable delta format. See
+[transaction encoding](REFERENCES.md#bina-owned-transaction-encoding).
+
+### Bounded package record batches
+
+The Bina package writer accepts a bounded batch of semantic records through
+`package_batch`: each record is a one-byte kind, a two-byte big-endian payload
+length, and the payload. A leading result byte of 1 indicates success;
+an empty result rejects the entire frame. Frames are limited to 256 bytes
+to preserve interpreter fuel bounds. The existing checked writer uses this
+interface when present, flushes before larger records, and retains the
+single-record path for older policies and large byte literals. Structural
+package validation remains mandatory. This prepares a transport suitable
+for a native process boundary, subsequently connected in BEMIT5 below.
+
+### Canonical identity allocation after native reachability
+
+The BEMIT4 linked export path now invokes the existing native allocation
+operation again after pruning unreachable functions. Its checked mapping
+assigns contiguous canonical IDs to the surviving functions rather than
+reallocating them in the Rust encoder. Missing, truncated, incorrect or
+duplicate mappings fail closed; legacy emitters retain the reference path.
+The encoder still normalizes lexical identities and serializes the IR in
+Rust. A regression test exercises the Bina allocator source, sparse
+function identities, byte-identical output and a callable result of 42.
+
+### Native linked package serialization (BEMIT5)
+
+The standalone emitter links the existing Bina package writer as a private
+dependency, compiled by the previous standalone compiler. It exposes
+operation 11 (the bounded semantic record batch, including an empty probe)
+and 12 (one record, including large byte literals). The checked linked
+export encoder uses both operations for its actual canonical package
+output when the previous emitter advertises BEMIT5; earlier emitters
+retain their compatible Rust serialization path. Bina owns header,
+signature, identity, name and expression record byte layout. Rust still
+traverses the typed IR, normalizes lexical IDs, batches records, validates
+the result and manages package storage and executable assembly. No
+complete host independence is claimed. The pair-rebuild test exercises
+native operations directly, rejects malformed frames, and verifies
+byte-identical compiler/emitter generations after removal of earlier
+generations.
+
+### Native executable layout and signature structure (BEMIT6)
+
+The standalone emitter now links the existing Mach-O header and signature
+policies, compiled by the preceding standalone compiler. Operation 13
+returns the executable text size, signature size and entry prefix for
+a bounded machine-code length and Bytes entry arity. Operation 14
+returns the signature structure from the page hashes. The actual pair
+rebuild uses these native operations rather than interpreting the layout
+and signature Bina sources in Rust. Older emitter protocols retain their
+previous packaging path. The host still computes page hashes, joins the
+machine code and padding, validates dimensions, links packages and
+publishes files; autonomous host-free rebuild remains open.
+
+The pair-rebuild regression exercises the native operations directly,
+rejects malformed dimensions and hash frames, and verifies byte-identical
+compiler/emitter binaries across three generations on ARM64 macOS.
+
+### Native signing page hashing (BEMIT7)
+
+The previous standalone emitter now also provides SHA-256 setup (operation
+16) and bounded compression (operation 15, 32-byte state and one to four
+complete 64-byte blocks). The actual pair rebuild obtains every Mach-O
+signing page hash through these native operations, with no Rust SHA-256
+calculation on this path. Older BEMIT6 emitters retain their compatibility
+path. A full-page single-call experiment exceeded the working execution
+budget; bounded compression succeeds without increasing resource limits.
+
+The three-generation pair regression verifies native page hashing against
+SHA-256, rejects malformed input, and verifies byte-identical executables.
+The complete signing path took approximately 79 seconds in the targeted
+pair-rebuild test, compared with 43 seconds before enabling it. This is
+a functional migration, not a performance improvement. The host still
+handles package identity hashes, package loading/link orchestration,
+machine-code joining, chunk dispatch and file publication. Reuse the
+existing native algorithms and reduce process overhead before expanding
+this path; do not equate native signing with host-free toolchain rebuild.
+
+### Native export request decoding (BEMIT8)
+
+Operation 17 reads a named export directly from the canonical closed
+BINAIR01 package and returns function count, canonical entry ID and
+parameter/result type tags. It reuses the emitter's function-header
+validation and export record boundaries, rejects missing or repeated
+matching names, invalid IDs, imports and truncated headers. The
+standalone emitter uses this operation instead of deserializing the
+entire checked program again in Rust to recover the export request.
+Existing protocols retain their earlier behavior.
+
+This is a decoder for the already checked native export unit, not a
+general package verifier. The external image entry and linked-unit
+builder still check the complete package before emission. The
+three-generation pair test exercises actual native decoding, mixed
+parameter signatures and malformed headers, and verifies deterministic
+executables and application execution. The targeted test passed in
+approximately 85 seconds; independent linking and rebuild orchestration
+remain open.
+
+### Fresh pair rebuild without a package cache
+
+The standalone pair rebuild now links checked source-compiler outputs
+directly in memory using the explicit bootstrap module manifests.
+The installed-distribution paths still enforce their content-addressed
+locks. Fresh pair rebuild no longer creates two temporary package
+stores, hashes every package, constructs transient locks, or copies
+packages into another cache before linking. It follows actual imports,
+rejects missing or duplicate dependency declarations, and preserves
+the original deterministic package ordering and native linker policies.
+The three-generation pair regression verifies byte-identical compiler
+and emitter outputs and application execution on this path.
+
+This removes storage machinery from the standalone rebuild's critical
+path, not the Rust host itself. Checked package decoding, dependency
+closure, link orchestration, and process/file IO remain hosted.
+
+### Native executable page assembly (BEMIT9)
+
+Operation 18 assembles a 4096-byte executable page from two byte slices and
+zero padding, rejecting oversized input. The standalone emitter uses it for
+all executable pages, retaining the BEMIT6–8 compatibility path. Page
+assembly, layout, SHA-256 compression and signature construction now execute
+in Bina; the Rust host still dispatches operations, concatenates results,
+links modules and publishes files. This is not autonomous host-free rebuild.
+The ARM64 macOS three-generation pair regression passed (78.65s), including
+byte-identical binaries, application execution and direct page boundary tests.
+
+### Native module import tables (BEMIT10)
+
+Operation 19 reads length-prefixed import aliases from a bounded BINAIR01
+package. The fresh-pair module graph uses this result, cross-checked against
+the checked Rust IR. Empty imports return a success marker, distinct from
+rejection. The actual ARM64 macOS three-generation pair regression passed
+in 82.77 seconds, including malformed-input tests, binary equality and
+application execution. The parser lives in the existing package writer
+module to keep the controller within self-compiler limits. This is a
+migration of metadata extraction, not yet a general native IR verifier or
+an autonomous linker; the checked Rust decoder remains required.
+
+### Native expression call graph extraction (BEMIT11)
+
+Operation 20 walks a bounded serialized checked IR expression and returns
+its call targets, with a success marker distinguishing an empty call list
+from rejection. The native export linker uses these targets for its actual
+reachability graph and cross-checks them against the Rust checked AST.
+Nested calls, empty call lists, truncation and trailing data are tested.
+The ARM64 macOS three-generation pair regression passed in 89.98 seconds
+with byte-identical binaries and application execution. This migrates
+call-edge extraction, but full checked package decoding, linker control
+and process/file IO still require the host. Earlier emitters retain the
+existing call graph path.
+
+### Native export symbol table extraction (BEMIT12)
+
+Operation 21 extracts export names, parameter and return types, and local
+function identities from bounded BINAIR01 packages. Fresh-pair linking
+uses these tables for native symbol resolution, cross-checked against the
+Rust checked IR. Older emitters retain the existing symbol table path.
+The ARM64 macOS three-generation regression passed in 89.73 seconds,
+including binary equality, application execution and malformed table tests.
+Full package verification and link orchestration remain hosted; this does
+not yet establish autonomous native rebuild.
+
+### Encoded package linker (BEMIT13)
+
+Operation 22 walks canonical BINAIR01 packages and returns bounded function
+header and body ranges. The fresh-pair linker resolves imports, extracts
+call edges directly from serialized expressions, computes reachability,
+and relocates the selected encoded bodies using native Bina operations.
+It assembles the closed package without the previous Rust AST relocation
+and canonical reserialization path. The original Rust checked decoder
+still validates input and output, and the host still owns module manifest
+parsing, identity maps, output assembly, and process/file IO. The new
+ranges module shares package writer helpers to fit the existing compiler
+and emitter input limits. The ARM64 macOS paired rebuild passed three
+generations with byte-identical executables in 89.64 seconds.
+
+### Encoded import records (BEMIT14)
+
+Operation 22 with mode byte 1 returns the original bounded import records
+from BINAIR01, including identities, module aliases, names and signatures.
+The raw linker uses these records for symbol resolution rather than reading
+import fields from the checked AST. Empty mode retains function ranges;
+BEMIT13 retains its previous import fallback. The paired three-generation
+regression passed in 91.73 seconds after consolidating dispatch to fit the
+self-compiler budget. Rust still checks packages, decodes the returned
+record frames, manages identity maps and orchestrates the rebuild.
+
+### Native-link acceptance without compatibility fallback
+
+Run the paired rebuild with `bootstrap-standalone-rebuild --trust-native
+<sources> <compiler.native> <emitter.native> <scratch> <new-directory>
+--require-native-link` to make the raw native linker mandatory. This rejects
+an older emitter or an unavailable native linker operation instead of taking
+a Rust compatibility route. The existing command remains compatible with
+older locally trusted artifacts when the flag is omitted. The ARM64 paired
+rebuild regression uses this mode for its second and third generations and
+compares both binaries byte for byte. This gate does not remove the Rust
+host's file/process I/O, package checks, or orchestration.
+
+
+The paired rebuild now looks up the two native entry points using their
+fixed Bytes ABIs and the emitter's existing typed symbol-table operation.
+Missing, ambiguous, and ABI-incompatible entries fail; no new bytecode is
+added to the emitter. Strict acceptance requires this native lookup. The
+host still prepares files and schedules the overall rebuild.
+
+The raw linker now sends its linked headers, export, and already-relocated
+body fragments through the existing native package writer. Bina writes the
+canonical record stream, including the final zero expression; Rust supplies
+the sequence and validates the result independently. Large raw fragments
+use bounded chunks, and the writer batches small records rather than
+starting an emitter call for every identity. This does not make the
+file/process orchestration self-hosted.
+
+Before compiling the fresh source pair, current emitters select the source
+modules reachable from each root using the same native graph policy used by
+the linker. The host checks the declared graph is closed under the returned
+selection and then verifies the compiled modules' actual imports, so an
+incomplete plan cannot silently omit a dependency. Older emitters still
+compile every listed source. This moves module selection, not file I/O or
+process execution, to Bina.
+
+Source recipes are enumerated without opening files. The current native
+plan limits which recipes the host reads and compiles, including the
+multi-file lexer recipe. A deliberately missing unused recipe is covered
+by a regression check. Seed builds and legacy emitters retain eager
+selection; the host still performs the necessary bounded reads.
+
+Standalone compiler and emitter calls now send an input frame straight to
+stdin and concurrently drain bounded stdout. They no longer create or
+reread a scratch file for every invocation. The host still starts the
+trusted child and checks its exit, and scratch directories are retained as
+working directories. The pipe regression covers a full 64 KiB binary frame
+and rejects oversized output.
+
+A paired rebuild probes the emitter protocol once per trusted emitter
+instance. Later linker and packager decisions reuse the version rather
+than starting another process just to rediscover it; a changed executable
+invalidates the cached identity and stops the rebuild. This changes
+transport overhead, not native artifact bytes or the host boundary.
+
+Paired standalone publication uses the entry signature already returned by
+the native emitter to pick the executable wrapper's argument count. The
+host no longer repeats the compiler and emitter arities as separate build
+constants. The wrapper still rejects zero or more than eight parameters,
+non-Bytes parameters and non-Bytes results; older emitter protocols derive
+the same signature from checked IR. This does not move the build order or
+filesystem publication out of the host.
+
+For a paired rebuild the preceding Bina emitter now returns the order of the
+two independent targets in two trailing bytes of its BEMIT14 descriptor. It chooses
+emitter then compiler; both consume the previous generation. The host checks
+that the reply orders both targets exactly once and follows it for rebuilding
+and emitting the images. Earlier emitters can still use the old
+compiler-first order if the descriptor has no order bytes. There is no second
+source manifest. The host still maps the two target IDs to checked recipes,
+performs file and process operations, and publishes validated outputs.
+
+During native paired rebuild, standalone source files are passed as opened
+stdin descriptors instead of being copied into Rust strings and written
+back through a pipe. The host still opens each selected path, rejects
+non-regular or oversized files, and validates each compiler output. The
+native filter bounds bytes read and its lexer rejects invalid UTF-8. The
+composite lexer still uses the host's source assembly and the existing pipe.
+This removes redundant source copying, not host file-open/process duties.
+
+The ARM64 macOS native compiler can now open one explicit regular source
+path itself: `compiler.native path/to/source.bina > source.bpk`. Without
+a path it still reads stdin. The native launcher rejects non-regular
+paths, failed opens, and inputs exceeding its read bound. The paired
+acceptance compares the two invocation modes using the third-generation
+compiler. Paired rebuild recognizes the path-capable compiler itself and
+passes paths for normal source files. Older compilers keep the descriptor
+route, and the combined lexer still uses piped stdin. An error opening a
+source on the native route is reported, not retried through the host.
+The host still selects the requested path, launches the compiler, and
+validates the returned package.
+
+On macOS ARM64, `compiler.native --handoff-compiler /path/to/trusted/compiler.native source.bina`
+replaces the running process with the explicitly selected next compiler. It
+forwards a single input path, no extra options and an empty environment,
+with no shell. It requires an executable you already trust and does not
+confer any additional authority. The paired acceptance tries this between
+two native generations and compares the compiled sample against
+direct invocation. The complete rebuild still uses the Rust coordinator.
+
+New BEMIT14 descriptors provide a four-step paired build plan instead of a
+target order alone. Bina now orders compilation/linking and image emission
+separately. The current plan finishes the emitter image before building the
+compiler image; both still depend only on the preceding generation. The
+coordinator rejects unknown or repeated steps and emission before linking;
+it publishes only once both images have been checked. Legacy descriptors
+retain their former order. The host still owns process I/O and executes each
+planned action rather than choosing the order.
+
+Use `bootstrap-standalone-rebuild --trust-native ... --require-native-plan`
+to require both native linking and an explicit four-step native phase plan.
+Older target-order descriptors or a missing plan cannot silently pass this
+mode; the ordinary and `--require-native-link` modes retain compatibility.
+The three-generation regression requires the strict plan in both rebuilds,
+including one via the CLI. A passing strict plan does not remove the host's
+remaining process and filesystem effects.
+
+BEMIT15 also resumes its plan from the completed step prefix. After each
+successful action the adapter sends the acknowledged prefix and asks Bina
+for exactly one next step. The adapter checks that it matches the validated
+plan, and publishes only after Bina confirms completion. Wrong, repeated or
+too-long progress is rejected by the native emitter. BEMIT14 keeps the
+previous static-plan path. BEMIT15 exposes only the already-used chunked
+emission operation (5); individual legacy stage requests remain usable
+through older emitters. Rust still executes each action, including the
+underlying I/O; this is a request/acknowledgment boundary, not host-free
+rebuild.
+
+On macOS ARM64, `compiler.native source.bina new-package.bpk` writes its
+compiled package from the native program, without stdout redirection.
+It opens the destination exclusively only after compilation produces a
+nonempty package; it refuses existing destinations and attempts cleanup
+if the write or close fails. This is not the paired release publication
+transaction, which remains in the host. Acceptance compares native output
+with stdout and checks both the overwrite and malformed-source cases.
+
+The ARM64 macOS paired rebuild can ask the previous generated compiler to
+write each finished Mach-O executable directly into a private staging
+directory. The writer reads a bounded (1 MiB) stream, requires Mach-O magic,
+creates the destination exclusively with owner-only executable permissions,
+and writes no file for invalid or oversized input. The host synchronizes the staged files and asks a supported previous
+compiler to publish them with one no-replace directory rename.
+Older trusted compilers without the writer marker keep the previous host
+writer; a failure from a supported native writer is never retried in Rust.
+The intermediate writer ABI continues to use the legacy host rename; the
+newer ABI invokes the native rename and never retries it in the host. The
+host still launches processes, assembles the final executable image and
+coordinates staging and synchronization; this is not a host-free rebuild.
+
+Generated macOS ARM64 compilers also expose
+`compiler.native run-compiler /path/to/trusted/compiler.native source.bina [output.bpk]`.
+Unlike the replacement handoff, this mode starts the child and waits for it.
+The child receives its executable path, source path and optional package
+destination, with inherited standard streams and an empty environment.
+Provide the package destination for checked compilation: invalid source or
+an existing destination fails without writing an output file. A normal exit code is returned
+unchanged; spawn errors and signal termination return 125. This primitive
+does not yet run the full paired rebuild.
+
+The ARM64 macOS paired rebuild uses native batches for selected ordinary
+source files. One native supervisor starts and waits for the compiler for
+each source/output pair (up to 64 per batch) and stops on the first failure.
+The host supplies paths derived from the existing source recipes and Bina's
+dependency selection; there is no new manifest. Packages are checked in
+private scratch and discarded on failure. The compound lexer still uses
+the existing synthesized input path, and Rust still coordinates the outer
+link and emission phases.
+
+The seed emitter can now process a checked linked IR package larger than
+65,534 bytes. The host validates the complete package once and indexes its
+encoded bodies. The Bina scanner and lowering stages receive one bounded body
+window at a time, retaining the original function order and call IDs. The
+prefix stage receives the original tables and main body, and uses the
+fragment lengths for its offset table. Input-window, single-function, total
+machine-code and other existing limits remain enforced. The regression
+recreates the 65,597-byte linked emitter and runs the resulting executable.
+BEMIT16 also exposes the individual emitter stages so a standalone paired
+rebuild can use the same validated function windows. Small packages keep
+the existing combined chunk operation; older standalone emitters still
+reject oversized inputs explicitly. The oversized regression rebuilds both
+executables after deleting the seed directories and compares them byte for byte.
+
+The standalone regression also exercises the BEMIT16 path on the same
+enlarged source fixture. With the window capability withheld, the resulting
+standalone linked unit is rejected at 66,400 bytes; with it enabled, the
+regression rebuilds both executables and checks exact equality. The internal
+`emitter_windows.bina` module keeps emission separate from dispatch and
+uses the existing driver through a declared dependency.

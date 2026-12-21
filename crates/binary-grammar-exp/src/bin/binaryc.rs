@@ -73,6 +73,64 @@ fn cli() -> R<()> {
         println!("prepared native compiler {output}");
         return Ok(());
     }
+    if a[0] == "bootstrap-native-pipeline-rebuild" {
+        let [_, trust, sources, previous, scratch, output] = a.as_slice() else {
+            return Err("usage: bina bootstrap-native-pipeline-rebuild --trust-native <sources-dir> <previous-executable> <scratch-dir> <new-executable>".into());
+        };
+        if trust != "--trust-native" {return Err("only trusted local compiler executables may be run".into());}
+        binary_grammar_exp::bootstrap::rebuild_native_pipeline(Path::new(sources), Path::new(previous), Path::new(scratch), Path::new(output))?;
+        return Ok(());
+    }
+    if a[0] == "bootstrap-standalone-rebuild" {
+        let mut args = a.as_slice();
+        let require_native_plan = args.last().is_some_and(|arg| arg == "--require-native-plan");
+        let require_native_link = args.last().is_some_and(|arg| arg == "--require-native-link");
+        if require_native_link || require_native_plan { args = &args[..args.len()-1]; }
+        let [_, trust, sources, compiler, emitter, scratch, output] = args else {
+            return Err("usage: bina bootstrap-standalone-rebuild --trust-native <sources-dir> <compiler-native> <emitter-native> <scratch-dir> <new-directory> [--require-native-link|--require-native-plan]".into());
+        };
+        if trust != "--trust-native" {return Err("only trusted local executables may be run".into());}
+        let rebuild = if require_native_plan {
+            binary_grammar_exp::bootstrap::rebuild_standalone_toolchain_native_plan
+        } else if require_native_link {
+            binary_grammar_exp::bootstrap::rebuild_standalone_toolchain_native_link
+        } else {
+            binary_grammar_exp::bootstrap::rebuild_standalone_toolchain
+        };
+        rebuild(Path::new(sources),Path::new(compiler),Path::new(emitter),Path::new(scratch),Path::new(output))?;
+        return Ok(());
+    }
+    if a[0] == "bootstrap-standalone-emitter" {
+        let [_, trust, emitter, compiler, source, scratch, output] = a.as_slice() else {
+            return Err("usage: bina bootstrap-standalone-emitter --trust-native <emitter-dir> <compiler-native> <controller.bina> <scratch-dir> <new-executable>".into());
+        };
+        if trust != "--trust-native" {return Err("only trusted local executables may be run".into());}
+        binary_grammar_exp::bootstrap::build_standalone_emitter(Path::new(emitter),Path::new(compiler),Path::new(source),Path::new(scratch),Path::new(output))?;
+        return Ok(());
+    }
+    if a[0] == "bootstrap-standalone-emit" {
+        let [_, trust, emitter, scratch, input, export, output] = a.as_slice() else {
+            return Err("usage: bina bootstrap-standalone-emit --trust-native <emitter-native> <scratch-dir> <input.bpk> <export> <new.image>".into());
+        };
+        if trust != "--trust-native" {return Err("only trusted local executables may be run".into());}
+        binary_grammar_exp::bootstrap::emit_with_standalone_emitter(Path::new(emitter),Path::new(scratch),Path::new(input),export,Path::new(output))?;
+        return Ok(());
+    }
+    if a[0] == "bootstrap-native-pipeline" {
+        let [_, compiler, emitter, scratch, source, output] = a.as_slice() else {
+            return Err("usage: bina bootstrap-native-pipeline <compiler-dir> <emitter-dir> <scratch-dir> <pipeline.bina> <new-executable>".into());
+        };
+        binary_grammar_exp::bootstrap::build_native_pipeline(Path::new(compiler), Path::new(emitter), Path::new(scratch), Path::new(source), Path::new(output))?;
+        return Ok(());
+    }
+    if a[0] == "bootstrap-native-compile-stages" {
+        let [_, trust, image, scratch, input, output] = a.as_slice() else {
+            return Err("usage: bina bootstrap-native-compile-stages --trust-native <compiler.image> <scratch-dir> <source.bina> <new.bpk>".into());
+        };
+        if trust != "--trust-native" { return Err("only trusted local compiler images may be executed".into()); }
+        binary_grammar_exp::bootstrap::compile_standalone_stages_file(Path::new(image), Path::new(scratch), Path::new(input), Path::new(output))?;
+        return Ok(());
+    }
     if a[0] == "bootstrap-native-compile-prepared" {
         let [_, trust, compiler, bundle, scratch, input, output] = a.as_slice() else {
             return Err("usage: bina bootstrap-native-compile-prepared --trust-native <compiler-dir> <bundle-dir> <scratch-dir> <source.bina> <new.bpk>".into());
@@ -101,6 +159,21 @@ fn cli() -> R<()> {
         println!("built macOS ARM64 executable {output}");
         return Ok(());
     }
+    if a[0] == "bootstrap-native-macho-policy-image" {
+        let [_, emitter, scratch, input, kind, output] = a.as_slice() else {
+            return Err("usage: bina bootstrap-native-macho-policy-image <emitter-dir> <scratch-dir> <policy.bpk> <header|signature> <new.image>".into());
+        };
+        binary_grammar_exp::bootstrap::build_native_macho_policy_image(Path::new(emitter), Path::new(scratch), Path::new(input), kind, Path::new(output))?;
+        return Ok(());
+    }
+    if a[0] == "bootstrap-native-app-executable-full-native" {
+        let [_, trust, input, output, sha, header, signature] = a.as_slice() else {
+            return Err("usage: bina bootstrap-native-app-executable-full-native --trust-native <input.image> <new-executable> <sha256.image> <header.image> <signature.image>".into());
+        };
+        if trust != "--trust-native" { return Err("only trusted local images may be executed".into()); }
+        binary_grammar_exp::macho_exit::write_executable_with_policies(Path::new(input), Path::new(output), Some(Path::new(sha)), Some((Path::new(header), Path::new(signature))))?;
+        return Ok(());
+    }
     if a[0] == "bootstrap-native-sha256-image" {
         let [_, emitter, scratch, input, output] = a.as_slice() else {
             return Err("usage: bina bootstrap-native-sha256-image <emitter-dir> <scratch-dir> <sha256.bpk> <new.image>".into());
@@ -119,6 +192,20 @@ fn cli() -> R<()> {
             Path::new(emitter), Path::new(scratch), Path::new(input), export, Path::new(output),
         )?;
         println!("built trusted native application image {output}");
+        return Ok(());
+    }
+    if a[0] == "bootstrap-native-protocol-image" {
+        let [_, emitter, scratch, input, output] = a.as_slice() else {
+            return Err("usage: bina bootstrap-native-protocol-image <emitter-dir> <scratch-dir> <policy.bpk> <new.image>".into());
+        };
+        binary_grammar_exp::bootstrap::build_native_protocol_image(Path::new(emitter), Path::new(scratch), Path::new(input), Path::new(output))?;
+        return Ok(());
+    }
+    if a[0] == "bootstrap-native-metadata-image" {
+        let [_, emitter, scratch, input, output] = a.as_slice() else {
+            return Err("usage: bina bootstrap-native-metadata-image <emitter-dir> <scratch-dir> <policy.bpk> <new.image>".into());
+        };
+        binary_grammar_exp::bootstrap::build_native_metadata_image(Path::new(emitter), Path::new(scratch), Path::new(input), Path::new(output))?;
         return Ok(());
     }
     if a[0] == "bootstrap-native-compile" {

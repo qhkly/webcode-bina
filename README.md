@@ -4,13 +4,23 @@
 
 **The best programming language for the AI era** — our design goal.
 
-Bina replaces traditional memory-address pointers with location-independent node references, representing data, relationships and programs in a unified binary-relation network with native persistence. Designed as both a programming language and an evolvable database, Bina makes programs easier for AI to understand, write and modify, reducing development complexity and accelerating software iteration.
+Bina aims to remove memory-address pointers from the language's conceptual model, expressing data, relationships, events and programs in a unified binary-relation network with native persistence. Designed as both a programming language and an evolvable database, Bina makes programs easier for AI to understand, write and modify, reducing development complexity and accelerating software iteration.
 
 [中文说明](README.zh-CN.md) · [Design rationale](docs/DESIGN.md) · [Roadmap](ROADMAP.md) · [Language reference](docs/LANGUAGE.md) · [Contributing](CONTRIBUTING.md)
 
 **First public preview: December 13, 2026 — v0.1.0-alpha.1**
 
 Bina (suggested pronunciation: BEE-nuh) takes its name from binary relationships. The goal is to represent data, program logic, types, references and context in a common graph of nodes and unlabeled directed links, instead of treating textual source as the only source of truth.
+
+## Four foundational ideas
+
+**Relationships describe the world. Classification abstracts shared characteristics. Methods abstract recurring patterns. Events embody change.**
+
+Bina begins with only nodes and directed, unlabeled binary links (`A → B`). Classes, properties, instances, methods and events are higher-level structures expressed through that same foundation—not separate primitive data models. A method captures a reusable rule; an event brings that rule together with the relevant entities, inputs, context and results for one concrete occurrence.
+
+An entity can participate in many events without being copied. Its identity is shared, while each event's activation and execution state is independent. The metaphor is an electrical current flowing through the relationships of a particular event, not a global activation of every relationship attached to a node.
+
+Bina aims to remove memory-address pointers from the language's conceptual model, not forbid physical pointers inside an implementation. Persistent facts and selected event results can remain in the same semantic network; temporary states can be released according to explicit lifetime rules. These are design principles under validation, not a claim that a graph alone determines execution.
 
 ## Bina in familiar terms
 
@@ -106,6 +116,10 @@ Three independent products for the AI era:
 - [**WebCode AI Studio**](https://ai-studio.qhkly.com/) — The best programming IDE for the AI era. Bina’s first IDE (integration in development), amplifying individual developers through multi-agent collaboration.
 - [**WebClaw**](https://webclaw.qhkly.com/) — The best personal operating system for the AI era. Give everyone’s AI an independent, secure computer of its own.
 
-Bina's language, compiler, runtime, necessary graph storage, standard library and public extension interfaces are intended to be open. WebCode AI Studio is a separate commercial IDE; using it will not be required. The current preview is MIT-licensed.
+Bina's language, compiler, runtime, necessary graph storage, standard library and public extension interfaces are source-available. WebCode AI Studio is a separate commercial IDE and is not required.
+
+## License
+
+This version is available under [MIT + NO CLAUDE (MITNC-1.0)](LICENSE), a source-available license distinct from the standard MIT License. It grants no license to Anthropic, PBC or other excluded parties defined in the license. This change does not revoke MIT permissions already granted for earlier versions.
 
 We welcome reproducible issues, small language examples and design discussion.

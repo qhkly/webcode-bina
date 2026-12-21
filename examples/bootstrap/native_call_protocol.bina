@@ -1,0 +1,21 @@
+pub fn entry_index(count:Int,word:Bytes)->Int {
+    if byte_len(word)==8 && count>0 && count<=4096 {
+        let index:Int=byte_at(word,0)+byte_at(word,1)*256;
+        if byte_slice(word,2,8)==bytes(0x000000000000) && index<count {index} else {-1}
+    } else {-1}
+}
+pub fn value_valid(tag:Int,word:Bytes)->Bool {
+    if byte_len(word)!=8 {false}
+    else {
+        if tag==0 {true}
+        else {
+            if tag==1 {byte_at(word,0)<=1 && byte_slice(word,1,8)==bytes(0x00000000000000)}
+            else {
+                if tag==2 {
+                    byte_slice(word,3,8)==bytes(0x0000000000) && byte_at(word,0)+byte_at(word,1)*256+byte_at(word,2)*65536<=65536
+                } else {tag==3 && word!=bytes(0x0000000000000000)}
+            }
+        }
+    }
+}
+fn main()->Int {0}

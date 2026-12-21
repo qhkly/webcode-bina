@@ -153,3 +153,111 @@ fn guarded_save_respects_writer_lock() {
     drop(lock);
     store.save_final_state_if_unchanged(&path, None).unwrap();
 }
+
+#[test]
+fn encoded_commit_checks_exact_operations_before_wal_write() {
+    use binary_core::NodeId;
+    use binary_storage::{ChangeSet, Op, Store};
+    let dir = std::env::temp_dir().join(format!("bina-encoded-wal-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let cleanup = Cleanup(dir);
+    let mut store = Store::open(&cleanup.0).unwrap();
+    let mut builder = store.builder();
+    let a = builder.create_node();
+    let b = builder.create_node();
+    builder.connect(a, b);
+    let changes = builder.build();
+    let expected = changes.encode();
+    let wal = cleanup.0.join("wal/current.log");
+    let before = std::fs::read(&wal).unwrap();
+    let state = store.export_checkpoint().unwrap();
+    let mut trailing = expected.clone();
+    trailing.push(0);
+    let mut wrong = ChangeSet::new();
+    wrong.push(Op::CreateNode(NodeId(a.0)));
+    for payload in [
+        trailing,
+        wrong.encode(),
+        vec![255; 4],
+        expected[..expected.len() - 1].to_vec(),
+    ] {
+        assert!(store.commit_encoded(&changes, &payload).is_err());
+        assert_eq!(std::fs::read(&wal).unwrap(), before);
+        assert_eq!(store.export_checkpoint().unwrap(), state);
+    }
+    store.commit_encoded(&changes, &expected).unwrap();
+    let written = std::fs::read(&wal).unwrap();
+    assert_eq!(&written[before.len() + 8..], expected.as_slice());
+    let after = store.export_checkpoint().unwrap();
+    drop(store);
+    let reopened = Store::open(&cleanup.0).unwrap();
+    assert_eq!(reopened.export_checkpoint().unwrap(), after);
+}
+
+#[test]
+fn wal_recovery_rejects_invalid_transaction_without_partial_effects() {
+    use std::io::Write;
+    let dir = Temp::new();
+    let mut store = Store::open(&dir.0).unwrap();
+    let (a, b, c) = (NodeId(1), NodeId(2), NodeId(3));
+    change(
+        &mut store,
+        vec![
+            Op::CreateNode(a),
+            Op::CreateNode(b),
+            Op::Connect(a, b),
+            Op::BindSymbol("root".into(), a),
+        ],
+    );
+    let checkpoint = store.export_checkpoint().unwrap();
+    let wal = dir.0.join("wal/current.log");
+    let prefix = fs::read(&wal).unwrap();
+    drop(store);
+    let cases = [
+        vec![Op::CreateNode(c), Op::Connect(c, NodeId(999))],
+        vec![Op::RemoveNode(a), Op::CreateNode(b)],
+        vec![
+            Op::UnbindSymbol("root".into()),
+            Op::BindSymbol("".into(), b),
+        ],
+        vec![Op::Disconnect(a, b), Op::CreateNode(NodeId(0))],
+        vec![],
+    ];
+    for ops in cases {
+        let mut invalid = ChangeSet::new();
+        for op in ops {
+            invalid.push(op);
+        }
+        let payload = invalid.encode();
+        // Even a correctly checksummed but semantically invalid transaction
+        // must leave the last valid revision, identities and labels intact.
+        let mut file = fs::OpenOptions::new().append(true).open(&wal).unwrap();
+        file.write_all(&(payload.len() as u32).to_le_bytes())
+            .unwrap();
+        file.write_all(&binary_storage::crc32(&payload).to_le_bytes())
+            .unwrap();
+        file.write_all(&payload).unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        let recovered = Store::open(&dir.0).unwrap();
+        assert_eq!(recovered.export_checkpoint().unwrap(), checkpoint);
+        assert_eq!(fs::read(&wal).unwrap(), prefix);
+        drop(recovered);
+    }
+    let mut recovered = Store::open(&dir.0).unwrap();
+    let mut builder = recovered.builder();
+    assert_eq!(builder.create_node(), c);
+    recovered.commit(&builder.build()).unwrap();
+    let after = recovered.export_checkpoint().unwrap();
+    drop(recovered);
+    assert_eq!(
+        Store::open(&dir.0).unwrap().export_checkpoint().unwrap(),
+        after
+    );
+}

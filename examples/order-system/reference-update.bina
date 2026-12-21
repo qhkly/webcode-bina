@@ -1,0 +1,14 @@
+import refs.get(owner:Int,slot:Int)->Int;
+import refs.set(owner:Int,slot:Int,value:Int)->Bool;
+
+fn change(order:Int,field:Int,next:Int)->Int {
+    let ok:Bool=refs.set(order,field,next);
+    order
+}
+
+fn main()->Int {
+    let a:Int=1;
+    let b:Int=a;
+    let returned:Int=change(a,2,4);
+    if returned==b {refs.get(b,2)}else{0}
+}

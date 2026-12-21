@@ -1,0 +1,21 @@
+import refs.input(index:Int)->Ref;
+import refs.create(fields:Bytes)->Ref;
+import refs.get(owner:Ref,field:Ref)->Ref;
+import refs.set(owner:Ref,field:Ref,value:Ref)->Bool;
+import refs.retain(owner:Ref)->Bool;
+
+fn make()->Ref {
+    refs.create(bytes(0x02000300))
+}
+fn revise(order:Ref, amount:Ref, next:Ref)->Ref {
+    let changed:Bool=refs.set(order,amount,next);
+    order
+}
+fn main()->Ref {
+    let order:Ref=make();
+    let amount:Ref=refs.input(2);
+    let next:Ref=refs.input(4);
+    let alias:Ref=revise(order,amount,next);
+    let saved:Bool=refs.retain(alias);
+    order
+}

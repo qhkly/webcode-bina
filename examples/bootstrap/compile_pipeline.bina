@@ -1,0 +1,91 @@
+import driver.scan_resume(src:Bytes,previous:Bytes)->Bytes;
+import driver.qualify_resume(table:Bytes,previous:Bytes)->Bytes;
+import driver.index_resume(table:Bytes,previous:Bytes)->Bytes;
+import driver.globals_resume(src:Bytes,table:Bytes,index:Bytes,previous:Bytes)->Bytes;
+import driver.function_resume(src:Bytes,table:Bytes,d:Bytes,globals:Bytes,previous:Bytes)->Bytes;
+import driver.assemble_step(src:Bytes,table:Bytes,index:Bytes,ir:Bytes,previous:Bytes)->Bytes;
+import driver.assemble_result(index:Bytes,s:Bytes)->Bytes;
+
+fn word(b:Bytes,i:Int)->Int {byte_at(b,i)*256+byte_at(b,i+1)}
+fn encode(n:Int)->Bytes {
+    let hi:Int=while q:Int=0;(q+1)*256<=n{q+1};
+    byte_push(byte_push(bytes(0x),hi),n-hi*256)
+}
+fn payload(s:Bytes)->Bytes {byte_slice(s,2,byte_len(s))}
+fn before(s:Bytes)->Int {if byte_len(s)<4 {0}else{word(s,2)}}
+fn pending(s:Bytes,end:Int,unit:Int)->Bool {
+    byte_len(s)>=2 && word(s,0)<65535 && (byte_len(s)==2 || before(s)*unit<end)
+}
+fn advance(s:Bytes,next:Bytes,min:Int,end:Int,unit:Int)->Bytes {
+    if byte_len(next)<min || byte_len(next)>65534 || next==payload(s) {bytes(0x)}else{
+        let cursor:Int=word(next,0);
+        if cursor<before(s) || cursor*unit>end {bytes(0x)}else{byte_concat(encode(word(s,0)+1),next)}
+    }
+}
+fn scan(src:Bytes)->Bytes {
+    let end:Int=byte_len(src);
+    let s:Bytes=while st:Bytes=bytes(0x0000);pending(st,end,1){
+        advance(st,driver.scan_resume(src,payload(st)),4,end,1)
+    };
+    if byte_len(s)>=6 && before(s)==end {byte_slice(s,6,byte_len(s))}else{bytes(0x)}
+}
+fn qualify(raw:Bytes)->Bytes {
+    let end:Int=byte_len(raw);
+    let s:Bytes=while st:Bytes=bytes(0x0000);pending(st,end,1){
+        advance(st,driver.qualify_resume(raw,payload(st)),2,end,1)
+    };
+    if byte_len(s)>=4 && before(s)==end {byte_slice(s,4,byte_len(s))}else{bytes(0x)}
+}
+fn index(table:Bytes)->Bytes {
+    let end:Int=byte_len(table);
+    let s:Bytes=while st:Bytes=bytes(0x0000);pending(st,end,9){
+        advance(st,driver.index_resume(table,payload(st)),13,end,9)
+    };
+    if byte_len(s)>=15 && before(s)*9==end {payload(s)}else{bytes(0x)}
+}
+fn globals(src:Bytes,table:Bytes,idx:Bytes)->Bytes {
+    let end:Int=byte_len(idx);
+    let s:Bytes=while st:Bytes=bytes(0x0000);pending(st,end,1){
+        advance(st,driver.globals_resume(src,table,idx,payload(st)),4,end,1)
+    };
+    if byte_len(s)>=6 && before(s)==end {byte_concat(bytes(0x01),byte_slice(s,6,byte_len(s)))}else{bytes(0x)}
+}
+fn function(src:Bytes,table:Bytes,d:Bytes,g:Bytes)->Bytes {
+    let s:Bytes=while st:Bytes=bytes(0x0000);byte_len(st)>=2 && word(st,0)<2000 && (byte_len(st)==2 || byte_at(st,2)!=3){
+        let next:Bytes=driver.function_resume(src,table,d,g,payload(st));
+        if byte_len(next)==0 || byte_len(next)>65534 || next==payload(st) || byte_at(next,0)>3 {bytes(0x)}
+        else{byte_concat(encode(word(st,0)+1),next)}
+    };
+    if byte_len(s)>3 && byte_at(s,2)==3 {byte_slice(s,3,byte_len(s))}else{bytes(0x)}
+}
+fn functions(src:Bytes,table:Bytes,idx:Bytes,g:Bytes)->Bytes {
+    let state:Bytes=while s:Bytes=bytes(0x000d);byte_len(s)>=2 && word(s,0)<byte_len(idx){
+        let i:Int=word(s,0);
+        let d:Bytes=byte_slice(idx,i,i+11);
+        let external:Bool=byte_at(d,8)==2;
+        let ir:Bytes=if external{bytes(0x)}else{function(src,table,d,g)};
+        if external==false && byte_len(ir)==0 {bytes(0x)}else{
+            let next:Bytes=driver.assemble_step(src,table,idx,ir,payload(s));
+            if byte_len(next)<2 || byte_len(next)>65534 || word(next,0)!=i+11 {bytes(0x)}
+            else{byte_concat(encode(i+11),next)}
+        }
+    };
+    if byte_len(state)>=2 && word(state,0)==byte_len(idx) {driver.assemble_result(idx,payload(state))}else{bytes(0x)}
+}
+fn divisible(n:Int,d:Int)->Bool {(while x:Int=n;x>=d{x-d})==0}
+pub fn compile_pipeline(src:Bytes)->Bytes {
+    if byte_len(src)==0 || byte_len(src)>65534 {bytes(0x)}else{
+        let raw:Bytes=scan(src);
+        if byte_len(raw)==0 || byte_len(raw)>36864 || divisible(byte_len(raw),9)==false {bytes(0x)}else{
+            let table:Bytes=qualify(raw);
+            if byte_len(table)==0 || byte_len(table)>byte_len(raw) || divisible(byte_len(table),9)==false {bytes(0x)}else{
+                let idx:Bytes=index(table);
+                if byte_len(idx)<13 || divisible(byte_len(idx)-13,11)==false {bytes(0x)}else{
+                    let g:Bytes=globals(src,table,idx);
+                    if byte_len(g)==0 {bytes(0x)}else{functions(src,table,idx,byte_slice(g,1,byte_len(g)))}
+                }
+            }
+        }
+    }
+}
+fn main()->Int {0}

@@ -1,17 +1,8 @@
 fn div256(n:Int)->Int {
-    let q11:Int=if n>=(0+2048)*256 { 0+2048 } else { 0 };
-    let q10:Int=if n>=(q11+1024)*256 { q11+1024 } else { q11 };
-    let q9:Int=if n>=(q10+512)*256 { q10+512 } else { q10 };
-    let q8:Int=if n>=(q9+256)*256 { q9+256 } else { q9 };
-    let q7:Int=if n>=(q8+128)*256 { q8+128 } else { q8 };
-    let q6:Int=if n>=(q7+64)*256 { q7+64 } else { q7 };
-    let q5:Int=if n>=(q6+32)*256 { q6+32 } else { q6 };
-    let q4:Int=if n>=(q5+16)*256 { q5+16 } else { q5 };
-    let q3:Int=if n>=(q4+8)*256 { q4+8 } else { q4 };
-    let q2:Int=if n>=(q3+4)*256 { q3+4 } else { q3 };
-    let q1:Int=if n>=(q2+2)*256 { q2+2 } else { q2 };
-    let q0:Int=if n>=(q1+1)*256 { q1+1 } else { q1 };
-    q0
+    if n>=1048576 {4095} else {
+        let high:Int=while q:Int=0;n>=(q+256)*256{q+256};
+        while q:Int=high;n>=(q+1)*256{q+1}
+    }
 }
 fn le32(n:Int)->Bytes {
     let a:Int=div256(n);
@@ -50,7 +41,7 @@ fn other(text_size:Int,sig_size:Int)->Bytes {
     byte_concat(byte_concat(dyld,version),byte_concat(entry,sig))
 }
 pub fn macho_header(code_len:Int,text_size:Int,sig_size:Int)->Bytes {
-    if code_len<48 || code_len>524336 || text_size<16384 || text_size>540672 || sig_size<1 || sig_size>16384 {
+    if code_len<48 || code_len>524816 || text_size<16384 || text_size>540672 || sig_size<1 || sig_size>16384 {
         bytes(0x)
     } else {
         let commands:Bytes=byte_concat(pagezero(),byte_concat(text_segment(code_len,text_size),byte_concat(linkedit(text_size,sig_size),other(text_size,sig_size))));
@@ -58,20 +49,40 @@ pub fn macho_header(code_len:Int,text_size:Int,sig_size:Int)->Bytes {
         byte_concat(header,commands)
     }
 }
-pub fn executable_text_size(code_len:Int)->Int {
-    if code_len<4 || code_len>524288 { 0 } else {
-        let pages:Int=while q:Int=0;q*16384<1072+code_len{q+1};
+fn padded_entry(code_len:Int,n:Int,sig_size:Int)->Bytes {
+    let header:Bytes=macho_header(code_len,n,sig_size);
+    if byte_len(header)!=424 {bytes(0x)} else {
+        while b:Bytes=header;byte_len(b)<1024{byte_push(b,0)}
+    }
+}
+fn sized_text(code_len:Int,entry:Int)->Int {
+    if code_len<4 || code_len>524288 {0} else {
+        let pages:Int=while q:Int=0;q*16384<entry+code_len{q+1};
         pages*16384
     }
 }
+pub fn executable_text_size(code_len:Int)->Int {sized_text(code_len,1072)}
+fn append_prefix(head:Bytes,stub:Bytes)->Bytes {
+    if byte_len(head)==0 {bytes(0x)} else {byte_concat(head,stub)}
+}
 pub fn executable_prefix(code_len:Int,sig_size:Int)->Bytes {
-    let n:Int=executable_text_size(code_len);
-    if n==0 { bytes(0x) } else {
-        let header:Bytes=macho_header(code_len+48,n,sig_size);
-        if byte_len(header)!=424 { bytes(0x) } else {
-            let padded:Bytes=while b:Bytes=header;byte_len(b)<1024{byte_push(b,0)};
-            byte_concat(padded,byte_concat(bytes(0xff8300d1e0030091010180d2e243009108000094a0000035),bytes(0xe00340f9300080d2011000d4000020d4a00f80d2fcffff17)))
-        }
+    append_prefix(padded_entry(code_len+48,executable_text_size(code_len),sig_size),byte_concat(bytes(0xff8300d1e0030091010180d2e243009108000094a0000035e00340f9),bytes(0x300080d2011000d4000020d4a00f80d2fcffff17)))
+}
+pub fn executable_stdout_text_size(code_len:Int)->Int {sized_text(code_len,1148)}
+pub fn executable_stdout_prefix(code_len:Int,sig_size:Int)->Bytes {
+    append_prefix(padded_entry(code_len+124,executable_stdout_text_size(code_len),sig_size),byte_concat(byte_concat(bytes(0xff4340d1ff4300d1e0030091010180d22100a0f2e203009119000094),bytes(0x80020035f40340f99f4240f128020054f3230091b40100b4200080d2)),byte_concat(bytes(0xe10313aae20314aa900080d2011000d422010054000100b41f0014eb),byte_concat(bytes(0xc80000547302008b940200cbf4ffff17000080d202000014a00f80d2),bytes(0x300080d2011000d4000020d4)))))
+}
+
+pub fn executable_filter_text_size(code_len:Int)->Int {sized_text(code_len,2004)}
+pub fn executable_filter_prefix(code_len:Int,sig_size:Int)->Bytes {
+    append_prefix(padded_entry(code_len+980,executable_filter_text_size(code_len),sig_size),byte_concat(byte_concat(byte_concat(byte_concat(byte_concat(bytes(0x1b0080d2e903002a3f050071200300541c0080d23f09007180000054),bytes(0x3f0d0071c10c00543c0840f9200440f9810080d2020080d2b00080d2)),byte_concat(bytes(0x011000d4620b0054fb0300aaff8302d1e1030091702a80d2011000d4),bytes(0xa20a0054e90b4079ff830291290d14123f214071010a005402000014))),byte_concat(byte_concat(bytes(0x1c0080d2ff4300d1fc0300f9ff8340d1ffc300d1f303009174424091),bytes(0x94820091150080d2360080d2d6be70d3d60215cb560000b5360080d2)),byte_concat(bytes(0x612200912100158be0031baae20316aa700080d2011000d442070054),bytes(0xe00000b41f0016ebe8060054b502008bbf4240f188060054eeffff17)))),byte_concat(byte_concat(byte_concat(bytes(0x750200f9824200d1530000f9e00314aa010180d22100a0f2b7000094),bytes(0x60050035f443409194820091950240f9bf4240f1c804005493220091)),byte_concat(bytes(0xfc8340919c1b40f93b0080d23c0100b4150400b4e0031caa214081d2),bytes(0x023080d2b00080d2011000d442030054fb0300aab50100b4e0031baa))),byte_concat(byte_concat(bytes(0xe10313aae20315aa900080d2011000d4c2010054a00100b41f0015eb),bytes(0x680100547302008bb50200cbf4ffff17bc0000b4e0031baad00080d2)),byte_concat(bytes(0x011000d462000054000080d2060000149c0000b4e0031caa500180d2),byte_concat(bytes(0x011000d4a00f80d2300080d2011000d4000020d4ee03092a3f110071),bytes(0x43ffff543f0d027108ffff54290440f92b0140397fdd01716a0d0010)))))),byte_concat(byte_concat(byte_concat(byte_concat(bytes(0x2d008052600100547fc101712a0e00104d008052e00000547fc90171),bytes(0x2a0e00108d00805260000054aa0c00100d0080522b1540384c154038)),byte_concat(bytes(0x7f010c6b81fcff548cffff35ad011037df11007101fcff542d060837),bytes(0x2d07003521400091200040f9ff4300d1ff7f00a9e2030091700780d2))),byte_concat(byte_concat(bytes(0x011000d4d6ffff17d50d0051bf0600714000005455fa0737340840f9),bytes(0x33600091ff0301d1ff0b00f9692a40a9f42702a9ea7f03a9e0030091)),byte_concat(bytes(0xe10314aa020080d2e3830091e4430091901e80d2011000d462f8ff54),byte_concat(bytes(0xe00340b9e1130091020080d2030080d2f00080d2011000d483000054),bytes(0x1f10007100ffff54b9ffff17e00740b91f180072c1f6ff54003c0853))))),byte_concat(byte_concat(byte_concat(bytes(0xa0f6ff35bf0a007169f6ff54b50a005173420091e2ffff17230c40f9),bytes(0x210840f920008092e20300aa840080d2103d80d2011000d423f4ff54)),byte_concat(bytes(0xa6ffff173c0c40f9ff0744d1f3030091150080d2360080d21602a0f2),bytes(0x000080d26102158bc20215cb700080d2011000d442f3ff54a00000b4))),byte_concat(byte_concat(bytes(0xb502008bbf0216ebc2f2ff54f6ffff17bf1200f163f2ff54690240b9),bytes(0xea599f52aaddbf723f010a6bc1f1ff54e0031caa214081d2023880d2)),byte_concat(bytes(0x6effff1777726974652d65786563757461626c65000000002d2d6861),byte_concat(bytes(0x6e646f66662d636f6d70696c657200007075626c6973682d70616972),bytes(0x0000000072756e2d636f6d70696c65720000000042494e4157523034))))))))
+}
+
+pub fn executable_stage_text_size(code_len:Int)->Int {sized_text(code_len,1344)}
+pub fn executable_stage_prefix(code_len:Int,sig_size:Int,arity:Int)->Bytes {
+    let padded:Bytes=padded_entry(code_len+320,executable_stage_text_size(code_len),sig_size);
+    if arity<2 || arity>8 {bytes(0x)} else {
+        append_prefix(padded,byte_concat(byte_concat(byte_concat(bytes(0xff4342d1ff8303d1f3030091f403429194020291150080d2),byte_concat(bytes(0x16090058e10313aa020180d234000094770240f9ff4240f1),bytes(0xa805005461220091e20317aa2e000094937a35f873424091))),byte_concat(byte_concat(bytes(0x73420091b5060091bf0216eb43feff5493420191000080d2),bytes(0xe10313aa220080d2700080d2011000d4a2030054800300b5)),byte_concat(bytes(0xe00313aa010180d22100a0f2e20314aa2e000094c0020035),bytes(0xf303429173420391750240f9bf4240f12802005473220091)))),byte_concat(byte_concat(byte_concat(bytes(0xb50100b4200080d2e10313aae20315aa900080d2011000d4),bytes(0x22010054000100b41f0015ebc80000547302008bb50200cb)),byte_concat(bytes(0xf4ffff17000080d202000014a00f80d2300080d2011000d4),bytes(0x000020d4f90301aafa0302aaba0100b4000080d2e10319aa))),byte_concat(byte_concat(bytes(0xe2031aaa700080d2011000d482feff5460feffb41f001aeb),bytes(0x28feff543903008b5a0300cbf4ffff17c0035fd61f2003d5)),byte_concat(byte_push(bytes(0x),arity),bytes(0x00000000000000))))))
     }
 }
 fn main()->Int { 0 }

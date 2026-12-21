@@ -28,7 +28,7 @@ fn body_codes(table: Bytes) -> Bytes {
     while out: Bytes = bytes(0x); byte_len(out) < byte_len(t) {
         let i: Int = byte_len(out);
         let c: Int = at(t,i);
-        byte_push(out,if c >= 88 && c <= 90 { 89 } else {
+        byte_push(out,if c >= 88 && c <= 91 { 89 } else {
             if c >= 16 && c <= 18 { 87 } else {
                 if c == 83 || ((c == 86 || c == 81) && at(t,i+1) == 40) { 67 } else { c }
             }

@@ -1,0 +1,18 @@
+import refs.create(fields:Bytes)->Int;
+import refs.get(owner:Int,field:Int)->Int;
+import refs.set(owner:Int,field:Int,value:Int)->Bool;
+
+fn create_order()->Int {
+    refs.create(bytes(0x02000300))
+}
+
+fn revise_order(order:Int)->Int {
+    let changed:Bool=refs.set(order,2,4);
+    order
+}
+
+fn main()->Int {
+    let order:Int=create_order();
+    let alias:Int=revise_order(order);
+    if refs.get(alias,2)==4 {order}else{0}
+}

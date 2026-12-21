@@ -7,6 +7,7 @@ pub enum Ty {
     Int,
     Bool,
     Bytes,
+    Ref,
 }
 /// Immutable, bounded byte sequence. Sharing does not copy its payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +63,7 @@ pub enum Val {
     Int(i64),
     Bool(bool),
     Bytes(Bytes),
+    Ref(NodeId),
 }
 impl std::fmt::Display for Val {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -69,6 +71,7 @@ impl std::fmt::Display for Val {
             Self::Int(v) => write!(f, "{v}"),
             Self::Bool(v) => write!(f, "{v}"),
             Self::Bytes(v) => write!(f, "{v}"),
+            Self::Ref(_) => write!(f, "<ref>"),
         }
     }
 }
@@ -294,6 +297,7 @@ impl Expr {
             Self::Lit(Val::Int(_)) => Ty::Int,
             Self::Lit(Val::Bool(_)) => Ty::Bool,
             Self::Lit(Val::Bytes(_)) => Ty::Bytes,
+            Self::Lit(Val::Ref(_)) => Ty::Ref,
             Self::ByteLen(_) => Ty::Int,
             Self::ByteSlice(..) => Ty::Bytes,
             Self::Bin(Op::ByteConcat | Op::BytePush, _, _) => Ty::Bytes,
@@ -580,6 +584,7 @@ impl Expr {
             ),
             Self::Lit(Val::Int(n)) => format!("({n}i64)"),
             Self::Lit(Val::Bool(n)) => n.to_string(),
+            Self::Lit(Val::Ref(_))=> "panic!(\"reference literal forbidden\")".into(),
             Self::Lit(Val::Bytes(b))=>format!("BinaBytes(vec!{:?})",b.as_slice()),
             Self::ByteLen(a)=>format!("(({}).0.len() as i64)",a.rust_for(native)),
             Self::ByteSlice(a,b,c)=>format!("{{let bytes={};let start={};let end={};BinaBytes(bytes.0.get(usize::try_from(start).expect(\"byte slice out of bounds\")..usize::try_from(end).expect(\"byte slice out of bounds\")).expect(\"byte slice out of bounds\").to_vec())}}",a.rust_for(native),b.rust_for(native),c.rust_for(native)),
@@ -661,7 +666,7 @@ struct HostContext<'a> {
     capabilities: &'a mut dyn HostImports,
 }
 fn value_has_type(value: &Val, ty: Ty) -> bool {
-    matches!((value, ty), (Val::Int(_), Ty::Int) | (Val::Bool(_), Ty::Bool) | (Val::Bytes(_), Ty::Bytes))
+    matches!((value, ty), (Val::Int(_), Ty::Int) | (Val::Bool(_), Ty::Bool) | (Val::Bytes(_), Ty::Bytes) | (Val::Ref(_), Ty::Ref))
 }
 
 #[derive(Clone)]
@@ -801,7 +806,7 @@ impl Executable {
         for ((param, ty), arg) in f.params.iter().zip(args) {
             if !matches!(
                 (ty, arg),
-                (Ty::Int, Val::Int(_)) | (Ty::Bool, Val::Bool(_)) | (Ty::Bytes, Val::Bytes(_))
+                (Ty::Int, Val::Int(_)) | (Ty::Bool, Val::Bool(_)) | (Ty::Bytes, Val::Bytes(_)) | (Ty::Ref, Val::Ref(_))
             ) {
                 return Err("argument type mismatch".into());
             }
@@ -818,28 +823,28 @@ impl Executable {
             host,
         )
     }
-    fn contains_bytes(&self) -> bool {
-        fn uses(e: &Expr) -> bool {
-            if e.ty() == Ty::Bytes {
+    pub(super) fn contains_type(&self, ty:Ty) -> bool {
+        fn uses(e: &Expr, ty:Ty) -> bool {
+            if e.ty() == ty {
                 return true;
             }
             match e {
-                Expr::Located(_, a) | Expr::ByteLen(a) => uses(a),
-                Expr::Call(_, _, args) => args.iter().any(uses),
-                Expr::Let(_, a, b) | Expr::Bin(_, a, b) => uses(a) || uses(b),
-                Expr::If(a, b, c) | Expr::ByteSlice(a, b, c) | Expr::While(_, a, b, c) => uses(a) || uses(b) || uses(c),
+                Expr::Located(_, a) | Expr::ByteLen(a) => uses(a,ty),
+                Expr::Call(_, _, args) => args.iter().any(|a|uses(a,ty)),
+                Expr::Let(_, a, b) | Expr::Bin(_, a, b) => uses(a,ty) || uses(b,ty),
+                Expr::If(a, b, c) | Expr::ByteSlice(a, b, c) | Expr::While(_, a, b, c) => uses(a,ty) || uses(b,ty) || uses(c,ty),
                 _ => false,
             }
         }
-        uses(&self.main)
+        uses(&self.main,ty)
             || self
                 .functions
                 .values()
-                .any(|f| f.params.iter().any(|(_, t)| *t == Ty::Bytes) || uses(&f.body))
+                .any(|f| f.params.iter().any(|(_, t)| *t == ty) || uses(&f.body,ty))
             || self
                 .imports
                 .values()
-                .any(|i| i.returns == Ty::Bytes || i.parameters.contains(&Ty::Bytes))
+                .any(|i| i.returns == ty || i.parameters.contains(&ty))
     }
     fn emit_rust_functions(&self) -> String {
         fn ty(t: Ty) -> &'static str {
@@ -847,10 +852,11 @@ impl Executable {
                 Ty::Int => "i64",
                 Ty::Bool => "bool",
                 Ty::Bytes => "BinaBytes",
+                Ty::Ref => "BinaRef",
             }
         }
         let mut out = String::from("#![allow(unused_variables, unused_parens, dead_code)]\n");
-        if self.contains_bytes() {
+        if self.contains_type(Ty::Bytes) {
             out.push_str(r#"#[derive(Clone, PartialEq, Eq)] struct BinaBytes(Vec<u8>);
 fn bina_concat(mut a:BinaBytes,b:BinaBytes)->BinaBytes{
 assert!(a.0.len()+b.0.len()<=65536,"byte array limit exceeded");
@@ -876,9 +882,9 @@ fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{write!(f,"0x")?;f
     /// the sorted public interface; namespace must be a canonical SHA-256 digest.
     /// This is the native code generation primitive, not a BPK file format.
     pub fn emit_native_library_rust(&self, namespace: &str) -> R<String> {
-        if self.contains_bytes() {
+        if self.contains_type(Ty::Bytes) || self.contains_type(Ty::Ref) {
             return Err(
-                "native package ABI supports Int and Bool only; use checked IR for Bytes".into(),
+                "native package ABI supports Int and Bool only; use checked IR for Bytes or Ref".into(),
             );
         }
         if namespace.len() != 64
@@ -893,6 +899,7 @@ fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{write!(f,"0x")?;f
                 Ty::Int => "i64",
                 Ty::Bool => "bool",
                 Ty::Bytes => "BinaBytes",
+                Ty::Ref => "BinaRef",
             }
         }
         let mut out = self.emit_rust_functions();
@@ -918,9 +925,9 @@ fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{write!(f,"0x")?;f
     /// ABI 2 uses a context-specific, immutable import table. The same
     /// native object can be linked once and used by many locked instances.
     pub(super) fn emit_native_unit(&self, namespace: &str) -> R<String> {
-        if self.contains_bytes() {
+        if self.contains_type(Ty::Bytes) || self.contains_type(Ty::Ref) {
             return Err(
-                "native package ABI supports Int and Bool only; use checked IR for Bytes".into(),
+                "native package ABI supports Int and Bool only; use checked IR for Bytes or Ref".into(),
             );
         }
         if namespace.len() != 64
@@ -934,10 +941,11 @@ fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{write!(f,"0x")?;f
             Ty::Int => "i64",
             Ty::Bool => "bool",
             Ty::Bytes => "BinaBytes",
+            Ty::Ref => "BinaRef",
         };
         let from_slot = |t: Ty, expr: &str| match t {
             Ty::Int => expr.to_owned(),
-            Ty::Bytes => unreachable!("Bytes rejected before native ABI generation"),
+            Ty::Bytes | Ty::Ref => unreachable!("hosted values rejected before native ABI generation"),
             Ty::Bool => {
                 format!("match {expr} {{0=>false,1=>true,_=>panic!(\"invalid ABI boolean\")}}")
             }
@@ -985,6 +993,7 @@ fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{write!(f,"0x")?;f
         format!("fn main() {{{setup} let context={root_context}; let depth=0usize; let mut budget={MAX_CALLS}usize; let fuel=&mut budget; let value={expression}; println!(\"{{}}\",value); }}")
     }
     pub fn emit_rust(&self) -> String {
+        if self.contains_type(Ty::Ref) { return "compile_error!(\"Ref requires the checked host runtime\");".into(); }
         let mut out = self.emit_rust_functions();
         out.push_str(&format!("fn main() {{ let depth = 0usize; let mut budget = {MAX_CALLS}usize; let fuel = &mut budget; let value = {}; println!(\"{{}}\", value); }}",self.main.rust()));
         out

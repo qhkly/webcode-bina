@@ -81,7 +81,7 @@ impl<'a> Lower<'a> {
     }
     fn encode_types(types: &[Ty]) -> R<super::Bytes> {
         super::Bytes::new(&types.iter().map(|t| match t {
-            Ty::Int => 0, Ty::Bool => 1, Ty::Bytes => 2,
+            Ty::Int => 0, Ty::Bool => 1, Ty::Bytes => 2, Ty::Ref => 3,
         }).collect::<Vec<_>>())
     }
     fn type_rule(&mut self, rule: i64, actual: &[Ty], expected: &[Ty], reference: impl FnOnce() -> bool) -> R<bool> {
@@ -103,6 +103,7 @@ impl<'a> Lower<'a> {
                 Val::Int(0) => Ty::Int,
                 Val::Int(1) => Ty::Bool,
                 Val::Int(2) => Ty::Bytes,
+                Val::Int(3) => Ty::Ref,
                 _ => return Err("invalid Bina result type".into()),
             }
         } else { expr.ty() };
@@ -174,6 +175,7 @@ impl<'a> Lower<'a> {
                 "IntType" => Ty::Int,
                 "BoolType" => Ty::Bool,
                 "BytesType" => Ty::Bytes,
+                "RefType" => Ty::Ref,
                 _ => return Err("unknown parameter type".into()),
             };
             if !seen.insert(param) {
@@ -185,6 +187,7 @@ impl<'a> Lower<'a> {
             "IntType" => Ty::Int,
             "BoolType" => Ty::Bool,
             "BytesType" => Ty::Bytes,
+            "RefType" => Ty::Ref,
             _ => return Err("unknown return type".into()),
         };
         Ok((params, ret))
@@ -259,6 +262,7 @@ impl<'a> Lower<'a> {
                     "IntType" => Ty::Int,
                     "BoolType" => Ty::Bool,
                     "BytesType" => Ty::Bytes,
+                    "RefType" => Ty::Ref,
                     _ => return Err("unknown binding type".into()),
                 };
                 let init = self.sub(n, "init", depth)?;
@@ -281,6 +285,7 @@ impl<'a> Lower<'a> {
                     "IntType" => Ty::Int,
                     "BoolType" => Ty::Bool,
                     "BytesType" => Ty::Bytes,
+                    "RefType" => Ty::Ref,
                     _ => return Err("unknown binding type".into()),
                 };
                 let init = self.sub(n, "init", depth)?;

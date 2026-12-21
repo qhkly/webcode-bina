@@ -28,3 +28,11 @@ fuel, and exceeding the budget fails instead of running forever.
 The seed compiler, checked package interpreter and standalone native
 backend support this expression; strict bootstrap grammar support
 is pending.
+
+### Hosted reference preview
+
+The checked frontend and interpreter support opaque `Ref` values and
+quoted UTF-8 Bytes literals (up to 28 bytes, no escapes). The reference
+host exposes authorized name lookup and field access by name. See
+[reference semantics and scope](REFERENCES.md#semantic-names-and-scoped-field-access).
+The standalone compiler supports Ref in checked packages using the existing hexadecimal Bytes syntax. Closed native exports now support opaque Ref computation with trusted typed inputs. Native graph effects and standalone quoted-text syntax remain unsupported.

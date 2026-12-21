@@ -14,7 +14,7 @@ fn name_ok(data: Bytes) -> Bool {
 }
 fn types_ok(data: Bytes) -> Bool {
     let n: Int = byte_len(data);
-    let end: Int = while i: Int = 0; i < n && byte_at(data,i) <= 2 { i+1 };
+    let end: Int = while i: Int = 0; i < n && byte_at(data,i) <= 3 { i+1 };
     end == n
 }
 fn identity_ok(data: Bytes) -> Bool {
@@ -27,7 +27,7 @@ fn call_record(kind: Int, data: Bytes) -> Bytes {
     let size: Int = if kind == 8 { 9 } else { 10 };
     if byte_len(data) != size { bytes(0x) } else {
         let id: Bytes = byte_slice(data,0,8);
-        if identity_ok(id) && byte_at(data,8) <= 2 && (kind == 8 || byte_at(data,9) <= 32) {
+        if identity_ok(id) && byte_at(data,8) <= 3 && (kind == 8 || byte_at(data,9) <= 32) {
             byte_concat(tagged_id(if kind == 8 { 2 } else { 3 },id),byte_slice(data,8,size))
         } else { bytes(0x) }
     }
@@ -80,10 +80,170 @@ pub fn package_record(kind: Int, data: Bytes) -> Bytes {
         }
     }
 }
+pub fn le32(b:Bytes,i:Int)->Int {byte_at(b,i)+256*byte_at(b,i+1)+65536*byte_at(b,i+2)+16777216*byte_at(b,i+3)}
+pub fn be16(b:Bytes,i:Int)->Int {byte_at(b,i)*256+byte_at(b,i+1)}
+pub fn word(n:Int)->Bytes {
+    let hi:Int=while q:Int=0;(q+1)*256<=n{q+1};
+    byte_push(byte_push(bytes(0x),hi),n-hi*256)
+}
+pub fn import_aliases(p:Bytes)->Bytes {
+    if byte_len(p)<20 || byte_len(p)>65534 || byte_slice(p,0,8)!=bytes(0x42494e4149523031) {bytes(0x)}else{
+        let nf:Int=le32(p,8); let ni:Int=le32(p,12);
+        if nf+ni>254 {bytes(0x)}else{
+            let h:Bytes=while h:Bytes=byte_concat(word(20),bytes(0x00));byte_len(h)==3 && byte_at(h,2)<nf {
+                let i:Int=be16(h,0);
+                if i+10>byte_len(p) {bytes(0x)}else{
+                    let n:Int=byte_at(p,i+8);
+                    if n>32 || i+10+9*n>byte_len(p) {bytes(0x)}else{byte_push(word(i+10+9*n),byte_at(h,2)+1)}
+                }
+            };
+            if byte_len(h)!=3 {bytes(0x)}else{
+                let r:Bytes=while r:Bytes=byte_concat(byte_slice(h,0,2),bytes(0x00));byte_len(r)>=3 && byte_at(r,2)<ni {
+                    let i:Int=be16(r,0)+8;
+                    if i>=byte_len(p) {bytes(0x)}else{
+                        let a:Int=byte_at(p,i);
+                        let j:Int=i+1+a;
+                        if a==0 || j>=byte_len(p) {bytes(0x)}else{
+                            let m:Int=byte_at(p,j); let k:Int=j+1+m;
+                            if m==0 || k>=byte_len(p) {bytes(0x)}else{
+                                let n:Int=byte_at(p,k); let end:Int=k+2+n;
+                                if n>32 || end>byte_len(p) {bytes(0x)}else{
+                                    byte_concat(byte_push(word(end),byte_at(r,2)+1),byte_concat(byte_slice(r,3,byte_len(r)),byte_slice(p,i,j)))
+                                }
+                            }
+                        }
+                    }
+                };
+                if byte_len(r)<3 {bytes(0x)}else{byte_concat(bytes(0x01),byte_slice(r,3,byte_len(r)))}
+            }
+        }
+    }
+}
+pub fn function_offsets(p:Bytes,n:Int)->Bytes {
+    while h:Bytes=word(20);byte_len(h)>=2 && byte_len(h)<2+2*n{
+        let i:Int=be16(h,0);
+        if i+10>byte_len(p) {bytes(0x)}else{
+            let a:Int=byte_at(p,i+8);
+            if a>32 || i+10+9*a>byte_len(p) {bytes(0x)}else{
+                byte_concat(word(i+10+9*a),byte_concat(byte_slice(h,2,byte_len(h)),word(i)))
+            }
+        }
+    }
+}
+pub fn after_imports(p:Bytes,start:Int,n:Int)->Bytes {
+    while r:Bytes=byte_push(word(start),0);byte_len(r)==3 && byte_at(r,2)<n{
+        let i:Int=be16(r,0)+8;
+        if i>=byte_len(p) {bytes(0x)}else{
+            let j:Int=i+1+byte_at(p,i);
+            if j>=byte_len(p) {bytes(0x)}else{
+                let k:Int=j+1+byte_at(p,j);
+                if k>=byte_len(p) {bytes(0x)}else{
+                    let end:Int=k+2+byte_at(p,k);
+                    if end>byte_len(p) || byte_at(p,k)>32 {bytes(0x)}else{byte_push(word(end),byte_at(r,2)+1)}
+                }
+            }
+        }
+    }
+}
+fn symbol_entry(p:Bytes,h:Bytes,i:Int)->Bytes {
+    if i>=byte_len(p) {bytes(0x)}else{
+        let n:Int=byte_at(p,i); let j:Int=i+1+n;
+        if n==0 || n>128 || j+8>byte_len(p) {bytes(0x)}else{
+            let id:Bytes=byte_slice(p,j,j+8);
+            let k:Int=while k:Int=2;k<byte_len(h) && byte_slice(p,be16(h,k),be16(h,k)+8)!=id{k+2};
+            if k==byte_len(h) {bytes(0x)}else{
+                let f:Int=be16(h,k); let a:Int=byte_at(p,f+8);
+                byte_concat(word(j+8),byte_concat(byte_slice(p,i,j),byte_concat(byte_push(bytes(0x),a+1),byte_concat(byte_slice(p,f+9,f+10+a),id))))
+            }
+        }
+    }
+}
+pub fn export_symbols(p:Bytes)->Bytes {
+    if byte_len(p)<20 || byte_len(p)>65534 || byte_slice(p,0,8)!=bytes(0x42494e4149523031) {bytes(0x)}else{
+        let nf:Int=le32(p,8); let ni:Int=le32(p,12); let ne:Int=le32(p,16);
+        if nf+ni>254 || ne>nf {bytes(0x)}else{
+            let h:Bytes=function_offsets(p,nf);
+            if byte_len(h)!=2+2*nf {bytes(0x)}else{
+                let pos:Bytes=after_imports(p,be16(h,0),ni);
+                if byte_len(pos)!=3 {bytes(0x)}else{
+                    let r:Bytes=while r:Bytes=byte_push(byte_slice(pos,0,2),0);byte_len(r)>=3 && byte_at(r,2)<ne{
+                        let e:Bytes=symbol_entry(p,h,be16(r,0));
+                        if byte_len(e)<3 {bytes(0x)}else{
+                            byte_concat(byte_push(byte_slice(e,0,2),byte_at(r,2)+1),byte_concat(byte_slice(r,3,byte_len(r)),byte_slice(e,2,byte_len(e))))
+                        }
+                    };
+                    if byte_len(r)<3 {bytes(0x)}else{byte_concat(bytes(0x01),byte_slice(r,3,byte_len(r)))}
+                }
+            }
+        }
+    }
+}
+pub fn target_record(b:Bytes,i:Int)->Bytes {
+    let tag:Int=byte_at(b,i);
+    let size:Int=if tag==0 || tag==4 || tag==9 {9}else{
+        if tag==1 || tag==5 {2}else{
+            if tag==2 {10}else{
+                if tag==3 {11}else{
+                    if tag==6 || tag==8 || tag==10 {1}else{
+                        if tag==7 && i+5<=byte_len(b) {5+le32(b,i+1)}else{0}
+                    }
+                }
+            }
+        }
+    };
+    if size==0 || i+size>byte_len(b) {bytes(0x)}else{
+        let children:Int=if tag==3 {byte_at(b,i+10)}else{
+            if tag==4 || tag==5 {2}else{
+                if tag==6 || tag==9 || tag==10 {3}else{if tag==8 {1}else{0}}
+            }
+        };
+        if children>32 {bytes(0x)}else{
+            byte_concat(byte_push(word(i+size),children),if tag==3 {byte_slice(b,i+1,i+9)}else{bytes(0x)})
+        }
+    }
+}
+pub fn call_targets(b:Bytes)->Bytes {
+    if byte_len(b)==0 || byte_len(b)>65532 {bytes(0x)}else{
+        let r:Bytes=while r:Bytes=bytes(0x00000001);byte_len(r)>=4 && be16(r,2)>0 && be16(r,0)<byte_len(b){
+            let next:Bytes=target_record(b,be16(r,0));
+            if byte_len(next)<3 {bytes(0x)}else{
+                let pending:Int=be16(r,2)-1+byte_at(next,2);
+                if pending>65535 {bytes(0x)}else{
+                    byte_concat(byte_concat(byte_slice(next,0,2),word(pending)),byte_concat(byte_slice(r,4,byte_len(r)),byte_slice(next,3,byte_len(next))))
+                }
+            }
+        };
+        if byte_len(r)>=4 && be16(r,0)==byte_len(b) && be16(r,2)==0 {byte_concat(bytes(0x01),byte_slice(r,4,byte_len(r)))}else{bytes(0x)}
+    }
+}
 fn main() -> Bytes { package_record(4,bytes(0x000000000000002a)) }
 
 pub fn package_walk(pending: Bytes, children: Bytes) -> Bytes {
     if byte_len(pending) < 4 || byte_len(children) > 128 { bytes(0x) } else {
         byte_concat(children,byte_slice(pending,4,byte_len(pending)))
+    }
+}
+
+pub fn package_batch(records: Bytes) -> Bytes {
+    let size: Int = byte_len(records);
+    if size > 256 { bytes(0x) } else {
+        let state: Bytes = while st: Bytes = bytes(0x0000); byte_len(st) >= 2 && byte_at(st,0)*256+byte_at(st,1) < size {
+            let pos: Int = byte_at(st,0)*256+byte_at(st,1);
+            if pos+3 > size { bytes(0x) } else {
+                let kind: Int = byte_at(records,pos);
+                let len: Int = byte_at(records,pos+1)*256+byte_at(records,pos+2);
+                let end: Int = pos+3+len;
+                if end > size || kind > 15 { bytes(0x) } else {
+                    let encoded: Bytes = package_record(kind,byte_slice(records,pos+3,end));
+                    if byte_len(encoded)==0 && (kind!=7 || len!=0) { bytes(0x) } else {
+                        let hi: Int = while q: Int=0; (q+1)*256<=end {q+1};
+                        byte_concat(byte_push(byte_push(bytes(0x),hi),end-hi*256),byte_concat(byte_slice(st,2,byte_len(st)),encoded))
+                    }
+                }
+            }
+        };
+        if byte_len(state)<2 { bytes(0x) } else {
+            byte_concat(bytes(0x01),byte_slice(state,2,byte_len(state)))
+        }
     }
 }

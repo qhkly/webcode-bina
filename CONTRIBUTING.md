@@ -1,5 +1,7 @@
 # Contributing
 
+Follow the [Bina North Star](docs/NORTH-STAR.md) ([中文](docs/NORTH-STAR.zh-CN.md)) for language, storage, runtime, compiler and tooling decisions.
+
 Start with a reproducible example, expected result and actual result. Discuss semantic changes before proposing broad syntax or storage changes. Run:
 ```sh
 cargo test --locked -p binary-grammar-exp --test binaryc_cli --test wml_bootstrap

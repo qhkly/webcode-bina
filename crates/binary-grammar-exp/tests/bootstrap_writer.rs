@@ -18,6 +18,9 @@ fn package_record_layout_and_boundaries() -> Result<(), String> {
         assert_eq!(record(policy,2,b"a_1")?,b"\x03a_1");
         assert_eq!(record(policy,3,&[0,1,2])?,[2,0,1,2]);
         assert_eq!(record(policy,3,&[2])?,[0,2]);
+        assert_eq!(record(policy,3,&[3,3])?,[1,3,3]);
+        assert_eq!(record(policy,8,&[0,0,0,0,0,0,0,1,3])?,[2,1,0,0,0,0,0,0,0,3]);
+        assert_eq!(record(policy,9,&[0,0,0,0,0,0,0,1,3,1])?,[3,1,0,0,0,0,0,0,0,3,1]);
         for n in [i64::MIN,-1,0,42,i64::MAX] {
             let mut expected = vec![0];
             expected.extend_from_slice(&n.to_le_bytes());
@@ -33,7 +36,7 @@ fn package_record_layout_and_boundaries() -> Result<(), String> {
         assert_eq!(record(policy,14,&1u64.to_be_bytes())?,[9,1,0,0,0,0,0,0,0]);
         for op in 5..=18 { assert_eq!(record(policy,11,&[op])?,[5,op-5]); }
         for (k,tag) in [(12,6),(13,8),(15,10)] { assert_eq!(record(policy,k,&[])?,[tag]); }
-        for (k,d) in [(0,&[0;11][..]),(1,&[0;8]),(2,b"0bad"),(2,b"a!"),(2,b""),(3,&[3]),(3,&[0;34]),(4,&[0;7]),(5,&[2]),(6,&[0;3]),(8,&[0;9]),(9,&[0,0,0,0,0,0,0,1,2,33]),(10,&[0;8]),(11,&[4]),(11,&[19]),(12,&[0]),(16,&[])] {
+        for (k,d) in [(0,&[0;11][..]),(1,&[0;8]),(2,b"0bad"),(2,b"a!"),(2,b""),(3,&[4]),(3,&[0;34]),(4,&[0;7]),(5,&[2]),(6,&[0;3]),(8,&[0;9]),(9,&[0,0,0,0,0,0,0,1,2,33]),(10,&[0;8]),(11,&[4]),(11,&[19]),(12,&[0]),(16,&[])] {
             assert!(record(policy,k,d)?.is_empty(),"kind {k}");
         }
         assert_eq!(record(policy,2,&vec![b'a';128])?.len(),129);
@@ -57,6 +60,7 @@ fn bina_writer_generates_actual_executable_packages() -> Result<(), String> {
             "fn main()->Int{let x:Int=7;while x:Int=x;x<9{x+1}}",
             "fn main()->Bytes{byte_slice(byte_concat(bytes(0x01),bytes(0x0203)),1,3)}",
             IDS, WRITER,
+            include_str!("../../../examples/order-system/reference-typed.bina"),
             include_str!("../../../examples/bootstrap/type_rules.bina"),
             include_str!("../../../examples/bootstrap/parser_stream.bina"),
             include_str!("../../../examples/bootstrap/graph_emit.bina"),
@@ -117,5 +121,52 @@ fn bina_walk_controls_expression_order() -> Result<(), String> {
     let deep = format!("fn main()->Int{{{}}}",vec!["1";100].join("+"));
     let deep = compiler::check_source(&deep)?;
     assert_eq!(compiler::compile_package_with_bina_writer(&deep,&ids,&writer)?,compiler::compile_package(&deep)?);
+    Ok(())
+}
+
+#[test]
+fn package_batch_matches_records_and_rejects_malformed_frames() -> Result<(), String> {
+    let policy = compiler::check_source(WRITER)?;
+    let batch = |data: &[u8]| -> Result<Vec<u8>, String> {
+        match policy.call_export("package_batch", &[Val::Bytes(Bytes::new(data)?)])? {
+            Val::Bytes(v) => Ok(v.as_slice().to_vec()),
+            _ => Err("expected Bytes".into()),
+        }
+    };
+    assert_eq!(batch(&[])?, vec![1]);
+    let mut input = Vec::new();
+    let mut expected = vec![1];
+    for (kind, payload) in [(0, vec![0;12]), (2, b"answer".to_vec()), (4, 42i64.to_be_bytes().to_vec()), (7, vec![]), (12, vec![])] {
+        input.push(kind as u8);
+        input.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        input.extend_from_slice(&payload);
+        expected.extend(record(&policy, kind, &payload)?);
+    }
+    assert_eq!(batch(&input)?, expected);
+    for invalid in [vec![7], vec![7,0,1], vec![16,0,0], vec![1,0,0], vec![7;257]] {
+        assert!(batch(&invalid)?.is_empty());
+    }
+    let mut boundary = vec![7,0,253];
+    boundary.extend(vec![0x5a;253]);
+    let mut expected = vec![1];
+    expected.extend(vec![0x5a;253]);
+    assert_eq!(batch(&boundary)?, expected);
+    boundary.push(0);
+    assert!(batch(&boundary)?.is_empty());
+
+    let ids = compiler::check_source(IDS)?;
+    let legacy = compiler::check_source(WRITER.split("pub fn package_batch(").next().unwrap())?;
+    // Construct a valid large literal through the checked binary decoder:
+    // the source lexer limits identifier-like hex tokens to 64 characters.
+    let small = compiler::check_source("fn main()->Bytes{bytes(0xab)}")?;
+    let mut reference = compiler::compile_package(&small)?;
+    assert!(reference.ends_with(&[7,1,0,0,0,0xab]));
+    reference.truncate(reference.len()-5);
+    reference.extend_from_slice(&1024u32.to_le_bytes());
+    reference.extend(vec![0xab;1024]);
+    let program = compiler::load_compiled_package(&reference)?;
+    assert_eq!(compiler::compile_package(&program)?,reference);
+    assert_eq!(compiler::compile_package_with_bina_writer(&program,&ids,&policy)?,reference);
+    assert_eq!(compiler::compile_package_with_bina_writer(&program,&ids,&legacy)?,reference);
     Ok(())
 }

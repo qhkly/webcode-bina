@@ -1,9 +1,21 @@
 # Why WebCode Bina exists
 
+**North Star:** [AI-native evolution](NORTH-STAR.md) · [中文](NORTH-STAR.zh-CN.md)
+
 ## Origin
 The recurring difficulty is evolution: a class changes, its database representation changes, mappings and queries must follow, and the context needed to make a correct change is spread across code, schema, documentation and people. AI can help write code but repeatedly pays the cost of reconstructing context.
 
 Bina investigates whether a persistent, recursive network of nodes and directed binary links can be a common representation for facts, types, programs, dependencies, and eventually their history. The underlying graph does not give links labels or attributes. Semantic roles are expressed through additional nodes and ordinary links. A graph fragment with a well-defined entry, scope and computation semantics can be lowered to an executable representation.
+
+## Four foundational ideas
+
+**Relationships describe the world. Classification abstracts shared characteristics. Methods abstract recurring patterns. Events embody change.**
+
+The primitive structure is an ordered connection between two nodes, `A → B`. A class organizes common characteristics, an instance combines shared and individual characteristics, and a method abstracts a recurring rule of change. An event organizes a particular occurrence: the relevant entities, rule, inputs, context and outputs. Roles and ordering are represented with additional nodes and ordinary links, not new edge types.
+
+Multiple events may reference the same entity or method. Activation belongs to an event, rather than being a global flag on a shared node. The electrical-current metaphor describes information or execution propagating within that event; it does not prescribe a physical implementation. Event isolation, propagation, binding, branching, termination and effects require explicit deterministic semantics and experiments. A shared node is not copied merely because another event references it.
+
+Persistence is a lifetime decision over facts and relationships. Durable knowledge is retained by default; temporary event resources are released when safe, and selected results can be retained transactionally. Node identity and native memory layout remain distinct. Physical addresses, stack slots, caches and compiled code may be used internally, while the language exposes semantic relationships rather than address manipulation.
 
 ## The separation that matters
 Graph storage is the authoritative definition after import, not the per-instruction execution engine. A compiler resolves references and checks types, then builds a typed executable representation. Ordinary runtime values can remain in memory; graph persistence is not required for every instruction. Development should favor rapid checking and execution; release builds should favor ahead-of-time optimization and distributable binaries. Both must agree semantically.

@@ -97,7 +97,7 @@ fn identifier(t: Bytes) -> Bool {
     letter(byte_at(t,0)) && end == byte_len(t)
 }
 fn bytes_code(t: Bytes) -> Int {
-    if t == bytes(0x4279746573) { 90 } else {
+    if t == bytes(0x526566) { 91 } else { if t == bytes(0x4279746573) { 90 } else {
         if t == bytes(0x6279746573) { 66 } else {
             if t == bytes(0x627974655f6c656e) { 85 } else {
                 if t == bytes(0x627974655f6174) { 16 } else {
@@ -112,6 +112,7 @@ fn bytes_code(t: Bytes) -> Int {
             }
         }
     }
+}
 }
 fn local_code(t: Bytes) -> Int {
     if t == bytes(0x707562) { 80 } else { if t == bytes(0x696d706f7274) { 79 } else { if t == bytes(0x2e) { 46 } else {
@@ -230,7 +231,7 @@ fn compile_table(table: Bytes,expected: Int,src: Bytes) -> Bytes {
     if byte_len(table) == 0 { table } else {
         let t: Bytes = while out: Bytes = bytes(0x); byte_len(out)*9 < byte_len(table) {
             let c: Int = byte_at(table,byte_len(out)*9);
-            byte_push(out,if c >= 88 && c <= 90 { 89 } else {
+            byte_push(out,if c >= 88 && c <= 91 { 89 } else {
                 if c >= 16 && c <= 18 { 87 } else { if c == 83 { 67 } else { c } }
             })
         };

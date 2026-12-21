@@ -376,6 +376,7 @@ fn order_rules_are_bina_programs_and_graphs() {
             Val::Int(_) => "Int",
             Val::Bool(_) => "Bool",
             Val::Bytes(_) => "Bytes",
+            Val::Ref(_) => "Ref",
         };
         let program = check_source(&format!("{rules} fn main() -> {ty} {{ {expr} }}")).unwrap();
         assert_eq!(program.run().unwrap(), want, "{expr}");

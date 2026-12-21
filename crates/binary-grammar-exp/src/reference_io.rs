@@ -1,0 +1,831 @@
+//! Scoped node-reference operations. The graph owns identity and values;
+//! an invocation carries only local handles and a bounded write overlay.
+use crate::compiler::{Bytes, HostImports, Import, Program, Ty, Val};
+use crate::typed_reference_io::TargetPolicy;
+use binary_core::NodeId;
+use binary_pattern::kernel::{MARKER_STATEMENT, ROLE_OBJECT, ROLE_PREDICATE, ROLE_SUBJECT};
+use binary_storage::{ChangeSet, ChangeSetBuilder, CommitInfo, Op, Store};
+use binary_symbol::normalize;
+use std::collections::{BTreeMap, BTreeSet};
+
+type R<T> = Result<T, String>;
+pub(crate) const MAX_HANDLES: usize = 4096;
+pub(crate) const MAX_CALLS: usize = 4096;
+const MAX_NAME_BYTES: usize = 256;
+const MAX_NAME_BINDINGS: usize = 16_384;
+
+/// A dedicated value slot: owner -> slot -> value.
+/// The host grants access to this exact pair; writable is not guest-controlled.
+#[derive(Clone, Copy, Debug)]
+pub struct SlotGrant<'a> {
+    pub owner: NodeId,
+    pub slot: NodeId,
+    pub writable: bool,
+    /// Trusted host-selected values satisfying this slot's contract.
+    pub targets: &'a [NodeId],
+}
+
+pub(crate) struct Slot {
+    pub(crate) binding: NodeId,
+    pub(crate) initial: NodeId,
+    pub(crate) current: NodeId,
+    pub(crate) writable: bool,
+    pub(crate) targets: BTreeSet<NodeId>,
+}
+
+/// The constructor is derived from the authoritative class declarations.
+pub(crate) struct Constructor {
+    pub(crate) class: NodeId,
+    pub(crate) instance_of: NodeId,
+    pub(crate) root: NodeId,
+    pub(crate) scoped: bool,
+    pub(crate) fields: BTreeMap<NodeId, BTreeSet<NodeId>>,
+}
+
+/// Only a successful invocation returns new, committed object identities.
+#[derive(Debug)]
+pub struct ReferenceRun {
+    pub value: Val,
+    pub commit: Option<CommitInfo>,
+    /// Index 0 is handle 1; handles are local to this invocation.
+    pub handles: Vec<NodeId>,
+}
+
+// An ephemeral view of only the granted identities. The existing symbol
+// codec is authoritative for display-name lookup, never for type checking.
+fn visible_names(store: &Store, handles: &[NodeId]) -> R<BTreeMap<String, BTreeSet<NodeId>>> {
+    let mut remaining = MAX_NAME_BINDINGS;
+    let mut names: BTreeMap<String, BTreeSet<NodeId>> = BTreeMap::new();
+    for &id in handles {
+        let labels = store.symbols().labels_of(id);
+        remaining = remaining
+            .checked_sub(labels.len())
+            .ok_or("name lookup binding budget")?;
+        for label in labels {
+            // Grammar persistence preserves homonyms as qualified labels.
+            // Recover their display name only when the encoded identity agrees.
+            if label.len() > MAX_NAME_BYTES + 21 {
+                continue;
+            }
+            let display = match crate::persist::split_homonym_binding(label) {
+                Some((display, encoded)) if encoded == id => display,
+                Some(_) => continue,
+                None => label.clone(),
+            };
+            if display.len() > MAX_NAME_BYTES || display.chars().any(char::is_control) {
+                continue;
+            }
+            let key = normalize(&display);
+            if !key.is_empty() {
+                names.entry(key).or_default().insert(id);
+            }
+        }
+    }
+    Ok(names)
+}
+
+struct ReferenceEffects<'a> {
+    policy: Option<&'a mut dyn TargetPolicy>,
+    handles: Vec<NodeId>,
+    names: BTreeMap<String, BTreeSet<NodeId>>,
+    builder: ChangeSetBuilder,
+    constructor: Option<Constructor>,
+    pending: Option<(NodeId, NodeId)>,
+    allow_retain: bool,
+    ids: BTreeMap<NodeId, i64>,
+    slots: BTreeMap<(NodeId, NodeId), Slot>,
+    calls: usize,
+    writes: usize,
+    slot_ids: BTreeSet<NodeId>,
+}
+
+impl ReferenceEffects<'_> {
+    fn node(&self, handle: i64) -> R<NodeId> {
+        usize::try_from(handle)
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|n| self.handles.get(n))
+            .copied()
+            .ok_or_else(|| "invalid reference handle".into())
+    }
+    fn reference_index(&self, n: NodeId) -> R<i64> {
+        self.ids
+            .get(&n)
+            .copied()
+            .ok_or("reference outside invocation authority".into())
+    }
+    fn named(&self, bytes: &[u8], owner: Option<NodeId>) -> R<NodeId> {
+        self.resolve_name(bytes, |id| {
+            owner.is_none_or(|n| self.slots.contains_key(&(n, id)))
+        })
+    }
+    fn resolve_name(&self, bytes: &[u8], allowed: impl Fn(NodeId) -> bool) -> R<NodeId> {
+        if bytes.is_empty() || bytes.len() > MAX_NAME_BYTES {
+            return Err("invalid semantic name length".into());
+        }
+        let label = std::str::from_utf8(bytes).map_err(|_| "invalid UTF-8 semantic name")?;
+        if label.chars().any(char::is_control) {
+            return Err("invalid semantic name".into());
+        }
+        let key = normalize(label);
+        let mut candidates = self
+            .names
+            .get(&key)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|id| allowed(*id));
+        let first = candidates
+            .next()
+            .ok_or("unknown or ungranted semantic name")?;
+        if candidates.next().is_some() {
+            return Err("ambiguous semantic name in granted scope".into());
+        }
+        Ok(first)
+    }
+    fn create(&mut self, bytes: &[u8]) -> R<Val> {
+        let plan = self
+            .constructor
+            .as_ref()
+            .ok_or("constructor absent or already used")?;
+        if bytes.len() != plan.fields.len() * 4 {
+            return Err("constructor requires every declared field exactly once".into());
+        }
+        let pairs = bytes
+            .chunks_exact(4)
+            .map(|pair| {
+                Ok((
+                    self.node(u16::from_le_bytes([pair[0], pair[1]]) as i64)?,
+                    self.node(u16::from_le_bytes([pair[2], pair[3]]) as i64)?,
+                ))
+            })
+            .collect::<R<Vec<_>>>()?;
+        self.create_pairs(pairs)
+    }
+    fn create_named(&mut self, args: &[Val]) -> R<Val> {
+        let plan = self
+            .constructor
+            .as_ref()
+            .ok_or("constructor absent or already used")?;
+        if args.len() != plan.fields.len() * 2 {
+            return Err("constructor requires every declared field exactly once".into());
+        }
+        let pairs = args
+            .chunks_exact(2)
+            .map(|pair| {
+                let field = match &pair[0] {
+                    Val::Bytes(name) => {
+                        self.resolve_name(name.as_slice(), |id| plan.fields.contains_key(&id))?
+                    }
+                    Val::Ref(id) => *id,
+                    _ => return Err("invalid constructor field selector".into()),
+                };
+                let Val::Ref(value) = pair[1] else {
+                    return Err("constructor requires reference values".into());
+                };
+                self.reference_index(field)?;
+                self.reference_index(value)?;
+                Ok((field, value))
+            })
+            .collect::<R<Vec<_>>>()?;
+        let Val::Int(index) = self.create_pairs(pairs)? else {
+            return Err("invalid constructor result".into());
+        };
+        Ok(Val::Ref(self.node(index)?))
+    }
+    fn create_pairs(&mut self, pairs: Vec<(NodeId, NodeId)>) -> R<Val> {
+        let plan = self
+            .constructor
+            .take()
+            .ok_or("constructor absent or already used")?;
+        if pairs.len() != plan.fields.len() || self.handles.len() >= MAX_HANDLES {
+            return Err("constructor requires every declared field exactly once".into());
+        }
+        let mut values = BTreeMap::new();
+        for (field, value) in pairs {
+            if !plan
+                .fields
+                .get(&field)
+                .is_some_and(|targets| targets.contains(&value))
+                || values.insert(field, value).is_some()
+            {
+                return Err("invalid constructor field or value type".into());
+            }
+        }
+        let needed = 1 + 4 * (1 + plan.fields.len()) as u64;
+        if self.builder.peek_next_id().checked_add(needed).is_none() {
+            return Err("node identity exhausted".into());
+        }
+        let (owner, bindings) = if let Some(policy) = self.policy.as_deref_mut() {
+            let layout = policy.construction_plan(plan.fields.len(), !plan.scoped)?;
+            stage_construction(&mut self.builder, &plan, &values, layout.as_slice())?
+        } else {
+            let owner = self.builder.create_node();
+            stage_plain_fact(&mut self.builder, owner, plan.instance_of, plan.class);
+            if !plan.scoped {
+                self.builder.connect(plan.root, owner);
+            }
+            let bindings = plan
+                .fields
+                .keys()
+                .map(|field| stage_plain_fact(&mut self.builder, owner, *field, values[field]))
+                .collect::<Vec<_>>();
+            (owner, bindings)
+        };
+        if plan.scoped {
+            self.pending = Some((owner, plan.root));
+        }
+        for ((field, targets), binding) in plan.fields.into_iter().zip(bindings) {
+            let value = values[&field];
+            self.slots.insert(
+                (owner, field),
+                Slot {
+                    binding,
+                    initial: value,
+                    current: value,
+                    writable: true,
+                    targets,
+                },
+            );
+        }
+        self.handles.push(owner);
+        let handle = self.handles.len() as i64;
+        self.ids.insert(owner, handle);
+        Ok(Val::Int(handle))
+    }
+}
+
+// The Bina constructor supplies ordered allocation and link instructions.
+// Validate the grammar using the exact granted role/value endpoints before
+// mapping local slots to real IDs. No raw node ID comes from the policy.
+fn stage_construction(
+    builder: &mut ChangeSetBuilder,
+    plan: &Constructor,
+    values: &BTreeMap<NodeId, NodeId>,
+    bytes: &[u8],
+) -> R<(NodeId, Vec<NodeId>)> {
+    let mut records = bytes.chunks_exact(3);
+    if !records.remainder().is_empty() {
+        return Err("malformed construction plan".into());
+    }
+    let mut check = |record: [u8; 3]| -> R<()> {
+        if records.next() == Some(record.as_slice()) {
+            Ok(())
+        } else {
+            Err("invalid constructor layout".into())
+        }
+    };
+    check([0, 0, 0])?;
+    for index in 0..=plan.fields.len() as u8 {
+        let stmt = 1 + 4 * index;
+        let pred = if index == 0 { 137 } else { 138 + 2 * index };
+        check([0, stmt, 0])?;
+        check([1, stmt, 133])?;
+        for (offset, role, value) in [(1, 134, 0), (2, 135, pred), (3, 136, pred + 1)] {
+            let binding = stmt + offset;
+            check([0, binding, 0])?;
+            check([1, stmt, binding])?;
+            check([1, binding, role])?;
+            check([1, binding, value])?;
+        }
+        if index == 0 && !plan.scoped {
+            check([1, 139, 0])?;
+        }
+    }
+    if records.next().is_some() {
+        return Err("extra constructor operation".into());
+    }
+    // Only execute the validated plan, retaining deterministic allocator order.
+    let mut ids = [NodeId(0); 204];
+    ids[133] = MARKER_STATEMENT;
+    ids[134] = ROLE_SUBJECT;
+    ids[135] = ROLE_PREDICATE;
+    ids[136] = ROLE_OBJECT;
+    ids[137] = plan.instance_of;
+    ids[138] = plan.class;
+    ids[139] = plan.root;
+    for (index, (&field, &value)) in values.iter().enumerate() {
+        ids[140 + index * 2] = field;
+        ids[141 + index * 2] = value;
+    }
+    for record in bytes.chunks_exact(3) {
+        let a = record[1] as usize;
+        let b = record[2] as usize;
+        match record[0] {
+            0 => ids[a] = builder.create_node(),
+            1 => {
+                builder.connect(ids[a], ids[b]);
+            }
+            _ => return Err("unknown constructor operation".into()),
+        }
+    }
+    Ok((
+        ids[0],
+        (1..=plan.fields.len()).map(|i| ids[4 + 4 * i]).collect(),
+    ))
+}
+
+// Same ordinary statement and binding shape as grammar::World::assert_fact_raw.
+fn stage_plain_fact(
+    builder: &mut ChangeSetBuilder,
+    subject: NodeId,
+    predicate: NodeId,
+    object: NodeId,
+) -> NodeId {
+    let stmt = builder.create_node();
+    builder.connect(stmt, MARKER_STATEMENT);
+    let mut binding = stmt;
+    for (role, value) in [
+        (ROLE_SUBJECT, subject),
+        (ROLE_PREDICATE, predicate),
+        (ROLE_OBJECT, object),
+    ] {
+        binding = builder.create_node();
+        builder
+            .connect(stmt, binding)
+            .connect(binding, role)
+            .connect(binding, value);
+    }
+    binding
+}
+
+impl HostImports for ReferenceEffects<'_> {
+    fn supports(&self, import: &Import) -> bool {
+        if import.alias != "refs" {
+            return false;
+        }
+        match (
+            import.name.as_str(),
+            import.parameters.as_slice(),
+            import.returns,
+        ) {
+            ("input", [Ty::Int], Ty::Ref) | ("named", [Ty::Bytes], Ty::Ref) => true,
+            ("create", [Ty::Bytes], Ty::Int | Ty::Ref) => self.constructor.is_some(),
+            ("create", parameters, Ty::Ref) => self.constructor.as_ref().is_some_and(|plan| {
+                parameters.len() == plan.fields.len() * 2
+                    && parameters.len() <= 32
+                    && parameters
+                        .chunks_exact(2)
+                        .all(|pair| matches!(pair[0], Ty::Bytes | Ty::Ref) && pair[1] == Ty::Ref)
+            }),
+            ("retain", [Ty::Int | Ty::Ref], Ty::Bool) => self.allow_retain,
+            ("get", [Ty::Int, Ty::Int], Ty::Int)
+            | ("get", [Ty::Ref, Ty::Ref | Ty::Bytes], Ty::Ref) => true,
+            ("set", [Ty::Int, Ty::Int, Ty::Int], Ty::Bool)
+            | ("set", [Ty::Ref, Ty::Ref | Ty::Bytes, Ty::Ref], Ty::Bool) => true,
+            _ => false,
+        }
+    }
+
+    fn invoke(&mut self, import: &Import, args: &[Val]) -> R<Val> {
+        if !self.supports(import) {
+            return Err("ungranted reference capability".into());
+        }
+        self.calls = self.calls.checked_sub(1).ok_or("reference call budget")?;
+        if import.name == "input" {
+            let [Val::Int(index)] = args else {
+                return Err("invalid input selector".into());
+            };
+            return Ok(Val::Ref(self.node(*index)?));
+        }
+        if import.name == "named" {
+            let [Val::Bytes(name)] = args else {
+                return Err("invalid name selector".into());
+            };
+            return Ok(Val::Ref(self.named(name.as_slice(), None)?));
+        }
+        if import.name == "create" && import.parameters.len() > 1 {
+            return self.create_named(args);
+        }
+        // Resolve a field name only in the granted slots of this object.
+        // Never turn a label into a write grant.
+        let resolved;
+        let args = match (import.name.as_str(), args) {
+            ("get", [Val::Ref(owner), Val::Bytes(field)]) => {
+                self.reference_index(*owner)?;
+                resolved = vec![
+                    Val::Ref(*owner),
+                    Val::Ref(self.named(field.as_slice(), Some(*owner))?),
+                ];
+                &resolved[..]
+            }
+            ("set", [Val::Ref(owner), Val::Bytes(field), value]) => {
+                self.reference_index(*owner)?;
+                resolved = vec![
+                    Val::Ref(*owner),
+                    Val::Ref(self.named(field.as_slice(), Some(*owner))?),
+                    value.clone(),
+                ];
+                &resolved[..]
+            }
+            _ => args,
+        };
+        // Normalize opaque references to already authorized local selectors.
+        // The underlying capability/contract/transaction checks remain shared.
+        let normalized: Vec<Val> = args
+            .iter()
+            .map(|v| match v {
+                Val::Ref(n) => self.reference_index(*n).map(Val::Int),
+                v => Ok(v.clone()),
+            })
+            .collect::<R<_>>()?;
+        let result = self.invoke_checked(import, &normalized)?;
+        if import.returns == Ty::Ref {
+            let Val::Int(index) = result else {
+                return Err("invalid reference result".into());
+            };
+            Ok(Val::Ref(self.node(index)?))
+        } else {
+            Ok(result)
+        }
+    }
+}
+
+impl ReferenceEffects<'_> {
+    fn invoke_checked(&mut self, import: &Import, args: &[Val]) -> R<Val> {
+        match (import.name.as_str(), args) {
+            ("create", [Val::Bytes(fields)]) => self.create(fields.as_slice()),
+            ("retain", [Val::Int(handle)]) => {
+                let node = self.node(*handle)?;
+                let (owner, root) = self.pending.ok_or("no temporary object to retain")?;
+                if node != owner {
+                    return Err("retention is only granted for the new object".into());
+                }
+                self.builder.connect(root, owner);
+                self.pending = None;
+                Ok(Val::Bool(true))
+            }
+            ("get", [Val::Int(owner), Val::Int(slot)]) => {
+                let key = (self.node(*owner)?, self.node(*slot)?);
+                let field = self.slots.get(&key).ok_or("ungranted reference slot")?;
+                Ok(Val::Int(self.ids[&field.current]))
+            }
+            ("set", [Val::Int(owner), Val::Int(slot), Val::Int(value)]) => {
+                let key = (self.node(*owner)?, self.node(*slot)?);
+                let value = self.node(*value)?;
+                if self.slot_ids.contains(&value) {
+                    return Err("cannot assign a structural slot as a value".into());
+                }
+                let field = self.slots.get_mut(&key).ok_or("ungranted reference slot")?;
+                if !field.targets.contains(&value) {
+                    return Err("reference value outside slot contract".into());
+                }
+                if !field.writable {
+                    return Err("reference slot is read-only".into());
+                }
+                self.writes = self.writes.checked_sub(1).ok_or("reference write budget")?;
+                field.current = value;
+                Ok(Val::Bool(true))
+            }
+            _ => Err("invalid reference operation".into()),
+        }
+    }
+}
+
+/// Run a checked function against explicit graph capabilities, with one atomic
+/// commit on success. Handles are 1-based indexes for this invocation only,
+/// never physical addresses or durable IDs. A host must not reuse them in
+/// another invocation without translating through the supplied handle table.
+///
+/// A slot must be exclusively owned and have exactly one outgoing edge.
+/// Multiple lexical aliases of the same owner see the same staged update.
+/// Slot IDs cannot themselves be assigned as values, avoiding shape corruption.
+pub fn run_references(
+    program: &Program,
+    store: &mut Store,
+    revision: u64,
+    handles: &[NodeId],
+    grants: &[SlotGrant<'_>],
+    max_calls: usize,
+    max_writes: usize,
+) -> R<(Val, Option<CommitInfo>)> {
+    if revision != store.commits()
+        || handles.len() > MAX_HANDLES
+        || grants.len() > MAX_HANDLES
+        || max_calls > MAX_CALLS
+        || max_writes > MAX_CALLS
+    {
+        return Err("stale revision or reference budget".into());
+    }
+    let graph = store.graph();
+    let ids: BTreeMap<_, _> = handles
+        .iter()
+        .enumerate()
+        .map(|(i, &id)| (id, i as i64 + 1))
+        .collect();
+    if ids.len() != handles.len() || handles.iter().any(|&id| !graph.node_exists(id)) {
+        return Err("duplicate or absent reference handle".into());
+    }
+    let slot_ids: BTreeSet<_> = grants.iter().map(|g| g.slot).collect();
+    if slot_ids.len() != grants.len() {
+        return Err("duplicate reference slot".into());
+    }
+    let mut slots = BTreeMap::new();
+    let mut remaining_targets = MAX_HANDLES * 4;
+    for grant in grants {
+        remaining_targets = remaining_targets
+            .checked_sub(grant.targets.len())
+            .ok_or("reference target budget")?;
+        let targets: BTreeSet<_> = grant.targets.iter().copied().collect();
+        if targets.len() != grant.targets.len()
+            || targets
+                .iter()
+                .any(|id| !ids.contains_key(id) || slot_ids.contains(id))
+        {
+            return Err("invalid reference target contract".into());
+        }
+        if !ids.contains_key(&grant.owner)
+            || !ids.contains_key(&grant.slot)
+            || slot_ids.contains(&grant.owner)
+            || graph.in_degree(grant.slot) != 1
+            || !graph.exists(grant.owner, grant.slot)
+            || graph.out_degree(grant.slot) != 1
+        {
+            return Err("invalid dedicated reference slot".into());
+        }
+        let value = graph.outgoing(grant.slot)[0];
+        if !targets.contains(&value) {
+            return Err("ungranted or structural reference value".into());
+        }
+        slots.insert(
+            (grant.owner, grant.slot),
+            Slot {
+                binding: grant.slot,
+                initial: value,
+                current: value,
+                writable: grant.writable,
+                targets,
+            },
+        );
+    }
+    run_prepared(
+        program, store, handles, ids, slots, slot_ids, max_calls, max_writes,
+    )
+}
+
+/// Execute both the original dedicated-slot and graph-derived property paths
+/// with exactly the same aliasing, authorization and atomic commit rules.
+pub(crate) fn run_prepared(
+    program: &Program,
+    store: &mut Store,
+    handles: &[NodeId],
+    ids: BTreeMap<NodeId, i64>,
+    slots: BTreeMap<(NodeId, NodeId), Slot>,
+    slot_ids: BTreeSet<NodeId>,
+    max_calls: usize,
+    max_writes: usize,
+) -> R<(Val, Option<CommitInfo>)> {
+    let result = run_prepared_with_constructor(
+        program, store, handles, ids, slots, slot_ids, max_calls, max_writes, None, None,
+    )?;
+    Ok((result.value, result.commit))
+}
+
+pub(crate) fn run_prepared_with_constructor(
+    program: &Program,
+    store: &mut Store,
+    handles: &[NodeId],
+    ids: BTreeMap<NodeId, i64>,
+    slots: BTreeMap<(NodeId, NodeId), Slot>,
+    slot_ids: BTreeSet<NodeId>,
+    max_calls: usize,
+    max_writes: usize,
+    constructor: Option<Constructor>,
+    policy: Option<&mut dyn TargetPolicy>,
+) -> R<ReferenceRun> {
+    let names = if program.imports().iter().any(|i| {
+        i.alias == "refs"
+            && (i.name == "named"
+                || (i.name == "create"
+                    && i.parameters.len() > 1
+                    && i.parameters.contains(&Ty::Bytes))
+                || (matches!(i.name.as_str(), "get" | "set")
+                    && i.parameters.get(1) == Some(&Ty::Bytes)))
+    }) {
+        visible_names(store, handles)?
+    } else {
+        BTreeMap::new()
+    };
+    let mut effects = ReferenceEffects {
+        policy,
+        handles: handles.to_vec(),
+        names,
+        builder: store.builder(),
+        allow_retain: constructor.as_ref().is_some_and(|c| c.scoped),
+        pending: None,
+        constructor,
+        ids,
+        slots,
+        calls: max_calls,
+        writes: max_writes,
+        slot_ids,
+    };
+    let value = program.run_with_host(&mut effects)?;
+    // Creation operations live in the private builder. A temporary object
+    // that never escaped to the durable root has no committed identity.
+    let temporary = effects.pending.map(|(owner, _)| owner);
+    if matches!(&value, Val::Ref(n) if Some(*n)==temporary) {
+        return Err("temporary reference cannot escape invocation; retain explicitly".into());
+    }
+    let mut builder = if temporary.is_some() {
+        effects.handles.pop();
+        store.builder()
+    } else {
+        effects.builder
+    };
+    let fields: Vec<_> = effects
+        .slots
+        .into_iter()
+        .filter(|((owner, _), _)| Some(*owner) != temporary)
+        .map(|(_, field)| field)
+        .collect();
+    let mut policy = effects.policy.take();
+    match policy.as_mut() {
+        Some(p) => stage_replacements(&mut builder, &fields, Some(&mut **p))?,
+        None => stage_replacements(&mut builder, &fields, None)?,
+    }
+    let commit = if builder.is_empty() {
+        None
+    } else {
+        let changes = builder.build();
+        let info = if let Some(policy) = policy {
+            let payload = encode_changes(&changes, policy)?;
+            store.commit_encoded(&changes, &payload)
+        } else {
+            store.commit(&changes)
+        };
+        Some(info.map_err(|e| e.to_string())?)
+    };
+    Ok(ReferenceRun {
+        value,
+        commit,
+        handles: effects.handles,
+    })
+}
+
+// A transient fixed-width transport, not a second persisted log format.
+fn encode_changes(changes: &ChangeSet, policy: &mut dyn TargetPolicy) -> R<Vec<u8>> {
+    let count = u32::try_from(changes.len()).map_err(|_| "too many operations")?;
+    let mut payload = count.to_le_bytes().to_vec();
+    for chunk in changes.ops.chunks(128) {
+        let mut rows = Vec::with_capacity(chunk.len() * 17);
+        let mut expected = 0;
+        for op in chunk {
+            let (tag, a, b) = match *op {
+                Op::CreateNode(a) => (1, a, NodeId(0)),
+                Op::RemoveNode(a) => (2, a, NodeId(0)),
+                Op::Connect(a, b) => (3, a, b),
+                Op::Disconnect(a, b) => (4, a, b),
+                _ => return Err("reference encoder supports graph operations only".into()),
+            };
+            rows.push(tag);
+            rows.extend_from_slice(&a.0.to_le_bytes());
+            rows.extend_from_slice(&b.0.to_le_bytes());
+            expected += if tag <= 2 { 9 } else { 17 };
+        }
+        let output = policy.encode_operations(Bytes::new(&rows)?)?;
+        if policy.decode_operations(output.clone())?.as_slice() != rows {
+            return Err("operation roundtrip mismatch".into());
+        }
+        if output.as_slice().len() != expected {
+            return Err("invalid encoded operation length".into());
+        }
+        payload.extend_from_slice(output.as_slice());
+    }
+    Ok(payload)
+}
+
+// The policy sees only ordered initial/final value pairs. It cannot name
+// an edge, allocate a node, change permissions, or commit anything.
+fn stage_replacements(
+    builder: &mut ChangeSetBuilder,
+    fields: &[Slot],
+    policy: Option<&mut dyn TargetPolicy>,
+) -> R<()> {
+    if let Some(policy) = policy {
+        for chunk in fields.chunks(256) {
+            let rows: Vec<u8> = chunk
+                .iter()
+                .flat_map(|f| [f.initial.0.to_le_bytes(), f.current.0.to_le_bytes()].concat())
+                .collect();
+            let plan = policy.replacement_plan(Bytes::new(&rows)?)?;
+            let mut records = plan.as_slice().chunks_exact(4);
+            if !records.remainder().is_empty() {
+                return Err("malformed replacement plan".into());
+            }
+            for (index, field) in chunk.iter().enumerate() {
+                if field.initial != field.current {
+                    if records.next() != Some(&[2, index as u8, 1, index as u8][..])
+                        || !field.writable
+                        || !field.targets.contains(&field.current)
+                    {
+                        return Err("missing or unauthorized replacement plan operation".into());
+                    }
+                    builder
+                        .disconnect(field.binding, field.initial)
+                        .connect(field.binding, field.current);
+                }
+            }
+            if records.next().is_some() {
+                return Err("unexpected replacement plan operation".into());
+            }
+        }
+    } else {
+        for field in fields {
+            if field.initial != field.current {
+                builder
+                    .disconnect(field.binding, field.initial)
+                    .connect(field.binding, field.current);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod construction_tests {
+    use super::*;
+
+    #[test]
+    fn construction_layout_preserves_exact_operations_and_rejects_corruption() -> R<()> {
+        let mut policy = crate::compiler::check_source(include_str!(
+            "../../../examples/bootstrap/reference_contract.bina"
+        ))?;
+        for count in 1..=32 {
+            for scoped in [true, false] {
+                let fields: BTreeMap<_, _> = (0..count)
+                    .map(|i| {
+                        (
+                            NodeId(1000 + i as u64),
+                            [NodeId(2000 + i as u64)].into_iter().collect(),
+                        )
+                    })
+                    .collect();
+                let values: BTreeMap<_, _> = fields
+                    .keys()
+                    .enumerate()
+                    .map(|(i, &id)| (id, NodeId(2000 + i as u64)))
+                    .collect();
+                let plan = Constructor {
+                    class: NodeId(3000),
+                    instance_of: NodeId(3001),
+                    root: NodeId(3002),
+                    scoped,
+                    fields,
+                };
+                let mut expected = ChangeSetBuilder::new(4000);
+                let owner = expected.create_node();
+                stage_plain_fact(&mut expected, owner, plan.instance_of, plan.class);
+                if !scoped {
+                    expected.connect(plan.root, owner);
+                }
+                let bindings: Vec<_> = values
+                    .iter()
+                    .map(|(&k, &v)| stage_plain_fact(&mut expected, owner, k, v))
+                    .collect();
+                let data = policy.construction_plan(count, !scoped)?;
+                let mut actual = ChangeSetBuilder::new(4000);
+                assert_eq!(
+                    stage_construction(&mut actual, &plan, &values, data.as_slice())?,
+                    (owner, bindings)
+                );
+                assert_eq!(
+                    format!("{:?}", actual.as_changeset()),
+                    format!("{:?}", expected.as_changeset())
+                );
+                for offset in [0, 1, 2, 3, 4, data.as_slice().len() - 1] {
+                    let mut broken = data.as_slice().to_vec();
+                    broken[offset] ^= 1;
+                    let mut builder = ChangeSetBuilder::new(4000);
+                    assert!(stage_construction(&mut builder, &plan, &values, &broken).is_err());
+                    assert!(builder.is_empty());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod encoding_tests {
+    use super::*;
+
+    #[test]
+    fn bina_encoder_preserves_canonical_operations_across_batches() -> R<()> {
+        let mut policy = crate::compiler::check_source(include_str!(
+            "../../../examples/bootstrap/reference_contract.bina"
+        ))?;
+        let mut changes = ChangeSet::new();
+        for i in 1..=300 {
+            changes.push(match i % 4 {
+                0 => Op::CreateNode(NodeId(i)),
+                1 => Op::RemoveNode(NodeId(i)),
+                2 => Op::Connect(NodeId(i), NodeId(u64::MAX)),
+                _ => Op::Disconnect(NodeId(u64::MAX), NodeId(i)),
+            });
+        }
+        assert_eq!(encode_changes(&changes, &mut policy)?, changes.encode());
+        assert_eq!(encode_changes(&ChangeSet::new(), &mut policy)?, [0; 4]);
+        Ok(())
+    }
+}

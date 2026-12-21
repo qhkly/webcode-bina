@@ -1,0 +1,14 @@
+import refs.named(name:Bytes)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+
+fn revise(order:Ref,next:Ref)->Ref {
+    let changed:Bool=refs.set(order,"amount",next);
+    refs.get(order,"amount")
+}
+
+fn main()->Ref {
+    let order:Ref=refs.named("order-one");
+    let next:Ref=refs.named("200");
+    revise(order,next)
+}

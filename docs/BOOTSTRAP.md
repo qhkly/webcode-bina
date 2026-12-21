@@ -2164,5 +2164,9 @@ path itself: `compiler.native path/to/source.bina > source.bpk`. Without
 a path it still reads stdin. The native launcher rejects non-regular
 paths, failed opens, and inputs exceeding its read bound. The paired
 acceptance compares the two invocation modes using the third-generation
-compiler. Existing compiler artifacts still work through stdin; switching
-the whole rebuild's file-selection and process-launch duties is separate.
+compiler. Paired rebuild recognizes the path-capable compiler itself and
+passes paths for normal source files. Older compilers keep the descriptor
+route, and the combined lexer still uses piped stdin. An error opening a
+source on the native route is reported, not retried through the host.
+The host still selects the requested path, launches the compiler, and
+validates the returned package.

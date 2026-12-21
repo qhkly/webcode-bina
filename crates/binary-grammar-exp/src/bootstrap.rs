@@ -1133,6 +1133,7 @@ fn rebuild_fresh_pair(
     use std::collections::BTreeMap;
     let previous = fs::canonicalize(previous).map_err(|e| e.to_string())?;
     let temp = crate::native_compiler::Scratch::new(scratch)?;
+    let path_input = crate::native_compiler::standalone_supports_source_path(&previous)?;
     let native_imports = emitter.supports_import_aliases()?;
     let extended = emitter.supports_link_graph()?;
     let native_writer = emitter.supports_package_writer()?;
@@ -1188,6 +1189,9 @@ fn rebuild_fresh_pair(
         };
         let mut add = |name:String, recipe:SourceRecipe| -> R<()> {
             let compiled = match recipe {
+                SourceRecipe::File(file) if path_input => crate::native_compiler::compile_standalone_source_path(
+                    &previous, &temp, &sources.join(file),
+                ),
                 SourceRecipe::File(file) => crate::native_compiler::compile_standalone_source_file(
                     &previous, &temp, &sources.join(file),
                 ),

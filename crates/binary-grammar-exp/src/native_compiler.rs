@@ -886,7 +886,7 @@ pub(crate) fn compile_standalone_stages(
 /// Execute a bounded Bytes-only frame on a trusted standalone Mach-O.
 #[cfg(target_os = "macos")]
 pub(crate) fn call_standalone(path: &Path, scratch: &Scratch, frame: &[u8]) -> R<Vec<u8>> {
-    call_standalone_with_input(path, scratch, Stdio::piped(), Some(frame))
+    call_standalone_with_input(path, scratch, Stdio::piped(), Some(frame), None)
 }
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -903,14 +903,52 @@ pub(crate) fn compile_standalone_source_file(
     }
     // The native filter bounds bytes it reads even if the file grows after open.
     // The native lexer validates UTF-8 before a checked package can be produced.
-    call_standalone_with_input(path, scratch, Stdio::from(input), None)
+    call_standalone_with_input(path, scratch, Stdio::from(input), None, None)
+}
+
+// Match the ABI prologue of our trusted ARM64 Mach-O filter, not the
+// accompanying emitter version: older compilers and newer emitters can mix.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub(crate) fn standalone_supports_source_path(path: &Path) -> R<bool> {
+    use std::io::{Seek, SeekFrom};
+    const PATH_PROLOGUE: [u8; 16] = [
+        0x1b, 0x00, 0x80, 0xd2, 0xe9, 0x03, 0x00, 0x2a,
+        0x3f, 0x05, 0x00, 0x71, 0x80, 0x02, 0x00, 0x54,
+    ];
+    let mut executable = fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut magic = [0; 8];
+    if let Err(error) = executable.read_exact(&mut magic) {
+        return if error.kind() == std::io::ErrorKind::UnexpectedEof { Ok(false) }
+            else { Err(error.to_string()) };
+    }
+    if magic != [0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0, 0, 1] { return Ok(false); }
+    executable.seek(SeekFrom::Start(1024)).map_err(|e| e.to_string())?;
+    let mut found = [0; PATH_PROLOGUE.len()];
+    match executable.read_exact(&mut found) {
+        Ok(()) => Ok(found == PATH_PROLOGUE),
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub(crate) fn compile_standalone_source_path(
+    path: &Path, scratch: &Scratch, source: &Path,
+) -> R<Vec<u8>> {
+    // The compiler runs in a fresh scratch directory, not the caller's cwd.
+    let source = std::path::absolute(source).map_err(|e| e.to_string())?;
+    call_standalone_with_input(path, scratch, Stdio::null(), None, Some(&source))
+        .map_err(|e| format!("{}: {e}", source.display()))
 }
 
 fn call_standalone_with_input(
     path: &Path, scratch: &Scratch, stdin: Stdio, frame: Option<&[u8]>,
+    source_path: Option<&Path>,
 ) -> R<Vec<u8>> {
     const MAX_OUTPUT: usize = 65536;
-    let mut child = Command::new(path)
+    let mut command = Command::new(path);
+    if let Some(source) = source_path { command.arg(source); }
+    let mut child = command
         .env_clear()
         .current_dir(&scratch.0)
         .stdin(stdin)
@@ -959,6 +997,27 @@ fn call_standalone_with_input(
         if let Some(sent) = sent { sent.map_err(|e| format!("standalone input: {e}"))?; }
         Ok(result)
     })
+}
+
+#[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
+#[test]
+fn standalone_path_capability_matches_generated_wrapper() -> R<()> {
+    let dir = Scratch::new(&std::env::temp_dir())?;
+    let code = [0xf900001fu32, 0x52800000, 0xd65f03c0]
+        .into_iter().flat_map(u32::to_le_bytes).collect();
+    let image = native_image::encode(&[Entry {
+        arity: 1, result: 2, types: [2, 0, 0, 0, 0, 0, 0, 0], code,
+    }])?;
+    let path = dir.0.join("native-filter");
+    let mut executable = crate::macho_exit::from_image(&image)?;
+    fs::write(&path, &executable).map_err(|e| e.to_string())?;
+    assert!(standalone_supports_source_path(&path)?);
+    executable[1024] ^= 1;
+    fs::write(&path, &executable).map_err(|e| e.to_string())?;
+    assert!(!standalone_supports_source_path(&path)?);
+    fs::write(&path, &executable[..12]).map_err(|e| e.to_string())?;
+    assert!(!standalone_supports_source_path(&path)?);
+    Ok(())
 }
 
 #[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]

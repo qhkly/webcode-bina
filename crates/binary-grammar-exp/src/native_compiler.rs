@@ -1546,7 +1546,7 @@ impl StandaloneEmitter {
     }
 
     pub(crate) fn emit(&mut self, package: &[u8], name: &str, compiler_arena: bool) -> R<Vec<u8>> {
-        self.emit_with_signature(package, name, compiler_arena, false)
+        self.emit_with_signature(package, name, compiler_arena, false, None)
             .map(|(code, _)| code)
     }
 
@@ -1572,12 +1572,19 @@ impl StandaloneEmitter {
     }
 
     pub(crate) fn emit_executable(&mut self, package: &[u8], name: &str) -> R<Vec<u8>> {
-        let (code, arity) = self.emit_with_signature(package, name, true, true)?;
+        self.emit_linked_executable(package, name, None)
+    }
+
+    pub(crate) fn emit_linked_executable(
+        &mut self, package: &[u8], name: &str, source: Option<&Path>,
+    ) -> R<Vec<u8>> {
+        let (code, arity) = self.emit_with_signature(package, name, true, true, source)?;
         self.package_executable(code, arity)
     }
 
     fn emit_with_signature(
         &mut self, package: &[u8], name: &str, compiler_arena: bool, executable: bool,
+        source: Option<&Path>,
     ) -> R<(Vec<u8>, u8)> {
         let stage_abi = native_stage_abi(&self.path)?;
         let required_abi = if package.len() > 65_534 { 6 } else { 5 };
@@ -1597,8 +1604,25 @@ impl StandaloneEmitter {
             let function_scope=native_scope && self.invoke([22,0,0], &[&[], &[9]])?==[9];
             let typed_scope=function_scope && self.invoke([22,0,0], &[&[], &[12]])?==[12];
             let native_return = native_ranges && self.invoke([22,0,0], &[&[0;9], &[13], &[0]])?==[1];
+            let linked_path = if native_header && stage_abi >= 11 {
+                source.map(std::path::absolute).transpose().map_err(|e| e.to_string())?
+            } else { None };
             let scan = |window: &[u8], mode: u8, extra: &[u8]| {
-                if mode==3 && !native_header {return Ok(Vec::new());}
+                if mode==3 {
+                    if !native_header {return Ok(Vec::new());}
+                    if let Some(path) = &linked_path {
+                        // Offset zero, then the existing Bina directory-scan mode.
+                        let request = [0,0,0,0,0,0,0,0,3];
+                        let directory = call_standalone_with_limited_output(
+                            &self.path, &self.scratch, Stdio::piped(), Some(&request),
+                            &[std::ffi::OsStr::new("scan-linked-window"), path.as_os_str()], 3,
+                        ).map_err(|e|format!("scan linked file directory: {e}"))?;
+                        if directory.len()!=3 || directory[0]!=3 {
+                            return Err("invalid native linked file directory".into());
+                        }
+                        return Ok(directory);
+                    }
+                }
                 if mode==8 && !native_scope {return Ok(vec![2]);}
                 if mode==10 && !function_scope {return Ok(Vec::new());}
                 let request=if mode==2 && checked_calls {5}

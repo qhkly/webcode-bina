@@ -2357,8 +2357,10 @@ mode byte: 3 for the directory boundary, or 2 for complete expression ends
 in the current window. The emitter opens the regular file, seeks, and reads
 at most 65,533 bytes before calling the existing Bina scanner. Output matches
 the corresponding in-memory scan; a body-window reply of just byte 2 means
-no complete expression fits. This entry does not choose the next window,
-validate the full program, or replace the current oversized emit adapter.
+no complete expression fits. For a private staged oversized package, the
+rebuild worker uses this entry for the directory boundary on ABI 11 or later
+and fails if that scan is invalid. The worker still validates the full
+program, scans checked body windows, and streams the emission frame.
 
 The next native stage ABI also accepts oversized linked input for
 `emit-machine`. The checked adapter indexes the original IR once and

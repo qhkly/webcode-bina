@@ -1458,7 +1458,7 @@ pub fn apply_standalone_rebuild_phase(
                         fs::File::open(&unit_file).and_then(|f| f.take(MAX_UNIT + 1).read_to_end(&mut unit))
                             .map_err(|e| e.to_string())?;
                         if unit.len() as u64 > MAX_UNIT { return Err("linked unit exceeds size limit".into()); }
-                        emitter.emit_executable(&unit, entry)?
+                        emitter.emit_linked_executable(&unit, entry, Some(&unit_file))?
                     }
                 };
                 if native_compiler::standalone_output_abi(&previous)? >= 1 {

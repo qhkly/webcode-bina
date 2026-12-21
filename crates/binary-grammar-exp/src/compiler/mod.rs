@@ -996,17 +996,41 @@ fn native_body_windows(
     Ok(ranges)
 }
 
-pub(crate) fn arm64_emission_frame(
-    package: &[u8], name: &str, arena: bool,
+pub(crate) struct Arm64EmissionFrame<'a> {
+    header: [u8; 8],
+    name: &'a str,
+    package: &'a [u8],
+    header_end: usize,
+    root: std::ops::Range<usize>,
+    bodies: Vec<std::ops::Range<usize>>,
+}
+
+impl Arm64EmissionFrame<'_> {
+    pub(crate) fn write_to(&self, mut pipe: impl std::io::Write) -> std::io::Result<()> {
+        pipe.write_all(&self.header)?;
+        pipe.write_all(self.name.as_bytes())?;
+        pipe.write_all(&self.package[..self.header_end])?;
+        pipe.write_all(&self.package[self.root.clone()])?;
+        for body in &self.bodies {
+            pipe.write_all(&(body.len() as u32).to_le_bytes())?;
+            pipe.write_all(&self.package[body.clone()])?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn arm64_emission_frame<'a>(
+    package: &'a [u8], name: &'a str, arena: bool,
     scanner: Option<&dyn Fn(&[u8],u8,&[u8]) -> R<Vec<u8>>>,
-) -> R<Vec<u8>> {
+) -> R<Arm64EmissionFrame<'a>> {
     if name.is_empty() || name.len() > 128 { return Err("invalid native export name".into()); }
-    let mut frame = Vec::new();
+    let mut header=[0;8];
+    header[4]=name.len() as u8;
+    header[5]=u8::from(arena);
     if package.len() <= 65_534 {
-        frame.extend_from_slice(&(package.len() as u32).to_le_bytes());
-        frame.extend_from_slice(&[name.len() as u8, u8::from(arena), 0, 0]);
-        frame.extend_from_slice(name.as_bytes());
-        frame.extend_from_slice(package);
+        header[..4].copy_from_slice(&(package.len() as u32).to_le_bytes());
+        Ok(Arm64EmissionFrame { header, name, package, header_end: package.len(),
+            root: 0..0, bodies: Vec::new() })
     } else {
         let (count,ranges,returns)=if let Some(scan)=scanner {
             let profile=scan(&package[..65_534],3,&[])?;
@@ -1068,18 +1092,12 @@ pub(crate) fn arm64_emission_frame(
                 if !left.is_empty() {return Err("trailing native parameter table".into());}
             }
         }
-        frame.extend_from_slice(&(root_len as u32).to_le_bytes());
-        frame.extend_from_slice(&[name.len() as u8, u8::from(arena)]);
-        frame.extend_from_slice(&(count as u16).to_le_bytes());
-        frame.extend_from_slice(name.as_bytes());
-        frame.extend_from_slice(&package[..header_end]);
-        frame.extend_from_slice(&package[main]);
-        for range in &ranges[..count] {
-            frame.extend_from_slice(&(range.len() as u32).to_le_bytes());
-            frame.extend_from_slice(&package[range.clone()]);
-        }
+        header[..4].copy_from_slice(&(root_len as u32).to_le_bytes());
+        header[6..].copy_from_slice(&(count as u16).to_le_bytes());
+        let mut bodies=ranges;
+        bodies.pop();
+        Ok(Arm64EmissionFrame { header, name, package, header_end, root: main, bodies })
     }
-    Ok(frame)
 }
 
 pub(crate) fn emit_arm64_export_dispatch(package:&[u8],name:&str,general:bool,compiler_arena:bool,invoke:&mut dyn FnMut(&str,&[Val])->R<Val>)->R<Vec<u8>> {
@@ -1218,9 +1236,36 @@ fn oversized_native_frame_requires_return_check_for_every_function() {
         let frame=arm64_emission_frame(&package,"first",true,Some(&scan));
         assert_eq!(seen.get(),2);
         if reject_second {
-            assert_eq!(frame.unwrap_err(),"native emitter rejected function return type");
+            assert_eq!(frame.err().as_deref(),Some("native emitter rejected function return type"));
         }else{
-            assert!(frame.is_ok(),"{:?}",frame.err());
+            let mut streamed=Vec::new();
+            frame.unwrap().write_to(&mut streamed).unwrap();
+            let root=bodies.last().unwrap().clone();
+            let header_end=bodies[0].start;
+            let mut legacy=((header_end+root.len()) as u32).to_le_bytes().to_vec();
+            legacy.extend_from_slice(&[5,1,2,0]);
+            legacy.extend_from_slice(b"first");
+            legacy.extend_from_slice(&package[..header_end]);
+            legacy.extend_from_slice(&package[root]);
+            for body in &bodies[..2] {
+                legacy.extend_from_slice(&(body.len() as u32).to_le_bytes());
+                legacy.extend_from_slice(&package[body.clone()]);
+            }
+            assert_eq!(streamed,legacy);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn ordinary_native_frame_preserves_wire_bytes() {
+    let package=compile_package(&check_source("pub fn go()->Int{0} fn main()->Int{0}").unwrap()).unwrap();
+    let frame=arm64_emission_frame(&package,"go",false,None).unwrap();
+    let mut actual=Vec::new();
+    frame.write_to(&mut actual).unwrap();
+    let mut expected=(package.len() as u32).to_le_bytes().to_vec();
+    expected.extend_from_slice(&[2,0,0,0]);
+    expected.extend_from_slice(b"go");
+    expected.extend(package);
+    assert_eq!(actual,expected);
 }

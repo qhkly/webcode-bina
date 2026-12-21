@@ -1047,6 +1047,15 @@ fn call_standalone_with_limited_output(
     path: &Path, scratch: &Scratch, stdin: Stdio, frame: Option<&[u8]>,
     args: &[&std::ffi::OsStr], max_output: usize,
 ) -> R<Vec<u8>> {
+    let writer=frame.map(|bytes| move |pipe: &mut std::process::ChildStdin| pipe.write_all(bytes));
+    call_standalone_with_writer(path,scratch,stdin,writer,args,max_output)
+}
+
+fn call_standalone_with_writer(
+    path: &Path, scratch: &Scratch, stdin: Stdio,
+    writer: Option<impl FnOnce(&mut std::process::ChildStdin) -> std::io::Result<()> + Send>,
+    args: &[&std::ffi::OsStr], max_output: usize,
+) -> R<Vec<u8>> {
     let mut command = Command::new(path);
     command.args(args);
     let mut child = command
@@ -1063,14 +1072,14 @@ fn call_standalone_with_limited_output(
         return Err("missing standalone output pipe".into());
     };
     std::thread::scope(|scope| {
-        let sender = if let Some(frame) = frame {
+        let sender = if let Some(writer) = writer {
             let Some(mut input) = child.stdin.take() else {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err("missing standalone input pipe".into());
             };
             // Drain output while writing: either frame can fill an OS pipe buffer.
-            let thread = std::thread::Builder::new().spawn_scoped(scope, move || input.write_all(frame));
+            let thread = std::thread::Builder::new().spawn_scoped(scope, move || writer(&mut input));
             match thread {
                 Ok(sender) => Some(sender),
                 Err(error) => {
@@ -1602,8 +1611,9 @@ impl StandaloneEmitter {
             };
             let frame = compiler::arm64_emission_frame(package, name, compiler_arena,
                 if native_ranges {Some(&scan)} else {None})?;
-            let result = call_standalone_with_limited_output(
-                &self.path, &self.scratch, Stdio::piped(), Some(&frame),
+            let result = call_standalone_with_writer(
+                &self.path, &self.scratch, Stdio::piped(),
+                Some(|pipe: &mut std::process::ChildStdin| frame.write_to(pipe)),
                 &[std::ffi::OsStr::new("emit-machine")], 524_288 + 10,
             )?;
             let sig_len = result.first().copied().unwrap_or(0) as usize;

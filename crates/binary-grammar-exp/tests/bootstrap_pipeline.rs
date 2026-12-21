@@ -471,6 +471,16 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     let mut bound = vec![2];
     bound.extend_from_slice(&bindings);
     assert_eq!(invoke([20, 0, 0], &[&repeated, &bindings]), bound);
+    assert_eq!(invoke([20, 0, 0], &[&[], &[0, 0]]), [3]);
+    let mut relocation = vec![183, 0, 10];
+    relocation.extend_from_slice(&bindings);
+    relocation.extend_from_slice(&[0; 41]);
+    relocation.push(3);
+    let mut changed = call.clone();
+    changed[1..9].copy_from_slice(&3u64.to_le_bytes());
+    assert_eq!(invoke([7, 0, 0], &[&call, &relocation]), changed);
+    *relocation.last_mut().unwrap()=0;
+    assert!(invoke([7, 0, 0], &[&call, &relocation]).is_empty());
     bindings[0] = 7;
     assert!(invoke([20, 0, 0], &[&repeated, &bindings]).is_empty());
     let phase_plan = [2, 4, 1, 3];

@@ -1,6 +1,7 @@
 import symbols.resolve_symbols(table:Bytes,keys:Bytes)->Bytes;
 import symbols.resolve_symbol(table:Bytes,key:Bytes)->Bytes;
 import symbols.bind_calls(raw:Bytes,table:Bytes)->Bytes;
+import symbols.relocation_map(frame:Bytes)->Bytes;
 import ranges.package_ranges(p:Bytes,mode:Bytes)->Bytes;
 import output.export_symbols(p:Bytes)->Bytes;
 import output.call_targets(b:Bytes)->Bytes;
@@ -178,7 +179,7 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
             }else{
             if k==22 {ranges.package_ranges(a,b)}else{
             if k==21 {output.export_symbols(a)}else{
-            if k==20 {if byte_len(b)==0 {output.call_targets(a)}else{symbols.bind_calls(output.call_targets(a),b)}}else{
+            if k==20 {if b==bytes(0x0000) {bytes(0x03)}else{if byte_len(b)==0 {output.call_targets(a)}else{symbols.bind_calls(output.call_targets(a),b)}}}else{
             if k==19 {output.import_aliases(a)}else{
             if k==18 {image_page(a,b)}else{
             if k==23 {checked_page(a,b)}else{
@@ -193,7 +194,12 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
             if k==10 {if byte_len(b)>0 && byte_at(b,0)==0 {symbols.resolve_symbols(a,b)}else{symbols.resolve_symbol(a,b)}}else{
             if k==8 {allocate(a,b)}else{
             if k==9 {reachable(a,b)}else{
-            if k==7 {relocate(a,b)}else{
+            if k==7 {
+                if (while n:Int=byte_len(b);n>=16{n-16})==0 {relocate(a,b)}else{
+                    let mapping:Bytes=symbols.relocation_map(b);
+                    if byte_len(mapping)==0 {bytes(0x)}else{relocate(a,byte_slice(mapping,1,byte_len(mapping)))}
+                }
+            }else{
             bytes(0x)
     }
     }

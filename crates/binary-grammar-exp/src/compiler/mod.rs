@@ -585,14 +585,33 @@ pub(crate) fn link_encoded_unit(
             return Err("invalid native raw identity allocation".into());
         }
     }
+    let native_renumber=native_calls && op(policy,20,&[],&[0,0])?==[3];
+    let mut final_ids=vec![0u8;ids.len()];
+    if native_renumber {
+        for (key,id) in &selected {final_ids[usize::from(ids[key])-1]=*id as u8;}
+    }
     let mut bodies=Vec::new();
     for key in selected.keys() {
         let (_,body)=functions[key];
+        let targets=&calls[key];
         let mut map=Vec::new();
-        for (old,to) in &calls[key] {
-            let new=selected.get(to).ok_or("raw closure incomplete")?;
-            map.extend_from_slice(&old.to_le_bytes());
-            map.extend_from_slice(&new.to_le_bytes());
+        if native_renumber && targets.len()<=4096 {
+            map.push(183);
+            map.extend_from_slice(&((10*targets.len()) as u16).to_be_bytes());
+            for (old,to) in targets {
+                map.extend_from_slice(&old.to_le_bytes());
+                map.extend_from_slice(&ids[to].to_be_bytes());
+            }
+            map.extend_from_slice(&final_ids);
+            // Legacy relocation pairs are always a multiple of sixteen bytes.
+            // Pad the dense table by one unused slot if the new frame would collide.
+            if map.len()%16==0 {map.push(0);}
+        }else{
+            for (old,to) in targets {
+                let new=selected.get(to).ok_or("raw closure incomplete")?;
+                map.extend_from_slice(&old.to_le_bytes());
+                map.extend_from_slice(&new.to_le_bytes());
+            }
         }
         let relocated=op(policy,7,body,&map)?;
         if relocated.len()!=body.len() {return Err("raw body relocation failed".into());}

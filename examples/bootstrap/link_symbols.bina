@@ -69,4 +69,23 @@ pub fn bind_calls(raw:Bytes,table:Bytes)->Bytes {
         }
     }
 }
+pub fn relocation_map(frame:Bytes)->Bytes {
+    if byte_len(frame)<3 || byte_at(frame,0)!=183 {bytes(0x)}else{
+        let last:Int=3+be16(frame,1);
+        if last>byte_len(frame) {bytes(0x)}else{
+            let out:Bytes=while st:Bytes=bytes(0x0003);byte_len(st)>=2 && be16(st,0)<last{
+                let pos:Int=be16(st,0);
+                if pos+10>last {bytes(0x)}else{
+                    let target:Int=be16(frame,pos+8);
+                    let slot:Int=last+target-1;
+                    if target==0 || slot>=byte_len(frame) || byte_at(frame,slot)==0 {bytes(0x)}else{
+                        let pair:Bytes=byte_concat(byte_slice(frame,pos,pos+8),byte_concat(byte_slice(frame,slot,slot+1),bytes(0x00000000000000)));
+                        byte_concat(word(pos+10),byte_concat(byte_slice(st,2,byte_len(st)),pair))
+                    }
+                }
+            };
+            if byte_len(out)>=2 && be16(out,0)==last {byte_concat(bytes(0x01),byte_slice(out,2,byte_len(out)))}else{bytes(0x)}
+        }
+    }
+}
 fn main()->Int{0}

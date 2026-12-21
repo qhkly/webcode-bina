@@ -518,6 +518,18 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     assert_eq!(invoke([22,0,0], &[&nested,&[5],&nested_sigs]), [2,0,22]);
     nested_sigs[11]=0;
     assert_eq!(invoke([22,0,0], &[&nested,&[5],&nested_sigs]), [2]);
+    let mut bad_add=vec![5,0,1,0];
+    bad_add.extend_from_slice(&literal);
+    assert_eq!(invoke([22,0,0], &[&bad_add,&[5],&[4]]), [2]);
+    let mut good_add=vec![5,0];
+    good_add.extend_from_slice(&literal);
+    good_add.extend_from_slice(&literal);
+    assert_eq!(invoke([22,0,0], &[&good_add,&[5],&[4]]), [2,0,20]);
+    let mut bad_branch=vec![6];
+    bad_branch.extend_from_slice(&literal);
+    bad_branch.extend_from_slice(&literal);
+    bad_branch.extend_from_slice(&literal);
+    assert_eq!(invoke([22,0,0], &[&bad_branch,&[5],&[4]]), [2]);
     let mut repeated = vec![5, 0];
     repeated.extend_from_slice(&call);
     repeated.extend_from_slice(&call);

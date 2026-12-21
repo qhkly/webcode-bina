@@ -1,3 +1,4 @@
+import rules.type_rule(rule:Int,actual:Bytes,expected:Bytes)->Bool;
 import output.le32(b:Bytes,i:Int)->Int;
 import output.be16(b:Bytes,i:Int)->Int;
 import output.word(n:Int)->Bytes;
@@ -17,7 +18,12 @@ fn argument_end(p:Bytes,start:Int)->Bytes {
 fn argument_type(p:Bytes,pos:Int)->Int {
     let tag:Int=byte_at(p,pos);
     if tag==0 || tag==8 {0}else{if tag==1 {1}else{if tag==7 || tag==10 {2}else{
-        if (tag==2 || tag==3) && pos+10<=byte_len(p) {byte_at(p,pos+9)}else{255}
+        if (tag==2 || tag==3) && pos+10<=byte_len(p) {byte_at(p,pos+9)}else{
+            if tag==5 && pos+2<=byte_len(p) {
+                let op:Int=byte_at(p,pos+1);
+                if op<3 || op==11 {0}else{if op<=10 {1}else{if op<=13 {2}else{255}}}
+            }else{255}
+        }
     }}}
 }
 fn check_arguments(p:Bytes,start:Int,types:Bytes)->Bool {
@@ -47,10 +53,31 @@ fn checked_call(p:Bytes,i:Int,table:Bytes)->Bool {
         }
     }
 }
+fn checked_operator(p:Bytes,pos:Int)->Bool {
+    let tag:Int=byte_at(p,pos);
+    if tag==5 {
+        let op:Int=byte_at(p,pos+1);
+        if op>13 {false}else{
+            let left:Int=argument_type(p,pos+2);
+            let end:Bytes=argument_end(p,pos+2);
+            if byte_len(end)!=2 || output.be16(end,0)>=byte_len(p) {true}else{
+                let right:Int=argument_type(p,output.be16(end,0));
+                if left==255 || right==255 {true}else{
+                    rules.type_rule(op+5,byte_push(byte_push(bytes(0x),left),right),bytes(0x))
+                }
+            }
+        }
+    }else{
+        if (tag==6 || tag==8) && pos+1<byte_len(p) {
+            let ty:Int=argument_type(p,pos+1);
+            ty==255 || ty==if tag==6 {1}else{2}
+        }else{true}
+    }
+}
 fn expression_end(p:Bytes,start:Int,table:Bytes)->Bytes {
     let r:Bytes=while r:Bytes=byte_concat(output.word(start),bytes(0x0001));byte_len(r)==4 && output.be16(r,2)>0 && output.be16(r,0)<byte_len(p){
         let next:Bytes=output.target_record(p,output.be16(r,0));
-        if byte_len(next)<3 || checked_call(p,output.be16(r,0),table)==false {bytes(0x)}else{
+        if byte_len(next)<3 || (byte_len(table)>0 && checked_operator(p,output.be16(r,0))==false) || checked_call(p,output.be16(r,0),table)==false {bytes(0x)}else{
             let pending:Int=output.be16(r,2)-1+byte_at(next,2);
             if pending>65535 {bytes(0x)}else{byte_concat(byte_slice(next,0,2),output.word(pending))}
         }

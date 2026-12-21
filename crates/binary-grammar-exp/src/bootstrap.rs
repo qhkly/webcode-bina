@@ -646,7 +646,11 @@ fn link_native_controller(
             dependencies: if *alias == "window" {
                 std::collections::BTreeMap::from([("driver".into(), driver.clone())])
             } else if *alias == "ranges" {
-                std::collections::BTreeMap::from([("output".into(),"standalone_output".into())])
+                let mut deps = std::collections::BTreeMap::from([("output".into(),"standalone_output".into())]);
+                if extra_modules.iter().any(|(name,_)| *name=="rules") {
+                    deps.insert("rules".into(),"standalone_rules".into());
+                }
+                deps
             } else { Default::default() },
         });
         dependencies.insert((*alias).into(), name);
@@ -702,7 +706,7 @@ pub fn build_standalone_emitter(
         )?;
         let dispatch = compiler::load_compiled_package(&code)?;
         let mut extras = Vec::new();
-        for (alias, file) in [("output", "package_writer.bina"), ("header", "macho_header.bina"), ("sign", "macho_signature.bina"), ("hash", "sha256.bina"), ("ranges", "package_ranges.bina"), ("window", "emitter_windows.bina"), ("symbols", "link_symbols.bina")] {
+        for (alias, file) in [("output", "package_writer.bina"), ("header", "macho_header.bina"), ("sign", "macho_signature.bina"), ("hash", "sha256.bina"), ("ranges", "package_ranges.bina"), ("window", "emitter_windows.bina"), ("symbols", "link_symbols.bina"), ("rules", "type_rules.bina")] {
             if dispatch.imports().iter().any(|i| i.alias == alias) {
                 let bytes = call_standalone(
                     &fs::canonicalize(compiler_executable).map_err(|e| e.to_string())?,
@@ -840,6 +844,11 @@ fn fresh_dependencies(
     if has_module("standalone_ranges") && has_module("standalone_output") {
         if declared.insert(("standalone_ranges".into(),"output".into()),"standalone_output".into()).is_some() {
             return Err("duplicate fresh ranges output edge".into());
+        }
+    }
+    if has_module("standalone_ranges") && has_module("standalone_rules") {
+        if declared.insert(("standalone_ranges".into(),"rules".into()),"standalone_rules".into()).is_some() {
+            return Err("duplicate fresh ranges type rules edge".into());
         }
     }
     if has_module("standalone_window") {
@@ -1275,7 +1284,7 @@ fn rebuild_fresh_target(
             "native_emitter_dispatch.bina",&[
                 ("output","package_writer.bina"),("header","macho_header.bina"),
                 ("sign","macho_signature.bina"),("hash","sha256.bina"),("ranges","package_ranges.bina"),
-                ("window","emitter_windows.bina"),("symbols","link_symbols.bina"),
+                ("window","emitter_windows.bina"),("symbols","link_symbols.bina"),("rules","type_rules.bina"),
             ]),
     }
 }

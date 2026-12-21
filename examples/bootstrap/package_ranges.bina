@@ -14,6 +14,32 @@ fn expression_end(p:Bytes,start:Int)->Bytes {
     };
     if byte_len(r)==4 && output.be16(r,2)==0 {byte_slice(r,0,2)}else{bytes(0x)}
 }
+fn after_exports(p:Bytes,start:Int,ne:Int)->Bytes {
+    while ex:Bytes=byte_push(output.word(start),0);byte_len(ex)==3 && byte_at(ex,2)<ne{
+        let i:Int=output.be16(ex,0);
+        if i>=byte_len(p) {bytes(0x)}else{
+            let end:Int=i+9+byte_at(p,i);
+            if end>byte_len(p) {bytes(0x)}else{byte_push(output.word(end),byte_at(ex,2)+1)}
+        }
+    }
+}
+fn body_start(p:Bytes)->Bytes {
+    if byte_len(p)<20 || byte_len(p)>65534 || byte_slice(p,0,8)!=bytes(0x42494e4149523031) {bytes(0x)}else{
+        let nf:Int=output.le32(p,8);
+        let ni:Int=output.le32(p,12);
+        let ne:Int=output.le32(p,16);
+        if nf+ni>254 || ne>nf {bytes(0x)}else{
+            let h:Bytes=output.function_offsets(p,nf);
+            if byte_len(h)!=2+2*nf {bytes(0x)}else{
+                let pos:Bytes=output.after_imports(p,output.be16(h,0),ni);
+                if byte_len(pos)!=3 {bytes(0x)}else{
+                    let ex:Bytes=after_exports(p,output.be16(pos,0),ne);
+                    if byte_len(ex)!=3 {bytes(0x)}else{byte_concat(bytes(0x03),byte_slice(ex,0,2))}
+                }
+            }
+        }
+    }
+}
 fn function_ranges(p:Bytes)->Bytes {
     if byte_len(p)<20 || byte_len(p)>65534 || byte_slice(p,0,8)!=bytes(0x42494e4149523031) {bytes(0x)}else{
         let nf:Int=output.le32(p,8); let ni:Int=output.le32(p,12); let ne:Int=output.le32(p,16);
@@ -22,13 +48,7 @@ fn function_ranges(p:Bytes)->Bytes {
             if byte_len(h)!=2+2*nf {bytes(0x)}else{
                 let pos:Bytes=output.after_imports(p,output.be16(h,0),ni);
                 if byte_len(pos)!=3 {bytes(0x)}else{
-                    let ex:Bytes=while ex:Bytes=byte_push(byte_slice(pos,0,2),0);byte_len(ex)==3 && byte_at(ex,2)<ne{
-                        let i:Int=output.be16(ex,0);
-                        if i>=byte_len(p) {bytes(0x)}else{
-                            let end:Int=i+9+byte_at(p,i);
-                            if end>byte_len(p) {bytes(0x)}else{byte_push(output.word(end),byte_at(ex,2)+1)}
-                        }
-                    };
+                    let ex:Bytes=after_exports(p,output.be16(pos,0),ne);
                     if byte_len(ex)!=3 {bytes(0x)}else{
                         let r:Bytes=while r:Bytes=byte_concat(byte_slice(ex,0,2),bytes(0x00));byte_len(r)>=3 && byte_at(r,2)<nf{
                             let k:Int=byte_at(r,2); let start:Int=output.be16(r,0);
@@ -75,7 +95,7 @@ fn complete_expressions(p:Bytes)->Bytes {
 }
 pub fn package_ranges(p:Bytes,mode:Bytes)->Bytes {
     if byte_len(mode)==0 {function_ranges(p)}else{
-        if mode==bytes(0x01) {import_records(p)}else{if mode==bytes(0x02) {complete_expressions(p)}else{bytes(0x)}}
+        if mode==bytes(0x01) {import_records(p)}else{if mode==bytes(0x02) {complete_expressions(p)}else{if mode==bytes(0x03) {if byte_len(p)==0 {bytes(0x03)}else{body_start(p)}}else{bytes(0x)}}}
     }
 }
 fn main()->Int{0}

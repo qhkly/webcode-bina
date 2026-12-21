@@ -1549,7 +1549,14 @@ impl StandaloneEmitter {
         if stage_abi >= required_abi && self.protocol_descriptor()?.starts_with(b"BEMIT17") {
             self.check_identity()?;
             let native_ranges = package.len() > 65_534 && self.invoke([22,0,0], &[&[], &[2]]).map_err(|e|format!("probe native body scan: {e}"))? == [2];
-            let scan = |window: &[u8]| self.invoke([22,0,0], &[window, &[2]]).map_err(|e|format!("scan {} bytes for native body boundaries: {e}",window.len()));
+            let native_header = native_ranges && self.invoke([22,0,0], &[&[], &[3]])? == [3];
+            let scan = |window: &[u8], mode: u8| {
+                if mode==3 && !native_header {return Ok(Vec::new());}
+                let reply = self.invoke([22,0,0], &[window, &[mode]])
+                    .map_err(|e|format!("scan native package bytes (mode {mode}, {} bytes): {e}",window.len()))?;
+                if mode==3 && reply.is_empty() {return Err("native emitter rejected package header".into());}
+                Ok(reply)
+            };
             let frame = compiler::arm64_emission_frame(package, name, compiler_arena,
                 if native_ranges {Some(&scan)} else {None})?;
             let result = call_standalone_with_limited_output(

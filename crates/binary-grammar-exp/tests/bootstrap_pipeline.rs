@@ -460,6 +460,10 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     keys[3] = b'x';
     assert!(invoke([10, 0, 0], &[&symbols, &keys]).is_empty());
     assert_eq!(invoke([22, 0, 0], &[&[], &[2]]), [2]);
+    assert_eq!(invoke([22, 0, 0], &[&[], &[3]]), [3]);
+    let empty_tables = *b"BINAIR01\0\0\0\0\0\0\0\0\0\0\0\0";
+    assert_eq!(invoke([22, 0, 0], &[&empty_tables, &[3]]), [3,0,20]);
+    assert!(invoke([22, 0, 0], &[&empty_tables[..19], &[3]]).is_empty());
     let literal = [0,0,0,0,0,0,0,0,0];
     let mut two = literal.to_vec();
     two.extend_from_slice(&literal);

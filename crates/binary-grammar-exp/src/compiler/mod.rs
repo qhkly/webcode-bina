@@ -976,7 +976,7 @@ fn native_body_windows(
 
 pub(crate) fn arm64_emission_frame(
     package: &[u8], name: &str, arena: bool,
-    scanner: Option<&dyn Fn(&[u8]) -> R<Vec<u8>>>,
+    scanner: Option<&dyn Fn(&[u8],u8) -> R<Vec<u8>>>,
 ) -> R<Vec<u8>> {
     if name.is_empty() || name.len() > 128 { return Err("invalid native export name".into()); }
     let mut frame = Vec::new();
@@ -987,9 +987,17 @@ pub(crate) fn arm64_emission_frame(
         frame.extend_from_slice(package);
     } else {
         let (count,ranges)=if let Some(scan)=scanner {
-            let (program, start)=compiled::decode_with_body_start(package)?;
+            let profile=scan(&package[..65_534],3)?;
+            let (program,start)=if profile.is_empty() {
+                compiled::decode_with_body_start(package)?
+            }else{
+                if profile.len()!=3 || profile[0]!=3 {return Err("invalid native package header response".into());}
+                let start=usize::from(u16::from_be_bytes([profile[1],profile[2]]));
+                if !(20..65_534).contains(&start) {return Err("invalid native package header boundary".into());}
+                (compiled::decode(package)?,start)
+            };
             let (_,_,count)=arm64_export_profile(&Program(program),name,true)?;
-            (count,native_body_windows(package,start,count+1,scan)?)
+            (count,native_body_windows(package,start,count+1,&|window|scan(window,2))?)
         }else{
             let (program,ranges)=compiled::decode_with_body_ranges(package)?;
             let (_,_,count)=arm64_export_profile(&Program(program),name,true)?;

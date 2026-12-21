@@ -402,7 +402,26 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         assert!(generated.status.success(), "standalone Bina machine emission: {}", generated.status);
         assert_eq!(&generated.stdout[..3], &[2,2,2]);
         assert!(!run("emit-machine", &request(b"not_present")).status.success());
-        let code = &generated.stdout[3..];
+        let linked = root.join("native-emit-input.ir");
+        fs::write(&linked, &checked).unwrap();
+        let emit_file = |path: &Path, export: &str| Command::new(&emitter)
+            .arg("emit-machine").arg(path).arg(export).env_clear()
+            .stdin(Stdio::null()).output().unwrap();
+        let from_file = emit_file(&linked, "identity");
+        assert!(from_file.status.success(), "standalone Bina file emission: {}", from_file.status);
+        assert_eq!(from_file.stdout, generated.stdout);
+        for (path, name) in [(&linked, "not_present"), (&root, "identity"),
+                            (&root.join("does-not-exist.ir"), "identity")] {
+            let rejected = emit_file(path, name);
+            assert!(!rejected.status.success());
+            assert!(rejected.stdout.is_empty());
+        }
+        let malformed = root.join("native-emit-malformed.ir");
+        fs::write(&malformed, [0u8; 20]).unwrap();
+        assert!(!emit_file(&malformed, "identity").status.success());
+        fs::write(&malformed, vec![0u8; 65_535]).unwrap();
+        assert!(!emit_file(&malformed, "identity").status.success());
+        let code = &from_file.stdout[3..];
         let mut package = (code.len() as u32).to_le_bytes().to_vec();
         package.extend_from_slice(&1u32.to_le_bytes());
         package.extend_from_slice(code);

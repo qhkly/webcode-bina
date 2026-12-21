@@ -2320,6 +2320,15 @@ capable normal rebuild uses this path instead of iterating emitter chunks
 in Rust. Larger linked packages still use the checked per-function window
 adapter; removing that adapter and the linking work are separate tasks.
 
+On stage ABI 7, `emitter.native emit-machine <linked-package-file> <export>`
+accepts the raw contents of a regular linked-package file (at most 65,534
+bytes) without the framed stdin adapter. It emits the same signature and
+machine code as the ordinary `emit-machine` request. This is the bounded
+machine-emission interface for trusted local build artifacts, not a replacement
+for full package semantic validation or a single-command executable builder.
+The existing `package-machine` interface still packages that machine code
+separately. The framed/windowed path remains available for oversized input.
+
 The next native stage ABI also accepts oversized linked input for
 `emit-machine`. The checked adapter indexes the original IR once and
 streams the unchanged header/main and ordered length-prefixed bodies in

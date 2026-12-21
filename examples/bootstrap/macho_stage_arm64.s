@@ -14,6 +14,8 @@ _start:
   b.eq Lplan_flag_start
   cmp w0, #7
   b.eq Lplan_flag_start
+  cmp w0, #4
+  b.eq Lemit_file_flag_start
   cmp w0, #2
   b.ne Lfail
   ldr x9, [x1, #8]
@@ -24,6 +26,11 @@ _start:
   b.eq Lemit_flag_start
   adr x10, Lsession_flag
   mov x28, #1
+  b Lflag_start
+Lemit_file_flag_start:
+  mov x27, x1
+  adr x10, Lemit_machine_flag
+  mov x28, #5
   b Lflag_start
 Lemit_flag_start:
   adr x10, Lemit_machine_flag
@@ -46,7 +53,7 @@ Lflag_check:
   cbnz w12, Lflag_check
 Lsetup:
   cmp x28, #4
-  b.ne Lbase_setup
+  b.lo Lbase_setup
   sub sp, sp, #128, lsl #12
 Lbase_setup:
   sub sp, sp, #144, lsl #12
@@ -57,6 +64,8 @@ Lbase_setup:
   b.eq Lpackage
   cmp x28, #4
   b.eq Lemit_machine
+  cmp x28, #5
+  b.eq Lemit_file
   add x20, sp, #128, lsl #12
   add x20, x20, #128
   str x28, [x20, #72]
@@ -598,6 +607,77 @@ Lemit_machine:
   b.cs Lfail
   cbnz x0, Lfail
   b Lemit_prepare
+// File mode takes an ordinary raw link package and an export name.
+Lemit_file:
+  ldr x9, Larity
+  cmp x9, #5
+  b.ne Lfail
+  add x20, sp, #96, lsl #12
+  strb wzr, [x20, #133]
+  str xzr, [x20, #80]
+  mov x24, #0
+  ldr x10, [x27, #24]
+  add x9, sp, #32, lsl #12
+  add x9, x9, #32
+  mov x23, #0
+Lemit_file_name:
+  ldrb w11, [x10, x23]
+  cbz w11, Lemit_file_open
+  cmp x23, #128
+  b.hs Lfail
+  add x12, x9, #8
+  strb w11, [x12, x23]
+  add x23, x23, #1
+  b Lemit_file_name
+Lemit_file_open:
+  cbz x23, Lfail
+  str x23, [x9]
+  ldr x0, [x27, #16]
+  mov x1, #4
+  mov x2, #0
+  mov x16, #5
+  svc #0x80
+  b.cs Lfail
+  mov x27, x0
+  sub sp, sp, #160
+  mov x1, sp
+  mov x16, #339
+  svc #0x80
+  b.cs Lfail
+  ldrh w9, [sp, #4]
+  add sp, sp, #160
+  and w9, w9, #0xf000
+  cmp w9, #8, lsl #12
+  b.ne Lfail
+  add x19, sp, #16, lsl #12
+  add x19, x19, #16
+  mov x22, #0
+Lemit_file_read:
+  mov x2, #65535
+  sub x2, x2, x22
+  add x1, x19, #8
+  add x1, x1, x22
+  mov x0, x27
+  mov x16, #3
+  svc #0x80
+  b.cs Lfail
+  cbz x0, Lemit_file_end
+  add x22, x22, x0
+  cmp x22, #16, lsl #12
+  b.hs Lfail
+  mov x9, #65535
+  cmp x22, x9
+  b.eq Lfail
+  b Lemit_file_read
+Lemit_file_end:
+  cmp x22, #20
+  b.lo Lfail
+  str x22, [x19]
+  mov x0, x27
+  mov x16, #6
+  svc #0x80
+  b.cs Lfail
+  b Lemit_prepare
 Lemit_store_root:
   // Save the tables and main body in a separate read-only argument slot.
   add x0, sp, #16, lsl #12
@@ -868,7 +948,7 @@ Lemit_machine_flag:
 Lsession_flag:
   .asciz "session"
 .p2align 3
-  .ascii "BINASR06"
+  .ascii "BINASR07"
 Larity:
   .quad 0
 Lbody:

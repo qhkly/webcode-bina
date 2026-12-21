@@ -702,13 +702,16 @@ pub fn build_standalone_emitter(
         )?;
         let dispatch = compiler::load_compiled_package(&code)?;
         let mut extras = Vec::new();
-        for (alias, file) in [("output", "package_writer.bina"), ("header", "macho_header.bina"), ("sign", "macho_signature.bina"), ("hash", "sha256.bina"), ("ranges", "package_ranges.bina"), ("window", "emitter_windows.bina")] {
+        for (alias, file) in [("output", "package_writer.bina"), ("header", "macho_header.bina"), ("sign", "macho_signature.bina"), ("hash", "sha256.bina"), ("ranges", "package_ranges.bina"), ("window", "emitter_windows.bina"), ("symbols", "link_symbols.bina")] {
             if dispatch.imports().iter().any(|i| i.alias == alias) {
-                extras.push((alias, call_standalone(
+                let bytes = call_standalone(
                     &fs::canonicalize(compiler_executable).map_err(|e| e.to_string())?,
                     &scratch_dir,
                     source(&controller_source.with_file_name(file))?.as_bytes(),
-                )?));
+                ).map_err(|e| format!("compile emitter module {file}: {e}"))?;
+                compiler::load_compiled_package(&bytes)
+                    .map_err(|e| format!("invalid emitter module {file}: {e}"))?;
+                extras.push((alias, bytes));
             }
         }
         let extras: Vec<_> = extras.iter().map(|(alias, bytes)| (*alias, bytes.as_slice())).collect();
@@ -1272,7 +1275,7 @@ fn rebuild_fresh_target(
             "native_emitter_dispatch.bina",&[
                 ("output","package_writer.bina"),("header","macho_header.bina"),
                 ("sign","macho_signature.bina"),("hash","sha256.bina"),("ranges","package_ranges.bina"),
-                ("window","emitter_windows.bina"),
+                ("window","emitter_windows.bina"),("symbols","link_symbols.bina"),
             ]),
     }
 }

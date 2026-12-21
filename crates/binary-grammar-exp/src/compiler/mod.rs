@@ -466,6 +466,7 @@ pub(crate) fn link_encoded_unit(
     if functions.is_empty() || functions.len()>4096 { return Err("raw linker function budget".into()); }
     let ids:BTreeMap<_,_>=functions.keys().enumerate().map(|(i,k)|(k.clone(),i as u16+1)).collect();
     let mut imports=BTreeMap::<Key,Key>::new();
+    let mut requests=BTreeMap::<&String,Vec<(Key,Vec<u8>)>>::new();
     for (module,program) in programs {
         let records=if let Some(frame)=policy(22, &packages[module], &[1])? {
             let raw=raw_import_records(&frame)?;
@@ -476,12 +477,39 @@ pub(crate) fn link_encoded_unit(
         };
         for (id,alias,key) in records {
             let target=edges.get(&(module.clone(),alias)).ok_or("missing raw dependency")?;
-            let table=symbols.get(target).ok_or("missing raw symbol table")?;
-            let resolved=op(policy,10,table,&key)?;
-            if resolved.len()!=8 { return Err("native raw symbol resolution failed".into()); }
-            let to=(target.clone(),u64::from_le_bytes(resolved.try_into().unwrap()));
-            if !ids.contains_key(&to) {return Err("missing raw export function".into());}
-            imports.insert((module.clone(),id),to);
+            requests.entry(target).or_default().push(((module.clone(),id),key));
+        }
+    }
+    let batch = !requests.is_empty() && op(policy,10,&[],&[0])? == [1];
+    for (target, records) in requests {
+        let table=symbols.get(target).ok_or("missing raw symbol table")?;
+        // A name plus its signature is at most 163 bytes. Keep both inputs and replies bounded.
+        for chunk in records.chunks(256) {
+            let resolved=if batch {
+                let mut keys=vec![0];
+                for (_,key) in chunk {
+                    keys.push(u8::try_from(key.len()).map_err(|_|"raw symbol key too long")?);
+                    keys.extend_from_slice(key);
+                }
+                let result=op(policy,10,table,&keys)?;
+                if result.first()!=Some(&1) || result.len()!=1+8*chunk.len() {
+                    return Err("native raw batch symbol resolution failed".into());
+                }
+                result[1..].to_vec()
+            }else{
+                let mut out=Vec::with_capacity(8*chunk.len());
+                for (_,key) in chunk {
+                    let result=op(policy,10,table,key)?;
+                    if result.len()!=8 {return Err("native raw symbol resolution failed".into());}
+                    out.extend(result);
+                }
+                out
+            };
+            for ((from,_),id) in chunk.iter().zip(resolved.chunks_exact(8)) {
+                let to=(target.clone(),u64::from_le_bytes(id.try_into().unwrap()));
+                if !ids.contains_key(&to) {return Err("missing raw export function".into());}
+                imports.insert(from.clone(),to);
+            }
         }
     }
     let table=symbols.get(root).ok_or("missing raw root symbol table")?;

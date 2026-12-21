@@ -441,6 +441,24 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         r.stdout
     };
     assert_eq!(invoke([6, 0, 0], &[]), b"BEMIT17\x02\x04\x01\x03");
+    let first = [1, b'a', 1, 0];
+    let second = [1, b'b', 1, 1];
+    let mut symbols = first.to_vec();
+    symbols.extend_from_slice(&7u64.to_le_bytes());
+    symbols.extend_from_slice(&second);
+    symbols.extend_from_slice(&19u64.to_le_bytes());
+    let mut keys = vec![0, 4];
+    keys.extend_from_slice(&second);
+    keys.push(4);
+    keys.extend_from_slice(&first);
+    let mut expected = vec![1];
+    expected.extend_from_slice(&19u64.to_le_bytes());
+    expected.extend_from_slice(&7u64.to_le_bytes());
+    assert_eq!(invoke([10, 0, 0], &[&[], &[0]]), [1]);
+    assert_eq!(invoke([10, 0, 0], &[&symbols, &keys]), expected);
+    assert!(invoke([10, 0, 0], &[&symbols, &keys[..keys.len()-1]]).is_empty());
+    keys[3] = b'x';
+    assert!(invoke([10, 0, 0], &[&symbols, &keys]).is_empty());
     let phase_plan = [2, 4, 1, 3];
     for (i, step) in phase_plan.iter().enumerate() {
         assert_eq!(invoke([6, 1, 0], &[&phase_plan[..i]]), [*step]);

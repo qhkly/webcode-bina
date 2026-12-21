@@ -1,0 +1,47 @@
+fn word(n:Int)->Bytes {
+    let hi:Int=while q:Int=0;(q+1)*256<=n{q+1};
+    byte_push(byte_push(bytes(0x),hi),n-hi*256)
+}
+fn be16(b:Bytes,i:Int)->Int {byte_at(b,i)*256+byte_at(b,i+1)}
+
+pub fn resolve_symbol(table:Bytes,key:Bytes)->Bytes {
+    if byte_len(table)>65534 || byte_len(key)<4 {bytes(0x)}else{
+        let r:Bytes=while st:Bytes=bytes(0x0000);byte_len(st)>=2 && be16(st,0)<byte_len(table){
+            let i:Int=be16(st,0);
+            let n:Int=byte_at(table,i);
+            let j:Int=i+1+n;
+            if n==0 || n>128 || j>=byte_len(table) {bytes(0x)}else{
+                let m:Int=byte_at(table,j);
+                let end:Int=j+1+m;
+                if m==0 || m>33 || end+8>byte_len(table) {bytes(0x)}else{
+                    let found:Bool=byte_slice(table,i,end)==key;
+                    if found && byte_len(st)!=2 {bytes(0x)}else{
+                        byte_concat(word(end+8),if found {byte_slice(table,end,end+8)}else{byte_slice(st,2,byte_len(st))})
+                    }
+                }
+            }
+        };
+        if byte_len(r)==10 && be16(r,0)==byte_len(table) {byte_slice(r,2,10)}else{bytes(0x)}
+    }
+}
+
+pub fn resolve_symbols(table:Bytes,keys:Bytes)->Bytes {
+    if byte_len(keys)==1 {bytes(0x01)}else{
+        let r:Bytes=while st:Bytes=bytes(0x0001);byte_len(st)>=2 && be16(st,0)<byte_len(keys){
+            let i:Int=be16(st,0);
+            let n:Int=byte_at(keys,i);
+            let end:Int=i+1+n;
+            if n<4 || end>byte_len(keys) {bytes(0x)}else{
+                let hit:Bytes=resolve_symbol(table,byte_slice(keys,i+1,end));
+                if byte_len(hit)!=8 {bytes(0x)}else{
+                    byte_concat(word(end),byte_concat(byte_slice(st,2,byte_len(st)),hit))
+                }
+            }
+        };
+        if byte_len(r)>=2 && be16(r,0)==byte_len(keys) {
+            byte_concat(bytes(0x01),byte_slice(r,2,byte_len(r)))
+        }else{bytes(0x)}
+    }
+}
+
+fn main()->Int{0}

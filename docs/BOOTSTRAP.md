@@ -2367,6 +2367,11 @@ then the table. It uses the same Bina call/signature checks as the earlier
 in-memory scanner. Rust still chooses window offsets and sizes and
 performs full semantic validation.
 
+The linker writes a Bina-generated function directory directly into the
+linked output after the package counts. It does not send the completed
+directory back through the record writer as a raw byte record. Older
+linkers still use the existing per-record path.
+
 Stage ABI 13 adds `emit-machine-windows <linked-package-file>`. Its input
 keeps the existing root and export frame, then carries the first body
 offset and the ordered body lengths instead of the body contents. The

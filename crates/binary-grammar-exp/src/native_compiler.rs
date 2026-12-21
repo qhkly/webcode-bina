@@ -1224,13 +1224,17 @@ impl Drop for ResidentStage {
 fn supports_resident_stage(path: &Path) -> R<bool> {
     use std::io::{Seek, SeekFrom};
     let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
-    file.seek(SeekFrom::Start(1480)).map_err(|e| e.to_string())?;
-    let mut marker = [0; 8];
-    match file.read_exact(&mut marker) {
-        Ok(()) => Ok(&marker == b"BINASR01"),
-        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
-        Err(error) => Err(error.to_string()),
+    for (offset, expected) in [(1920, b"BINASR02"), (1480, b"BINASR01")] {
+        file.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+        let mut marker = [0; 8];
+        match file.read_exact(&mut marker) {
+            Ok(()) if &marker == expected => return Ok(true),
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => (),
+            Err(error) => return Err(error.to_string()),
+        }
     }
+    Ok(false)
 }
 
 #[cfg(target_os = "macos")]
@@ -1398,6 +1402,7 @@ impl StandaloneEmitter {
             (1, 2012) => 2004, // Compiler with native batch compilation.
             (2..=8, 1352) => 1344, // Legacy single-request stage.
             (2..=8, 1504) => 1496, // Resident-capable stage.
+            (2..=8, 1944) => 1936, // Native phase supervisor.
             _ => return Err("invalid native executable layout".into()),
         };
         let text_size = u32::from_le_bytes(frame[..4].try_into().unwrap()) as usize;

@@ -10,20 +10,29 @@ _start:
   mov x28, #0
   cmp w0, #1
   b.eq Lsetup
+  cmp w0, #6
+  b.eq Lplan_flag_start
   cmp w0, #2
   b.ne Lfail
-  ldr x9, [x1, #8]
   adr x10, Lsession_flag
-Lsession_flag_check:
+  mov x28, #1
+  b Lflag_start
+Lplan_flag_start:
+  adr x10, Lplan_flag
+  mov x28, #2
+Lflag_start:
+  ldr x9, [x1, #8]
+Lflag_check:
   ldrb w11, [x9], #1
   ldrb w12, [x10], #1
   cmp w11, w12
   b.ne Lfail
-  cbnz w12, Lsession_flag_check
-  mov x28, #1
+  cbnz w12, Lflag_check
 Lsetup:
   sub sp, sp, #144, lsl #12
   sub sp, sp, #224
+  cmp x28, #2
+  b.eq Lplan_setup
   add x20, sp, #128, lsl #12
   add x20, x20, #128
   str x28, [x20, #72]
@@ -134,10 +143,112 @@ Lread:
   b Lread
 Lreturn:
   ret
+Lplan_setup:
+  // An emitter has five Bytes arguments. Use the unused seventh ABI
+  // slot for fixed worker argv, PID, status, and the completed-step mask.
+  ldr x9, Larity
+  cmp x9, #5
+  b.ne Lfail
+  add x20, sp, #96, lsl #12
+  ldr x9, [x1, #16]
+  adr x10, Lphase_command
+  stp x9, x10, [x20]
+  adr x9, Lphase_trust
+  ldr x10, [x1, #24]
+  stp x9, x10, [x20, #16]
+  ldr x9, [x1, #32]
+  ldr x10, [x1]
+  stp x9, x10, [x20, #32]
+  ldr x9, [x1, #40]
+  add x10, x20, #80
+  stp x9, x10, [x20, #48]
+  stp xzr, xzr, [x20, #64]
+  str xzr, [x20, #80]
+  str xzr, [x20, #96]
+  stp xzr, xzr, [sp, #16]
+  str xzr, [sp, #32]
+Lplan_next:
+  mov x9, #3
+  str x9, [sp]
+  mov w9, #0x0106
+  str w9, [sp, #8]
+  add x2, sp, #128, lsl #12
+  add x2, x2, #128
+  mov x9, sp
+  add x10, sp, #16
+  stp x9, x10, [x2]
+  add x9, sp, #32
+  stp x9, x9, [x2, #16]
+  str x9, [x2, #32]
+  add x0, x2, #80
+  mov x1, #8
+  movk x1, #1, lsl #16
+  bl Lbody
+  cbnz w0, Lfail
+  add x19, sp, #128, lsl #12
+  add x19, x19, #208
+  ldr x21, [sp, #16]
+  ldr x9, [x19]
+  cbz x9, Lplan_done
+  cmp x9, #1
+  b.ne Lfail
+  cmp x21, #4
+  b.hs Lfail
+  ldrb w22, [x19, #8]
+  sub w9, w22, #1
+  cmp w9, #3
+  b.hi Lfail
+  add x20, sp, #96, lsl #12
+  ldr x9, [x20, #96]
+  mov x10, #1
+  lsl x10, x10, x22
+  tst x9, x10
+  b.ne Lfail
+  orr x9, x9, x10
+  str x9, [x20, #96]
+  add x9, sp, #24
+  strb w22, [x9, x21]
+  add w22, w22, #48
+  strb w22, [x20, #80]
+  add x0, x20, #88
+  ldr x1, [x20]
+  mov x2, #0
+  mov x3, x20
+  add x4, x20, #72
+  mov x16, #244
+  svc #0x80
+  b.cs Lfail
+Lplan_wait:
+  ldr w0, [x20, #88]
+  add x1, x20, #92
+  mov x2, #0
+  mov x3, #0
+  mov x16, #7
+  svc #0x80
+  b.cc Lplan_child_done
+  cmp w0, #4
+  b.eq Lplan_wait
+  b Lfail
+Lplan_child_done:
+  ldr w9, [x20, #92]
+  cbnz w9, Lfail
+  add x21, x21, #1
+  str x21, [sp, #16]
+  b Lplan_next
+Lplan_done:
+  cmp x21, #4
+  b.ne Lfail
+  b Lsuccess
+Lplan_flag:
+  .asciz "rebuild-phases"
+Lphase_command:
+  .asciz "bootstrap-standalone-phase"
+Lphase_trust:
+  .asciz "--trust-native"
 Lsession_flag:
   .asciz "session"
 .p2align 3
-  .ascii "BINASR01"
+  .ascii "BINASR02"
 Larity:
   .quad 0
 Lbody:

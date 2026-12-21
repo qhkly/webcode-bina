@@ -608,22 +608,14 @@ fn oversized_linked_emitter_runs_with_function_windows() -> Result<(), String> {
     assert!(!out_of_order.status.success());
     assert!(String::from_utf8_lossy(&out_of_order.stderr).contains("missing linked unit"));
     assert!(!ready.join("emitter.native").exists());
-    let mut request = Command::new(&executable).stdin(Stdio::piped()).stdout(Stdio::piped())
-        .spawn().unwrap();
-    let mut frame = 3u64.to_le_bytes().to_vec();
-    frame.extend_from_slice(&[6, 0, 0]);
-    frame.extend_from_slice(&[0; 32]);
-    request.stdin.take().unwrap().write_all(&frame).unwrap();
-    let descriptor = request.wait_with_output().unwrap();
-    assert!(descriptor.status.success());
-    assert_eq!(&descriptor.stdout[..7], b"BEMIT17");
-    let order = &descriptor.stdout[7..];
-    assert_eq!(order.len(), 4);
-    for &code in order {
-        let out = phase(code);
-        assert!(out.status.success(), "phase {code}: {}", String::from_utf8_lossy(&out.stderr));
-    }
-    assert!(!phase(order[0]).status.success());
+    let run = |worker: &Path| Command::new(&executable)
+        .arg("rebuild-phases").arg(worker).arg(&sources).arg(&compiler).arg(&staged)
+        .stdin(Stdio::null()).output().unwrap();
+    assert!(!run(&root.join("missing-phase-worker")).status.success());
+    assert_eq!(fs::read_dir(&ready).unwrap().count(), 0);
+    let result = run(Path::new(env!("CARGO_BIN_EXE_bina")));
+    assert!(result.status.success(), "native phase supervisor: {}", String::from_utf8_lossy(&result.stderr));
+    assert!(!phase(2).status.success());
     let published = Command::new(&compiler).arg("publish-pair").arg(&ready).arg(&next)
         .stdin(Stdio::null()).output().unwrap();
     assert!(published.status.success());

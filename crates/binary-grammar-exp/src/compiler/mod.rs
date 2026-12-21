@@ -1161,6 +1161,7 @@ pub(crate) fn emit_arm64_export_dispatch(package:&[u8],name:&str,general:bool,co
             output.extend(fragments);
             Ok(output)
         }
+        Val::Bytes(code)=>Err(format!("unsupported ARM64 export prefix: prefix={}, fragments={}, limit={MAX_NATIVE_UNIT}",code.as_slice().len(),fragments.len())),
         _=>Err("unsupported ARM64 export or invalid emitter output".into())
     }
 }

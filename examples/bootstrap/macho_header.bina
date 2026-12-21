@@ -41,7 +41,7 @@ fn other(text_size:Int,sig_size:Int)->Bytes {
     byte_concat(byte_concat(dyld,version),byte_concat(entry,sig))
 }
 pub fn macho_header(code_len:Int,text_size:Int,sig_size:Int)->Bytes {
-    if code_len<48 || code_len>527520 || text_size<16384 || text_size>540672 || sig_size<1 || sig_size>16384 {
+    if code_len<48 || text_size<16384 || text_size>540672 || code_len>text_size-1024 || sig_size<1 || sig_size>16384 {
         bytes(0x)
     } else {
         let commands:Bytes=byte_concat(pagezero(),byte_concat(text_segment(code_len,text_size),byte_concat(linkedit(text_size,sig_size),other(text_size,sig_size))));

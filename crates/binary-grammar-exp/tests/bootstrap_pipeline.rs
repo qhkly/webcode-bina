@@ -760,6 +760,19 @@ esac
     assert_eq!(invoke([20, 0, 0], &[&[0,1,0,1,1], &[0, 0, 0]]), [4,0,1,0,2,3]);
     assert!(invoke([20, 0, 0], &[&[0,2,1], &[0, 0, 0]]).is_empty());
     assert!(invoke([20, 0, 0], &[&[1;255], &[0, 0, 0]]).is_empty());
+    let rows_mode = [0,0,0,0];
+    assert_eq!(invoke([20,0,0], &[&[], &rows_mode]), [5]);
+    let mut rows_input = vec![2,0,0,1,2,2];
+    rows_input.extend_from_slice(&42u64.to_le_bytes());
+    let mut rows_expected = vec![5];
+    rows_expected.extend_from_slice(&1u64.to_le_bytes());
+    rows_expected.extend_from_slice(&rows_input[1..3]);
+    rows_expected.extend_from_slice(&2u64.to_le_bytes());
+    rows_expected.extend_from_slice(&rows_input[3..]);
+    assert_eq!(invoke([20,0,0], &[&rows_input, &rows_mode]), rows_expected);
+    assert!(invoke([20,0,0], &[&rows_input[..rows_input.len()-1], &rows_mode]).is_empty());
+    assert!(invoke([20,0,0], &[&[1,0,4], &rows_mode]).is_empty());
+
     let mut relocation = vec![183, 0, 10];
     relocation.extend_from_slice(&bindings);
     relocation.extend_from_slice(&[0; 41]);

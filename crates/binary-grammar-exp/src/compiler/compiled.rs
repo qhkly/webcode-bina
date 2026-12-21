@@ -358,6 +358,22 @@ pub(super) fn write_raw_native_link<'h>(
     policy: &mut super::LinkPolicy<'_>,
 ) -> R<Vec<u8>> {
     const RAW_CHUNK: usize = 8192;
+    const ROW_MODE: &[u8] = &[0,0,0,0];
+    let functions: Vec<_> = functions.collect();
+    if functions.len()!=function_count {return Err("raw package function count mismatch".into());}
+    let tail_len: usize = functions.iter().map(|(_, tail)| tail.len()).sum();
+    let use_native_rows = (1..=254).contains(&function_count) && tail_len<=16_384
+        && functions.iter().enumerate().all(|(i,(id,_))| *id==i as u64+1)
+        && policy(20,&[],ROW_MODE)?.as_deref()==Some(&[5]);
+    let rows = if use_native_rows {
+        let mut frame=vec![function_count as u8];
+        for (_,tail) in &functions {frame.extend_from_slice(tail);}
+        let data=policy(20,&frame,ROW_MODE)?.ok_or("missing native linked function rows")?;
+        if data.len()!=1+8*function_count+tail_len || data[0]!=5 {
+            return Err("invalid native linked function rows".into());
+        }
+        Some(data)
+    }else{None};
     let mut w = BinaWriter {
         bytes: Vec::new(),
         policy: RecordPolicy::Native(policy),
@@ -366,14 +382,13 @@ pub(super) fn write_raw_native_link<'h>(
     let count = u32::try_from(function_count).map_err(|_| "IR count overflow")?;
     let counts = [count.to_be_bytes(), 0u32.to_be_bytes(), 1u32.to_be_bytes()].concat();
     w.record(0, &counts)?;
-    let mut written = 0usize;
-    for (id, tail) in functions {
-        w.id(NodeId(id))?;
-        w.record(7, tail)?;
-        written += 1;
-    }
-    if written != function_count {
-        return Err("raw package function count mismatch".into());
+    if let Some(rows)=rows {
+        for chunk in rows[1..].chunks(RAW_CHUNK) {w.record(7,chunk)?;}
+    }else{
+        for (id,tail) in functions {
+            w.id(NodeId(id))?;
+            w.record(7,tail)?;
+        }
     }
     w.name(entry)?;
     w.id(NodeId(entry_id))?;

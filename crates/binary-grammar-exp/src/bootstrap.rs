@@ -796,16 +796,13 @@ pub fn emit_with_standalone_emitter(
 // Link its explicit in-memory dependency closure directly. The installed
 // distribution path continues to enforce content-addressed package locks.
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-fn link_fresh_modules(
-    mut modules: std::collections::BTreeMap<String, compiler::Program>,
+fn fresh_dependencies(
     deps: &str,
     root: &str,
     extras: &[(&str, &str)],
-    native: Option<&mut compiler::LinkPolicy<'_>>,
-    native_aliases: Option<&std::collections::BTreeMap<String,Vec<String>>>,
-) -> R<(std::collections::BTreeMap<String, compiler::Program>,
-        std::collections::BTreeMap<(String,String),String>)> {
-    use std::collections::{BTreeMap, BTreeSet};
+    has_module: impl Fn(&str) -> bool,
+) -> R<std::collections::BTreeMap<(String,String),String>> {
+    use std::collections::BTreeMap;
     let mut declared = BTreeMap::new();
     let mut driver = None;
     for line in deps.lines() {
@@ -813,7 +810,7 @@ fn link_fresh_modules(
         match fields.as_slice() {
             ["root", "app", target] if driver.is_none() => driver = Some(*target),
             ["dep", from, alias, to] => {
-                if !modules.contains_key(*from) || !modules.contains_key(*to) ||
+                if !has_module(*from) || !has_module(*to) ||
                     declared.insert((from.to_string(), alias.to_string()), to.to_string()).is_some() {
                     return Err("invalid fresh module dependency".into());
                 }
@@ -822,17 +819,83 @@ fn link_fresh_modules(
         }
     }
     let driver = driver.ok_or("missing fresh module driver")?;
-    if !modules.contains_key(driver) { return Err("missing fresh module driver".into()); }
-    declared.insert((root.to_owned(), "driver".into()),driver.into());
+    if !has_module(driver) { return Err("missing fresh module driver".into()); }
+    if declared.insert((root.to_owned(), "driver".into()),driver.into()).is_some() {
+        return Err("duplicate fresh module driver edge".into());
+    }
     for &(alias,target) in extras {
-        if !modules.contains_key(target) ||
+        if !has_module(target) ||
             declared.insert((root.into(),alias.into()),target.into()).is_some() {
             return Err("invalid fresh controller dependency".into());
         }
     }
-    if modules.contains_key("standalone_ranges") && modules.contains_key("standalone_output") {
-        declared.insert(("standalone_ranges".into(),"output".into()),"standalone_output".into());
+    if has_module("standalone_ranges") && has_module("standalone_output") {
+        if declared.insert(("standalone_ranges".into(),"output".into()),"standalone_output".into()).is_some() {
+            return Err("duplicate fresh ranges output edge".into());
+        }
     }
+    Ok(declared)
+}
+
+// Plan source compilation from the declared graph. Bina computes which
+// modules are reachable; the host checks closure and never executes an
+// operation encoded in the manifest.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn native_source_plan(
+    names: &std::collections::BTreeSet<String>,
+    declared: &std::collections::BTreeMap<(String,String),String>,
+    root: &str,
+    policy: &mut compiler::LinkPolicy<'_>,
+) -> R<std::collections::BTreeSet<String>> {
+    use std::collections::BTreeMap;
+    if names.len() > 4096 { return Err("native source graph budget".into()); }
+    let ids: BTreeMap<_,_> = names.iter().enumerate().map(|(i,name)| (name.as_str(), (i+1) as u16)).collect();
+    let root_id = *ids.get(root).ok_or("missing native source root")?;
+    let mut edges = Vec::new();
+    for ((from,_),to) in declared {
+        let a = ids.get(from.as_str()).ok_or("unknown native source")?;
+        let b = ids.get(to.as_str()).ok_or("unknown native source dependency")?;
+        edges.extend_from_slice(&a.to_be_bytes());
+        edges.extend_from_slice(&b.to_be_bytes());
+    }
+    let request = [(names.len() as u16).to_be_bytes(),root_id.to_be_bytes()].concat();
+    let flags = policy(9,&edges,&request)?.ok_or("native source planner unavailable")?;
+    if flags.len()!=names.len() || flags[root_id as usize-1]!=1 ||
+        flags.iter().any(|&f| f>1) || flags.iter().filter(|&&f|f==1).count()>128 {
+        return Err("invalid native source plan".into());
+    }
+    let selected: std::collections::BTreeSet<_> = names.iter().zip(flags).filter(|(_,flag)|*flag==1)
+        .map(|(name,_)|name.clone()).collect();
+    if declared.iter().any(|((from,_),to)| selected.contains(from) && !selected.contains(to)) {
+        return Err("incomplete native source plan".into());
+    }
+    Ok(selected)
+}
+
+#[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
+fn link_fresh_modules(
+    modules: std::collections::BTreeMap<String, compiler::Program>,
+    deps: &str,
+    root: &str,
+    extras: &[(&str, &str)],
+    native: Option<&mut compiler::LinkPolicy<'_>>,
+    native_aliases: Option<&std::collections::BTreeMap<String,Vec<String>>>,
+) -> R<(std::collections::BTreeMap<String, compiler::Program>,
+        std::collections::BTreeMap<(String,String),String>)> {
+    let declared = fresh_dependencies(deps,root,extras,|name| modules.contains_key(name))?;
+    link_fresh_module_plan(modules,root,declared,native,native_aliases)
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn link_fresh_module_plan(
+    mut modules: std::collections::BTreeMap<String, compiler::Program>,
+    root: &str,
+    declared: std::collections::BTreeMap<(String,String),String>,
+    native: Option<&mut compiler::LinkPolicy<'_>>,
+    native_aliases: Option<&std::collections::BTreeMap<String,Vec<String>>>,
+) -> R<(std::collections::BTreeMap<String, compiler::Program>,
+        std::collections::BTreeMap<(String,String),String>)> {
+    use std::collections::{BTreeMap, BTreeSet};
     // Use the same native reachability operation as the function linker.
     // Keep the legacy traversal for older emitters.
     if let Some(policy) = native {
@@ -899,6 +962,25 @@ fn link_fresh_modules(
 mod fresh_module_tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn native_source_plan_selects_only_declared_reachable_modules() -> R<()> {
+        let names: std::collections::BTreeSet<String> = ["driver","leaf","pipeline","unused"]
+            .into_iter().map(str::to_owned).collect();
+        let deps = "root app driver\ndep driver leaf leaf\n";
+        let declared = fresh_dependencies(deps,"pipeline",&[],|name| names.contains(name))?;
+        let mut plan = |op: u8, edges:&[u8], request:&[u8]| {
+            assert_eq!(op,9);
+            assert_eq!(edges,[0,1,0,2,0,3,0,1]);
+            assert_eq!(request,[0,4,0,3]);
+            Ok(Some(vec![1,1,1,0]))
+        };
+        let selected = native_source_plan(&names,&declared,"pipeline",&mut plan)?;
+        assert_eq!(selected.into_iter().collect::<Vec<_>>(),["driver","leaf","pipeline"]);
+        let mut omitted = |_:u8,_:&[u8],_:&[u8]| Ok(Some(vec![1,0,1,0]));
+        assert!(native_source_plan(&names,&declared,"pipeline",&mut omitted).is_err());
+        Ok(())
+    }
 
     fn fixture() -> R<BTreeMap<String,compiler::Program>> {
         [
@@ -994,24 +1076,14 @@ fn rebuild_fresh_pair(
         let mut aliases = BTreeMap::new();
         let mut symbols = BTreeMap::new();
         let mut packages = BTreeMap::new();
-        let mut add = |name:String, code:&str| -> R<()> {
-            let (program,imports,exports,bytes) = compile(code).map_err(|e|format!("{name}: {e}"))?;
-            if programs.insert(name.clone(),program).is_some() { return Err("duplicate fresh module".into()); }
-            aliases.insert(name.clone(),imports);
-            symbols.insert(name.clone(),exports);
-            packages.insert(name,bytes);
-            Ok(())
-        };
-        for (name,code) in modules {
-            add(name.to_owned(),&code)?;
-        }
-        for &(alias,file) in extras {
-            let name = format!("standalone_{alias}");
-            add(name,&source(&sources.join(file))?)?;
-        }
-        add(root.into(),&source(&sources.join(filename))?)?;
         let targets: Vec<_> = extras.iter().map(|(alias,_)|(*alias,format!("standalone_{alias}"))).collect();
         let extra_edges: Vec<_> = targets.iter().map(|(alias,name)|(*alias,name.as_str())).collect();
+        let mut names: std::collections::BTreeSet<_> = modules.iter().map(|(name,_)|(*name).to_owned()).collect();
+        for (_,name) in &targets {
+            if !names.insert(name.clone()) { return Err("duplicate fresh module".into()); }
+        }
+        if !names.insert(root.into()) { return Err("duplicate fresh root".into()); }
+        let declared = fresh_dependencies(deps,root,&extra_edges,|name| names.contains(name))?;
         let mut policy = |op,a:&[u8],b:&[u8]| {
             let result = if op >= 11 && !native_writer {
                 None
@@ -1023,7 +1095,29 @@ fn rebuild_fresh_pair(
             }
             Ok(result)
         };
-        let (programs,edges) = link_fresh_modules(programs,deps,root,&extra_edges,
+        let planned = if extended {
+            native_source_plan(&names,&declared,root,&mut policy)?
+        } else {
+            names
+        };
+        let mut add = |name:String, code:&str| -> R<()> {
+            let (program,imports,exports,bytes) = compile(code).map_err(|e|format!("{name}: {e}"))?;
+            if programs.insert(name.clone(),program).is_some() { return Err("duplicate fresh module".into()); }
+            aliases.insert(name.clone(),imports);
+            symbols.insert(name.clone(),exports);
+            packages.insert(name,bytes);
+            Ok(())
+        };
+        for (name,code) in modules {
+            if planned.contains(name) { add(name.to_owned(),&code)?; }
+        }
+        for ((_,file),(_,name)) in extras.iter().zip(targets) {
+            if planned.contains(&name) { add(name,&source(&sources.join(file))?)?; }
+        }
+        add(root.into(),&source(&sources.join(filename))?)?;
+        // Verify the loaded modules' actual imports; a stale declared graph
+        // must not silently change which functions are linked into the output.
+        let (programs,edges) = link_fresh_module_plan(programs,root,declared,
             if extended { Some(&mut policy) } else { None },Some(&aliases))?;
         if raw_link {
             return compiler::link_encoded_unit(root,entry,&programs,&edges,&packages,&symbols,&mut policy,require_native_link);

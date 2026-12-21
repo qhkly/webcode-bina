@@ -2106,3 +2106,11 @@ the sequence and validates the result independently. Large raw fragments
 use bounded chunks, and the writer batches small records rather than
 starting an emitter call for every identity. This does not make the
 file/process orchestration self-hosted.
+
+Before compiling the fresh source pair, current emitters select the source
+modules reachable from each root using the same native graph policy used by
+the linker. The host checks the declared graph is closed under the returned
+selection and then verifies the compiled modules' actual imports, so an
+incomplete plan cannot silently omit a dependency. Older emitters still
+compile every listed source. This moves module selection, not file I/O or
+process execution, to Bina.

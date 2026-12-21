@@ -2283,3 +2283,11 @@ requests ends the session cleanly; malformed or truncated requests fail closed.
 The paired rebuild uses this mode when the trusted emitter carries the session
 marker. Older emitters still use one process per request. Rust still starts the
 emitter once and coordinates the other rebuild effects.
+
+The transitional `bootstrap-standalone-phase --trust-native` worker performs
+only one numbered paired-rebuild operation in a private workspace with an
+existing `ready` directory. Link operations write bounded checked packages;
+emit operations require the corresponding package and stage the resulting
+executable in `ready`. No invocation chooses the next operation or publishes
+the pair. This isolates the Rust effect worker; it does not yet replace it
+with a host-free native rebuild.

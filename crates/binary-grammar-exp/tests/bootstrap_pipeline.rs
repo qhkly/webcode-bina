@@ -596,9 +596,37 @@ fn oversized_linked_emitter_runs_with_function_windows() -> Result<(), String> {
     let next = root.join("next");
     fs::remove_dir_all(&seed).unwrap();
     fs::remove_dir_all(&emitter_seed).unwrap();
-    bootstrap::rebuild_standalone_toolchain_native_plan(
-        &sources, &compiler, &executable, &root, &next,
-    )?;
+    let staged = root.join("phase-work");
+    let ready = staged.join("ready");
+    fs::create_dir(&staged).unwrap();
+    fs::create_dir(&ready).unwrap();
+    let phase = |code: u8| Command::new(env!("CARGO_BIN_EXE_bina"))
+        .args(["bootstrap-standalone-phase", "--trust-native"])
+        .arg(&sources).arg(&compiler).arg(&executable).arg(&staged).arg(code.to_string())
+        .output().unwrap();
+    let out_of_order = phase(4);
+    assert!(!out_of_order.status.success());
+    assert!(String::from_utf8_lossy(&out_of_order.stderr).contains("missing linked unit"));
+    assert!(!ready.join("emitter.native").exists());
+    let mut request = Command::new(&executable).stdin(Stdio::piped()).stdout(Stdio::piped())
+        .spawn().unwrap();
+    let mut frame = 3u64.to_le_bytes().to_vec();
+    frame.extend_from_slice(&[6, 0, 0]);
+    frame.extend_from_slice(&[0; 32]);
+    request.stdin.take().unwrap().write_all(&frame).unwrap();
+    let descriptor = request.wait_with_output().unwrap();
+    assert!(descriptor.status.success());
+    assert_eq!(&descriptor.stdout[..7], b"BEMIT17");
+    let order = &descriptor.stdout[7..];
+    assert_eq!(order.len(), 4);
+    for &code in order {
+        let out = phase(code);
+        assert!(out.status.success(), "phase {code}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    assert!(!phase(order[0]).status.success());
+    let published = Command::new(&compiler).arg("publish-pair").arg(&ready).arg(&next)
+        .stdin(Stdio::null()).output().unwrap();
+    assert!(published.status.success());
     assert_eq!(fs::read(next.join("compiler.native")).unwrap(), fs::read(&compiler).unwrap());
     assert_eq!(fs::read(next.join("emitter.native")).unwrap(), fs::read(&executable).unwrap());
     let executable = next.join("emitter.native");

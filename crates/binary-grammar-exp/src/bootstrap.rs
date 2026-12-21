@@ -1372,6 +1372,78 @@ pub fn rebuild_standalone_toolchain_native_plan(
     rebuild_standalone_toolchain_with_policy(sources, previous_compiler, previous_emitter, scratch, output, true, true)
 }
 
+/// Apply one requested effect in a private rebuild workspace. This worker
+/// has no scheduling loop and never publishes the completed toolchain.
+pub fn apply_standalone_rebuild_phase(
+    sources: &Path,
+    previous_compiler: &Path,
+    previous_emitter: &Path,
+    workspace: &Path,
+    phase: u8,
+) -> R<()> {
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    {
+        use crate::native_compiler::{self, Scratch, StandaloneEmitter};
+        fn directory(path: &Path) -> R<()> {
+            if !path.symlink_metadata().map_err(|e| format!("{}: {e}", path.display()))?.is_dir() {
+                return Err(format!("expected a real staging directory: {}", path.display()));
+            }
+            Ok(())
+        }
+        let step = PairedStep::decode(phase)?;
+        directory(workspace)?;
+        let ready = workspace.join("ready");
+        directory(&ready)?;
+        let target = match step {
+            PairedStep::Link(target) | PairedStep::Emit(target) => target,
+        };
+        let (unit_name, file, entry) = match target {
+            PairedTarget::Compiler => ("compiler.bpk", "compiler.native", "compile_pipeline"),
+            PairedTarget::Emitter => ("emitter.bpk", "emitter.native", "emit_stage"),
+        };
+        let unit_file = workspace.join(unit_name);
+        let previous = fs::canonicalize(previous_compiler).map_err(|e| e.to_string())?;
+        let scratch = Scratch::new(workspace)?;
+        let mut emitter = StandaloneEmitter::open(previous_emitter, workspace)?;
+        match step {
+            PairedStep::Link(_) => {
+                if unit_file.symlink_metadata().is_ok() {
+                    return Err(format!("linked unit already exists: {unit_name}"));
+                }
+                let unit = rebuild_fresh_target(sources, &previous, &scratch, &emitter, true, target)?;
+                packages::write_new(&unit_file, &unit).map_err(|e| e.to_string())
+            }
+            PairedStep::Emit(_) => {
+                const MAX_UNIT: u64 = 64 * 1024 * 1024;
+                let dest = ready.join(file);
+                if dest.symlink_metadata().is_ok() {
+                    return Err(format!("staged executable already exists: {file}"));
+                }
+                let meta = unit_file.symlink_metadata()
+                    .map_err(|_| format!("missing linked unit for {file}"))?;
+                if !meta.is_file() || meta.len() > MAX_UNIT {
+                    return Err(format!("invalid linked unit for {file}"));
+                }
+                let mut unit = Vec::new();
+                fs::File::open(&unit_file).and_then(|f| f.take(MAX_UNIT + 1).read_to_end(&mut unit))
+                    .map_err(|e| e.to_string())?;
+                if unit.len() as u64 > MAX_UNIT { return Err("linked unit exceeds size limit".into()); }
+                let image = emitter.emit_executable(&unit, entry)?;
+                if native_compiler::standalone_output_abi(&previous)? >= 1 {
+                    native_compiler::write_standalone_executable(&previous, &scratch, &dest, &image)
+                } else {
+                    packages::write_new_executable(&dest, &image).map_err(|e| e.to_string())
+                }
+            }
+        }
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+    {
+        let _ = (sources, previous_compiler, previous_emitter, workspace, phase);
+        Err("standalone rebuild phases require ARM64 macOS".into())
+    }
+}
+
 // Stage on the destination filesystem. A reader sees either no directory
 // or the entire pair. Exclusive rename also protects a concurrent publisher.
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]

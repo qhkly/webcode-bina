@@ -81,6 +81,17 @@ fn cli() -> R<()> {
         binary_grammar_exp::bootstrap::rebuild_native_pipeline(Path::new(sources), Path::new(previous), Path::new(scratch), Path::new(output))?;
         return Ok(());
     }
+    if a[0] == "bootstrap-standalone-phase" {
+        let [_, trust, sources, compiler, emitter, workspace, phase] = a.as_slice() else {
+            return Err("usage: bina bootstrap-standalone-phase --trust-native <sources-dir> <compiler-native> <emitter-native> <workspace-dir> <phase:1..4>".into());
+        };
+        if trust != "--trust-native" {return Err("only trusted local executables may be run".into());}
+        let phase = phase.parse::<u8>().map_err(|_| "invalid standalone rebuild phase")?;
+        binary_grammar_exp::bootstrap::apply_standalone_rebuild_phase(
+            Path::new(sources), Path::new(compiler), Path::new(emitter), Path::new(workspace), phase,
+        )?;
+        return Ok(());
+    }
     if a[0] == "bootstrap-standalone-rebuild" {
         let mut args = a.as_slice();
         let require_native_plan = args.last().is_some_and(|arg| arg == "--require-native-plan");

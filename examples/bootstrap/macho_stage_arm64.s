@@ -20,8 +20,14 @@ _start:
   ldrb w11, [x9]
   cmp w11, #112
   b.eq Lpackage_flag_start
+  cmp w11, #101
+  b.eq Lemit_flag_start
   adr x10, Lsession_flag
   mov x28, #1
+  b Lflag_start
+Lemit_flag_start:
+  adr x10, Lemit_machine_flag
+  mov x28, #4
   b Lflag_start
 Lpackage_flag_start:
   adr x10, Lpackage_flag
@@ -39,12 +45,18 @@ Lflag_check:
   b.ne Lfail
   cbnz w12, Lflag_check
 Lsetup:
+  cmp x28, #4
+  b.ne Lbase_setup
+  sub sp, sp, #128, lsl #12
+Lbase_setup:
   sub sp, sp, #144, lsl #12
   sub sp, sp, #224
   cmp x28, #2
   b.eq Lplan_setup
   cmp x28, #3
   b.eq Lpackage
+  cmp x28, #4
+  b.eq Lemit_machine
   add x20, sp, #128, lsl #12
   add x20, x20, #128
   str x28, [x20, #72]
@@ -529,10 +541,194 @@ Lpackage_flag:
   .asciz "package-machine"
   .p2align 2
 
+// One bounded checked package and export name in; signature and machine
+// bytes out. Keep the package and per-function state in separate slots.
+Lemit_machine:
+  ldr x9, Larity
+  cmp x9, #5
+  b.ne Lfail
+  add x20, sp, #96, lsl #12
+  add x1, x20, #128
+  mov x2, #8
+  bl Lread_exact
+  ldr w22, [x20, #128]
+  ldrb w23, [x20, #132]
+  ldrb w24, [x20, #133]
+  cmp w22, #20
+  b.lo Lfail
+  mov w9, #65534
+  cmp w22, w9
+  b.hi Lfail
+  sub w9, w23, #1
+  cmp w9, #127
+  b.hi Lfail
+  cmp w24, #1
+  b.hi Lfail
+  ldrh w9, [x20, #134]
+  cbnz w9, Lfail
+  add x9, sp, #32, lsl #12
+  add x9, x9, #32
+  str x23, [x9]
+  add x1, x9, #8
+  mov x2, x23
+  bl Lread_exact
+  add x9, sp, #16, lsl #12
+  add x9, x9, #16
+  str x22, [x9]
+  add x1, x9, #8
+  mov x2, x22
+  bl Lread_exact
+  mov x0, #0
+  add x1, x20, #136
+  mov x2, #1
+  mov x16, #3
+  svc #0x80
+  b.cs Lfail
+  cbnz x0, Lfail
+  add x9, sp, #48, lsl #12
+  add x9, x9, #48
+  str xzr, [x9]
+  add x9, sp, #64, lsl #12
+  add x9, x9, #64
+  str xzr, [x9]
+  str xzr, [x20, #8]
+  str xzr, [x20, #32]
+  mov w9, #17
+  bl Lemit_call
+  cmp x21, #3
+  b.lo Lfail
+  cmp x21, #11
+  b.hi Lfail
+  ldrb w22, [x19, #8]
+  ldrb w23, [x19, #9]
+  sub w9, w22, #1
+  cmp w9, #253
+  b.hi Lfail
+  cbz w23, Lfail
+  cmp w23, w22
+  b.hi Lfail
+  str x22, [x20, #16]
+  ldrb w24, [x20, #133]
+  mov w9, #5
+  orr w9, w9, w23, lsl #8
+  orr w9, w9, w24, lsl #16
+  str w9, [x20, #24]
+  sub x23, x21, #2
+  strb w23, [x20, #144]
+  add x0, x19, #10
+  add x1, x20, #145
+  mov x2, x23
+  bl Lpack_copy
+  add x9, sp, #32, lsl #12
+  add x9, x9, #32
+  str x23, [x9]
+  add x0, x20, #145
+  add x1, x9, #8
+  mov x2, x23
+  bl Lpack_copy
+Lemit_next:
+  ldr w9, [x20, #24]
+  bl Lemit_call
+  cmp x21, #6
+  b.lo Lfail
+  ldrb w22, [x19, #8]
+  ldrb w9, [x19, #9]
+  orr w22, w9, w22, lsl #8
+  sub x23, x21, #2
+  cmp x22, x23
+  b.hs Lfail
+  sub x23, x23, x22
+  cmp x23, #4
+  b.lo Lfail
+  tst x23, #3
+  b.ne Lfail
+  ldr x24, [x20, #32]
+  add x9, x24, x23
+  cmp x9, #128, lsl #12
+  b.hi Lfail
+  ldr x27, [x20, #8]
+  ldr x10, [x20, #16]
+  cbz x22, Lemit_prefix
+  cmp x27, x10
+  b.hs Lfail
+  add x27, x27, #1
+  lsl x11, x27, #1
+  add x11, x11, #3
+  cmp x22, x11
+  b.ne Lfail
+  ldrb w11, [x19, #12]
+  cmp w11, w27
+  b.ne Lfail
+  str x27, [x20, #8]
+  str x9, [x20, #32]
+  add x11, sp, #48, lsl #12
+  add x11, x11, #48
+  str x22, [x11]
+  add x0, x19, #10
+  add x1, x11, #8
+  mov x2, x22
+  bl Lpack_copy
+  add x0, x19, #10
+  add x0, x0, x22
+  add x1, sp, #144, lsl #12
+  add x1, x1, #224
+  add x1, x1, x24
+  mov x2, x23
+  bl Lpack_copy
+  b Lemit_next
+Lemit_prefix:
+  cmp x27, x10
+  b.ne Lfail
+  ldrb w2, [x20, #144]
+  add x2, x2, #1
+  add x1, x20, #144
+  bl Lpack_write
+  add x1, x19, #10
+  mov x2, x23
+  bl Lpack_write
+  add x1, sp, #144, lsl #12
+  add x1, x1, #224
+  mov x2, x24
+  bl Lpack_write
+  b Lsuccess
+Lemit_call:
+  str x30, [x20, #56]
+  str w9, [sp, #8]
+  mov x9, #3
+  str x9, [sp]
+  add x2, sp, #128, lsl #12
+  add x2, x2, #128
+  mov x9, sp
+  add x10, sp, #16, lsl #12
+  add x10, x10, #16
+  stp x9, x10, [x2]
+  add x9, sp, #32, lsl #12
+  add x9, x9, #32
+  add x10, sp, #48, lsl #12
+  add x10, x10, #48
+  stp x9, x10, [x2, #16]
+  add x9, sp, #64, lsl #12
+  add x9, x9, #64
+  str x9, [x2, #32]
+  add x0, x2, #80
+  mov x1, #8
+  movk x1, #1, lsl #16
+  bl Lbody
+  cbnz w0, Lfail
+  add x20, sp, #96, lsl #12
+  add x19, sp, #128, lsl #12
+  add x19, x19, #208
+  ldr x21, [x19]
+  ldr x30, [x20, #56]
+  ret
+Lemit_machine_flag:
+  .asciz "emit-machine"
+  .p2align 2
+
 Lsession_flag:
   .asciz "session"
 .p2align 3
-  .ascii "BINASR04"
+  .ascii "BINASR05"
 Larity:
   .quad 0
 Lbody:

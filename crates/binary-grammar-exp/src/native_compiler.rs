@@ -1230,7 +1230,7 @@ impl Drop for ResidentStage {
 pub(crate) fn native_stage_abi(path: &Path) -> R<u8> {
     use std::io::{Seek, SeekFrom};
     let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
-    for (offset, expected, abi) in [(2976, b"BINASR04", 4), (2032, b"BINASR03", 3), (1920, b"BINASR02", 2), (1480, b"BINASR01", 1)] {
+    for (offset, expected, abi) in [(3728, b"BINASR05", 5), (2976, b"BINASR04", 4), (2032, b"BINASR03", 3), (1920, b"BINASR02", 2), (1480, b"BINASR01", 1)] {
         file.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
         let mut marker = [0; 8];
         match file.read_exact(&mut marker) {
@@ -1425,6 +1425,7 @@ impl StandaloneEmitter {
             (2..=8, 1944) => 1936, // Native phase supervisor.
             (2..=8, 2056) => 2048, // Native supervisor and atomic publication.
             (2..=8, 3000) => 2992, // Native executable packaging.
+            (2..=8, 3752) => 3744, // Native machine emission.
             _ => return Err("invalid native executable layout".into()),
         };
         let text_size = u32::from_le_bytes(frame[..4].try_into().unwrap()) as usize;
@@ -1542,6 +1543,33 @@ impl StandaloneEmitter {
     fn emit_with_signature(
         &mut self, package: &[u8], name: &str, compiler_arena: bool, executable: bool,
     ) -> R<(Vec<u8>, u8)> {
+        if package.len() <= 65_534 && native_stage_abi(&self.path)? >= 5
+            && self.protocol_descriptor()?.starts_with(b"BEMIT17")
+        {
+            self.check_identity()?;
+            if name.is_empty() || name.len() > 128 { return Err("invalid native export name".into()); }
+            let mut frame = Vec::with_capacity(8 + name.len() + package.len());
+            frame.extend_from_slice(&(package.len() as u32).to_le_bytes());
+            frame.extend_from_slice(&[name.len() as u8, u8::from(compiler_arena), 0, 0]);
+            frame.extend_from_slice(name.as_bytes());
+            frame.extend_from_slice(package);
+            let result = call_standalone_with_limited_output(
+                &self.path, &self.scratch, Stdio::piped(), Some(&frame),
+                &[std::ffi::OsStr::new("emit-machine")], 524_288 + 10,
+            )?;
+            let sig_len = result.first().copied().unwrap_or(0) as usize;
+            if !(1..=9).contains(&sig_len) || result.len() <= sig_len + 1 {
+                return Err("invalid native machine signature response".into());
+            }
+            let (signature, code) = result[1..].split_at(sig_len);
+            if signature.iter().any(|&tag| tag > 3) || code.len() < 4 ||
+                code.len() % 4 != 0 || code.len() > 524_288
+            {
+                return Err("invalid native machine emission".into());
+            }
+            let arity = if executable { executable_bytes_arity(signature)? } else { 0 };
+            return Ok((code.to_vec(), arity));
+        }
         if package.len() > 65_534 {
             let descriptor = self.protocol_descriptor()?;
             if descriptor.len() != 11 || !(descriptor.starts_with(b"BEMIT16") || descriptor.starts_with(b"BEMIT17")) {

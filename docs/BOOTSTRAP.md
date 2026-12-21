@@ -2310,3 +2310,12 @@ time, gets each standard page digest from the existing Bina operations,
 and emits the ad-hoc signature. The adapter discards replies from failed
 processes; the native phase worker still links and lowers the checked IR
 before packaging, and the existing staging rules still protect publication.
+
+The native `emit-machine` entry accepts one checked package of at most
+65,534 bytes and an export name. It asks the Bina emitter for the export's
+signature and advances its existing chunk state internally, returning the
+signature followed by complete machine code. The native entry bounds the
+returned machine code and rejects malformed or truncated requests. A
+capable normal rebuild uses this path instead of iterating emitter chunks
+in Rust. Larger linked packages still use the checked per-function window
+adapter; removing that adapter and the linking work are separate tasks.

@@ -379,6 +379,47 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         assert!(!package(8, 1, &instruction).status.success());
         assert!(!package(4, 0, &instruction).status.success());
     }
+    {
+        let run = |mode: &str, frame: &[u8]| {
+            let mut child = Command::new(&emitter).arg(mode).env_clear()
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let sent = child.stdin.take().unwrap().write_all(frame);
+            let output = child.wait_with_output().unwrap();
+            if output.status.success() { sent.unwrap(); }
+            output
+        };
+        let checked = compiler::compile_package(&compiler::check_source(
+            "pub fn identity(value:Bytes)->Bytes{value} fn main()->Int{0}",
+        )?)?;
+        let request = |name: &[u8]| {
+            let mut input=(checked.len() as u32).to_le_bytes().to_vec();
+            input.extend_from_slice(&[name.len() as u8,0,0,0]);
+            input.extend_from_slice(name);
+            input.extend_from_slice(&checked);
+            input
+        };
+        let generated = run("emit-machine", &request(b"identity"));
+        assert!(generated.status.success(), "standalone Bina machine emission: {}", generated.status);
+        assert_eq!(&generated.stdout[..3], &[2,2,2]);
+        assert!(!run("emit-machine", &request(b"not_present")).status.success());
+        let code = &generated.stdout[3..];
+        let mut package = (code.len() as u32).to_le_bytes().to_vec();
+        package.extend_from_slice(&1u32.to_le_bytes());
+        package.extend_from_slice(code);
+        let image = run("package-machine", &package);
+        assert!(image.status.success());
+        let binary = root.join("test-native-emission");
+        fs::write(&binary, image.stdout).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut child = Command::new(&binary).env_clear()
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let expected = b"native emission compiled and ran";
+        child.stdin.take().unwrap().write_all(expected).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, expected);
+    }
     // Exercise the new protocol directly, independently of the host adapter.
     let invoke = |op: [u8; 3], args: &[&[u8]]| {
         let mut child = Command::new(&emitter)

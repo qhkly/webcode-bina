@@ -1020,12 +1020,17 @@ pub(crate) fn arm64_emission_frame(
             }
             let seeds=scan(&package[..header_end],10,&[])?;
             if !seeds.is_empty() {
-                let mut left=seeds.strip_prefix(&[10]).ok_or("invalid native parameter table")?;
+                let (stride,scope_mode)=match seeds[0] {
+                    10 => (8,9),
+                    11 => (9,12),
+                    _ => return Err("invalid native parameter table".into()),
+                };
+                let mut left=&seeds[1..];
                 for range in &ranges[..count] {
                     let (&arity,ids)=left.split_first().ok_or("missing native parameters")?;
-                    let n=usize::from(arity)*8;
+                    let n=usize::from(arity)*stride;
                     let row=ids.get(..n).ok_or("truncated native parameter table")?;
-                    let checked=scan(&package[range.clone()],9,row)?;
+                    let checked=scan(&package[range.clone()],scope_mode,row)?;
                     if checked!=[1] && checked!=[2] {
                         return Err("native emitter rejected function variable scope".into());
                     }

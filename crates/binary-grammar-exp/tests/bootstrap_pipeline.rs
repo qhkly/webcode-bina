@@ -591,25 +591,30 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     self_init.extend_from_slice(&unbound);
     self_init.extend_from_slice(&literal);
     assert_eq!(verdicts(&self_init),(false,false),"local is out of scope in its initializer");
-    let function_verdicts=|id:u64| {
+    let function_verdicts=|id:u64,ty:u8| {
         let mut pkg=b"BINAIR01".to_vec();
         pkg.extend_from_slice(&1u32.to_le_bytes());
         pkg.extend_from_slice(&[0;8]);
         pkg.extend_from_slice(&19u64.to_le_bytes());
-        pkg.extend_from_slice(&[1,0,0]);
+        pkg.extend_from_slice(&[1,ty,0]);
         pkg.extend_from_slice(&id.to_le_bytes());
         let header_end=pkg.len();
         pkg.extend_from_slice(&unbound);
         pkg.extend_from_slice(&literal);
         let rust=compiler::load_compiled_package(&pkg).is_ok();
-        let seeds=invoke([22,0,0], &[&pkg[..header_end],&[10]]);
-        assert_eq!(seeds.len(),10);
-        assert_eq!(&seeds[..2],&[10,1]);
-        let native=invoke([22,0,0], &[&pkg[header_end..header_end+unbound.len()],&[9],&seeds[2..]])==[1];
+        let seeds=invoke([22,0,0], &[&pkg[..header_end],&[11]]);
+        assert_eq!(seeds.len(),11);
+        assert_eq!(&seeds[..2],&[11,1]);
+        assert_eq!(seeds[10],ty);
+        let native=invoke([22,0,0], &[&pkg[header_end..header_end+unbound.len()],&[12],&seeds[2..]])==[1];
         (rust,native)
     };
-    assert_eq!(function_verdicts(77),(true,true),"function parameter is in scope");
-    assert_eq!(function_verdicts(78),(false,false),"undefined local inside function");
+    assert_eq!(function_verdicts(77,0),(true,true),"function parameter is in scope");
+    assert_eq!(function_verdicts(78,0),(false,false),"undefined local inside function");
+    assert_eq!(function_verdicts(77,1),(false,false),"parameter type cannot be relabeled as Int");
+    let mut mistyped_local=bound_local.clone();
+    *mistyped_local.last_mut().unwrap()=1;
+    assert_eq!(verdicts(&mistyped_local),(false,false),"local type cannot be relabeled as Bool");
     let mut repeated = vec![5, 0];
     repeated.extend_from_slice(&call);
     repeated.extend_from_slice(&call);

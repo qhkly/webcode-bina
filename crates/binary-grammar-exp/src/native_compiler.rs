@@ -1560,12 +1560,14 @@ impl StandaloneEmitter {
             }else{Vec::new()};
             let native_scope=native_header && self.invoke([22,0,0], &[&[], &[8]])?==[8];
             let function_scope=native_scope && self.invoke([22,0,0], &[&[], &[9]])?==[9];
+            let typed_scope=function_scope && self.invoke([22,0,0], &[&[], &[12]])?==[12];
             let scan = |window: &[u8], mode: u8, extra: &[u8]| {
                 if mode==3 && !native_header {return Ok(Vec::new());}
                 if mode==8 && !native_scope {return Ok(vec![2]);}
                 if mode==10 && !function_scope {return Ok(Vec::new());}
-                let request=if mode==2 && checked_calls {5}else{mode};
-                let data=if mode==9 {extra}else{call_table.as_slice()};
+                let request=if mode==2 && checked_calls {5}
+                    else if mode==10 && typed_scope {11}else{mode};
+                let data=if mode==9 || mode==12 {extra}else{call_table.as_slice()};
                 let reply = self.invoke([22,0,0], &[window, &[request], data])
                     .map_err(|e|format!("scan native package bytes (mode {mode}, {} bytes): {e}",window.len()))?;
                 if (mode==3 || mode==10) && reply.is_empty() {return Err("native emitter rejected package header".into());}

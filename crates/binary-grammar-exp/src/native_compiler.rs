@@ -1558,8 +1558,10 @@ impl StandaloneEmitter {
                 }
                 table
             }else{Vec::new()};
+            let native_scope=native_header && self.invoke([22,0,0], &[&[], &[8]])?==[8];
             let scan = |window: &[u8], mode: u8| {
                 if mode==3 && !native_header {return Ok(Vec::new());}
+                if mode==8 && !native_scope {return Ok(vec![2]);}
                 let request=if mode==2 && checked_calls {5}else{mode};
                 let reply = self.invoke([22,0,0], &[window, &[request], &call_table])
                     .map_err(|e|format!("scan native package bytes (mode {mode}, {} bytes): {e}",window.len()))?;

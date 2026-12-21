@@ -99,4 +99,43 @@ pub fn check_node(p:Bytes,pos:Int,table:Bytes)->Bool {
         byte_len(node)>=3 && checked_operator(p,pos) && checked_call(p,pos,table)
     }
 }
+fn active_binding(table:Bytes,id:Bytes,pos:Int)->Bool {
+    let j:Int=while j:Int=0;j+12<=byte_len(table) && (byte_slice(table,j,j+8)!=id || pos<output.be16(table,j+8) || pos>=output.be16(table,j+10)){j+12};
+    j+12<=byte_len(table)
+}
+fn scope_binding(p:Bytes,pos:Int,env:Bytes)->Bytes {
+    let id:Bytes=byte_slice(p,pos+1,pos+9);
+    if active_binding(env,id,pos) {bytes(0x)}else{
+        let start:Bytes=argument_end(p,pos+9);
+        let end:Bytes=argument_end(p,pos);
+        if byte_len(start)!=2 || byte_len(end)!=2 || byte_len(env)>=1536 {bytes(0x02)}else{
+            byte_concat(bytes(0x01),byte_concat(env,byte_concat(id,byte_concat(start,end))))
+        }
+    }
+}
+pub fn main_scope(p:Bytes)->Bytes {
+    if byte_len(p)==0 {bytes(0x08)}else{
+        let state:Bytes=while s:Bytes=bytes(0x00000001);byte_len(s)>=4 && output.be16(s,2)>0 && output.be16(s,0)<byte_len(p){
+            let at:Int=output.be16(s,0);
+            let next:Bytes=output.target_record(p,at);
+            if byte_len(next)<3 {bytes(0x)}else{
+                let tag:Int=byte_at(p,at);
+                let env:Bytes=byte_slice(s,4,byte_len(s));
+                let checked:Bytes=if tag==4 || tag==9 {scope_binding(p,at,env)}else{
+                    if tag==2 && active_binding(env,byte_slice(p,at+1,at+9),at)==false {bytes(0x)}
+                    else{byte_concat(bytes(0x01),env)}
+                };
+                if byte_len(checked)==0 || checked==bytes(0x02) {checked}else{
+                    let pending:Int=output.be16(s,2)-1+byte_at(next,2);
+                    if pending>65535 {bytes(0x)}else{
+                        byte_concat(byte_concat(byte_slice(next,0,2),output.word(pending)),byte_slice(checked,1,byte_len(checked)))
+                    }
+                }
+            }
+        };
+        if state==bytes(0x02) {state}else{
+            if byte_len(state)>=4 && output.be16(state,0)==byte_len(p) && output.be16(state,2)==0 {bytes(0x01)}else{bytes(0x)}
+        }
+    }
+}
 fn main()->Int{0}

@@ -561,7 +561,8 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         let range=invoke([22,0,0], &[&package[20..],&[5],&table]);
         let native=range.len()==3 && range[0]==2 &&
             u16::from_be_bytes([range[1],range[2]]) as usize==body.len();
-        (rust,native)
+        let lexical=invoke([22,0,0], &[body,&[8]]);
+        (rust,native && lexical==[1])
     };
     for (name,body,accept) in [
         ("integer addition",good_add.as_slice(),true),
@@ -577,12 +578,19 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     ] {
         assert_eq!(verdicts(body),(accept,accept),"{name}: Rust and Bina verdicts");
     }
-    // A well-formed tag does not prove the referenced local exists. Keep
-    // the Rust lexical validation until the native checker closes this gap.
     let mut unbound=vec![2];
     unbound.extend_from_slice(&77u64.to_le_bytes());
     unbound.push(0);
-    assert_eq!(verdicts(&unbound),(false,true),"known native lexical-scope gap");
+    assert_eq!(verdicts(&unbound),(false,false),"unknown local at root");
+    let mut bound_local=vec![4];
+    bound_local.extend_from_slice(&77u64.to_le_bytes());
+    bound_local.extend_from_slice(&literal);
+    bound_local.extend_from_slice(&unbound);
+    assert_eq!(verdicts(&bound_local),(true,true),"introduced local");
+    let mut self_init=bound_local[..9].to_vec();
+    self_init.extend_from_slice(&unbound);
+    self_init.extend_from_slice(&literal);
+    assert_eq!(verdicts(&self_init),(false,false),"local is out of scope in its initializer");
     let mut repeated = vec![5, 0];
     repeated.extend_from_slice(&call);
     repeated.extend_from_slice(&call);

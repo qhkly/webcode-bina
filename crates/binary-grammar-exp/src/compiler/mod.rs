@@ -1011,6 +1011,14 @@ pub(crate) fn arm64_emission_frame(
         {
             return Err("ARM64 body window exceeds its input budget".into());
         }
+        if let Some(scan)=scanner {
+            // [2] means a scope exceeded the bounded native diagnostic; Rust's
+            // full lexical validation above continues to own those cases.
+            let checked=scan(&package[main.clone()],8)?;
+            if checked!=[1] && checked!=[2] {
+                return Err("native emitter rejected top-level variable scope".into());
+            }
+        }
         frame.extend_from_slice(&(root_len as u32).to_le_bytes());
         frame.extend_from_slice(&[name.len() as u8, u8::from(arena)]);
         frame.extend_from_slice(&(count as u16).to_le_bytes());

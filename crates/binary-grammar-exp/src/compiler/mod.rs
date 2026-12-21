@@ -518,21 +518,54 @@ pub(crate) fn link_encoded_unit(
     if !ids.contains_key(&root_key) {return Err("missing raw entry function".into());}
     let mut graph=Vec::new();
     let mut calls=BTreeMap::<Key,Vec<(u64,Key)>>::new();
-    for (key,(_,body)) in &functions {
-        let frame=op(policy,20,body,&[])?;
-        if frame.first()!=Some(&1) || (frame.len()-1)%8!=0 {return Err("invalid raw call graph".into());}
-        let mut targets=BTreeMap::new();
-        for raw in frame[1..].chunks_exact(8) {
-            let id=u64::from_le_bytes(raw.try_into().unwrap());
-            let local=(key.0.clone(),id);
-            let to=imports.get(&local).cloned().unwrap_or(local);
-            let target=ids.get(&to).ok_or("missing raw call target")?;
-            if targets.insert(id,to).is_none() {
-                graph.extend_from_slice(&ids[key].to_be_bytes());
-                graph.extend_from_slice(&target.to_be_bytes());
-            }
+    let native_calls=op(policy,20,&[],&[0])?==[2];
+    let indexed:Vec<_>=ids.keys().collect();
+    let mut module_targets=BTreeMap::<&str,Vec<u8>>::new();
+    if native_calls {
+        for (key,id) in &ids {
+            if imports.contains_key(key) {continue;}
+            let table=module_targets.entry(&key.0).or_default();
+            table.extend_from_slice(&key.1.to_le_bytes());
+            table.extend_from_slice(&id.to_be_bytes());
         }
-        calls.insert(key.clone(),targets.into_iter().collect());
+        for (from,to) in &imports {
+            let table=module_targets.entry(&from.0).or_default();
+            table.extend_from_slice(&from.1.to_le_bytes());
+            table.extend_from_slice(&ids[to].to_be_bytes());
+        }
+    }
+    for (key,(_,body)) in &functions {
+        let table=module_targets.get(key.0.as_str()).filter(|t|t.len()<=65535);
+        if let Some(table)=table {
+            let frame=op(policy,20,body,table)?;
+            if frame.first()!=Some(&2) || (frame.len()-1)%10!=0 {return Err("invalid native bound call graph".into());}
+            let mut targets=Vec::new();
+            for record in frame[1..].chunks_exact(10) {
+                let old=u64::from_le_bytes(record[..8].try_into().unwrap());
+                let id=u16::from_be_bytes(record[8..].try_into().unwrap());
+                let to=indexed.get(usize::from(id).wrapping_sub(1)).ok_or("missing native bound call target")?;
+                graph.extend_from_slice(&ids[key].to_be_bytes());
+                graph.extend_from_slice(&id.to_be_bytes());
+                targets.push((old,(*to).clone()));
+            }
+            targets.sort_unstable_by_key(|(id,_)|*id);
+            calls.insert(key.clone(),targets);
+        }else{
+            let frame=op(policy,20,body,&[])?;
+            if frame.first()!=Some(&1) || (frame.len()-1)%8!=0 {return Err("invalid raw call graph".into());}
+            let mut targets=BTreeMap::new();
+            for raw in frame[1..].chunks_exact(8) {
+                let id=u64::from_le_bytes(raw.try_into().unwrap());
+                let local=(key.0.clone(),id);
+                let to=imports.get(&local).cloned().unwrap_or(local);
+                let target=ids.get(&to).ok_or("missing raw call target")?;
+                if targets.insert(id,to).is_none() {
+                    graph.extend_from_slice(&ids[key].to_be_bytes());
+                    graph.extend_from_slice(&target.to_be_bytes());
+                }
+            }
+            calls.insert(key.clone(),targets.into_iter().collect());
+        }
     }
     let request=[(functions.len() as u16).to_be_bytes(),ids[&root_key].to_be_bytes()].concat();
     let flags=op(policy,9,&graph,&request)?;

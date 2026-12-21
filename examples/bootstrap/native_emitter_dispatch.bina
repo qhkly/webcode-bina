@@ -1,5 +1,6 @@
 import symbols.resolve_symbols(table:Bytes,keys:Bytes)->Bytes;
 import symbols.resolve_symbol(table:Bytes,key:Bytes)->Bytes;
+import symbols.bind_calls(raw:Bytes,table:Bytes)->Bytes;
 import ranges.package_ranges(p:Bytes,mode:Bytes)->Bytes;
 import output.export_symbols(p:Bytes)->Bytes;
 import output.call_targets(b:Bytes)->Bytes;
@@ -177,7 +178,7 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
             }else{
             if k==22 {ranges.package_ranges(a,b)}else{
             if k==21 {output.export_symbols(a)}else{
-            if k==20 {output.call_targets(a)}else{
+            if k==20 {if byte_len(b)==0 {output.call_targets(a)}else{symbols.bind_calls(output.call_targets(a),b)}}else{
             if k==19 {output.import_aliases(a)}else{
             if k==18 {image_page(a,b)}else{
             if k==23 {checked_page(a,b)}else{

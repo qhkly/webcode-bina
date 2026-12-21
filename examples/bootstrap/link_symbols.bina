@@ -44,4 +44,29 @@ pub fn resolve_symbols(table:Bytes,keys:Bytes)->Bytes {
     }
 }
 
+fn record_at(table:Bytes,key:Bytes,width:Int)->Int {
+    while at:Int=0;at+8<=byte_len(table) && byte_slice(table,at,at+8)!=key {at+width}
+}
+pub fn bind_calls(raw:Bytes,table:Bytes)->Bytes {
+    if byte_len(table)==1 && byte_at(table,0)==0 {bytes(0x02)}else{
+        if byte_len(raw)==0 || byte_at(raw,0)!=1 {bytes(0x)}else{
+            let end:Int=byte_len(table);
+            let out:Bytes=while st:Bytes=bytes(0x0001);byte_len(st)>=2 && be16(st,0)<byte_len(raw){
+                let pos:Int=be16(st,0);
+                if pos+8>byte_len(raw) {bytes(0x)}else{
+                    let key:Bytes=byte_slice(raw,pos,pos+8);
+                    let prev:Bytes=byte_slice(st,2,byte_len(st));
+                    let at:Int=record_at(table,key,10);
+                    if at+10>end {bytes(0x)}else{
+                        let next:Bytes=if record_at(prev,key,10)<byte_len(prev) {prev}else{
+                            byte_concat(prev,byte_slice(table,at,at+10))
+                        };
+                        byte_concat(word(pos+8),next)
+                    }
+                }
+            };
+            if byte_len(out)>=2 && be16(out,0)==byte_len(raw) {byte_concat(bytes(0x02),byte_slice(out,2,byte_len(out)))}else{bytes(0x)}
+        }
+    }
+}
 fn main()->Int{0}

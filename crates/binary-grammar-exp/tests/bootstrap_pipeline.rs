@@ -459,6 +459,20 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     assert!(invoke([10, 0, 0], &[&symbols, &keys[..keys.len()-1]]).is_empty());
     keys[3] = b'x';
     assert!(invoke([10, 0, 0], &[&symbols, &keys]).is_empty());
+    assert_eq!(invoke([20, 0, 0], &[&[], &[0]]), [2]);
+    let mut call = vec![3];
+    call.extend_from_slice(&19u64.to_le_bytes());
+    call.extend_from_slice(&[0, 0]);
+    let mut repeated = vec![5, 0];
+    repeated.extend_from_slice(&call);
+    repeated.extend_from_slice(&call);
+    let mut bindings = 19u64.to_le_bytes().to_vec();
+    bindings.extend_from_slice(&42u16.to_be_bytes());
+    let mut bound = vec![2];
+    bound.extend_from_slice(&bindings);
+    assert_eq!(invoke([20, 0, 0], &[&repeated, &bindings]), bound);
+    bindings[0] = 7;
+    assert!(invoke([20, 0, 0], &[&repeated, &bindings]).is_empty());
     let phase_plan = [2, 4, 1, 3];
     for (i, step) in phase_plan.iter().enumerate() {
         assert_eq!(invoke([6, 1, 0], &[&phase_plan[..i]]), [*step]);

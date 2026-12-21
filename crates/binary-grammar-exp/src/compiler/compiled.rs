@@ -18,7 +18,7 @@ fn valid_name(s: &str) -> bool {
         && (s.as_bytes()[0].is_ascii_alphabetic() || s.as_bytes()[0] == b'_')
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
-fn ty(t: Ty) -> u8 {
+pub(super) fn ty(t: Ty) -> u8 {
     match t {
         Ty::Int => 0,
         Ty::Bool => 1,

@@ -1008,7 +1008,7 @@ pub(crate) fn arm64_emission_frame(
         frame.extend_from_slice(name.as_bytes());
         frame.extend_from_slice(package);
     } else {
-        let (count,ranges)=if let Some(scan)=scanner {
+        let (count,ranges,returns)=if let Some(scan)=scanner {
             let profile=scan(&package[..65_534],3,&[])?;
             let (program,start)=if profile.is_empty() {
                 compiled::decode_with_body_start(package)?
@@ -1018,12 +1018,13 @@ pub(crate) fn arm64_emission_frame(
                 if !(20..65_534).contains(&start) {return Err("invalid native package header boundary".into());}
                 (compiled::decode(package)?,start)
             };
+            let returns: Vec<_>=program.functions.values().map(|f| compiled::ty(f.body.ty())).collect();
             let (_,_,count)=arm64_export_profile(&Program(program),name,true)?;
-            (count,native_body_windows(package,start,count+1,&|window|scan(window,2,&[]))?)
+            (count,native_body_windows(package,start,count+1,&|window|scan(window,2,&[]))?,returns)
         }else{
             let (program,ranges)=compiled::decode_with_body_ranges(package)?;
             let (_,_,count)=arm64_export_profile(&Program(program),name,true)?;
-            (count,ranges)
+            (count,ranges,Vec::new())
         };
         let main = ranges.last().ok_or("missing ARM64 root body")?.clone();
         let header_end = ranges[0].start;
@@ -1039,6 +1040,12 @@ pub(crate) fn arm64_emission_frame(
             let checked=scan(&package[main.clone()],8,&[])?;
             if checked!=[1] && checked!=[2] {
                 return Err("native emitter rejected top-level variable scope".into());
+            }
+            for (range,tag) in ranges[..count].iter().zip(returns) {
+                let checked=scan(&package[range.clone()],13,&[tag])?;
+                if checked!=[1] && checked!=[2] {
+                    return Err("native emitter rejected function return type".into());
+                }
             }
             let seeds=scan(&package[..header_end],10,&[])?;
             if !seeds.is_empty() {
@@ -1168,4 +1175,52 @@ pub(crate) fn emit_arm64_export_dispatch(package:&[u8],name:&str,general:bool,co
 
 pub fn load_compiled_package(bytes: &[u8]) -> R<Program> {
     Ok(Program(compiled::decode(bytes)?))
+}
+
+#[cfg(test)]
+#[test]
+fn oversized_native_frame_requires_return_check_for_every_function() {
+    use std::cell::Cell;
+    let mut program=check_source(
+        "pub fn first()->Bytes{bytes(0xab)} pub fn second()->Bytes{bytes(0xab)} fn main()->Int{0}"
+    ).unwrap();
+    // Keep the same typed functions while constructing payloads over the
+    // frame threshold without hitting the unrelated source text budget.
+    for function in program.0.functions.values_mut() {
+        function.body=ir::Expr::Lit(Val::Bytes(Bytes::new(&vec![0xab;33_000]).unwrap()));
+    }
+    let package=compile_package(&program).unwrap();
+    assert!(package.len() > 65_534);
+    let (_, bodies) = compiled::decode_with_body_ranges(&package).unwrap();
+    for reject_second in [false,true] {
+        let seen=Cell::new(0);
+        let scan=|window:&[u8],mode:u8,extra:&[u8]| -> R<Vec<u8>> {
+            match mode {
+                3|10 => Ok(Vec::new()),
+                8 => Ok(vec![1]),
+                2 => {
+                    let start=window.as_ptr() as usize-package.as_ptr() as usize;
+                    let end=start+window.len();
+                    let mut out=vec![2];
+                    for body in bodies.iter().filter(|body| body.end>start && body.end<=end) {
+                        out.extend_from_slice(&((body.end-start) as u16).to_be_bytes());
+                    }
+                    Ok(out)
+                }
+                13 => {
+                    assert_eq!(extra,[2]);
+                    seen.set(seen.get()+1);
+                    Ok(if reject_second && seen.get()==2 {Vec::new()} else {vec![2]})
+                }
+                _ => panic!("unexpected native scan mode {mode}"),
+            }
+        };
+        let frame=arm64_emission_frame(&package,"first",true,Some(&scan));
+        assert_eq!(seen.get(),2);
+        if reject_second {
+            assert_eq!(frame.unwrap_err(),"native emitter rejected function return type");
+        }else{
+            assert!(frame.is_ok(),"{:?}",frame.err());
+        }
+    }
 }

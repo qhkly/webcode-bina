@@ -2461,3 +2461,11 @@ packages directly. It returns function identities, directory and body ranges,
 and raw import records together. The host checks the result against its
 semantic loader while the link orchestrator is migrated. Earlier source
 snapshots without the reader retain the established emitter scanner.
+
+
+For bounded fresh modules, the independent binding planner accepts the raw
+imports, declared alias-to-module edges, and checked export tables. It
+resolves every typed import itself and returns the concrete target module
+and function identity. The host retains package verification and checks
+the reply's declared dependency and identities; unsupported larger frames
+and older snapshots retain the existing per-target lookup path.

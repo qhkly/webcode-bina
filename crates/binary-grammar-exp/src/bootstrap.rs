@@ -1298,10 +1298,13 @@ fn rebuild_fresh_target(
         let includes_planner=raw_link && path_input && emitter.supports_link_target_planner(&planner_source)?;
         let module_source=sources.join("link_module_plan.bina");
         let includes_modules=raw_link && path_input && emitter.supports_link_target_planner(&module_source)?;
+        let binding_source=sources.join("link_bind_plan.bina");
+        let includes_bindings=raw_link && path_input && emitter.supports_link_target_planner(&binding_source)?;
         let mut compiled_files = if native_batch {
             let mut files: Vec<_> = recipes.iter().map(|(_, file)| sources.join(file)).collect();
             if includes_planner {files.push(planner_source.clone());}
             if includes_modules {files.push(module_source.clone());}
+            if includes_bindings {files.push(binding_source.clone());}
             crate::native_compiler::compile_standalone_batch(previous, temp, &files)?
         } else { Vec::new() }.into_iter();
         for (name, file) in recipes {
@@ -1336,6 +1339,14 @@ fn rebuild_fresh_target(
             };
             Some(bytes)
         }else{None};
+        let binding_package=if includes_bindings {
+            let bytes=if native_batch {
+                compiled_files.next().ok_or("native source batch omitted link bindings package")?
+            }else{
+                crate::native_compiler::compile_standalone_source_path(previous,temp,&binding_source)?
+            };
+            Some(bytes)
+        }else{None};
         if compiled_files.next().is_some() { return Err("extra native source batch package".into()); }
         // Verify the loaded modules' actual imports; a stale declared graph
         // must not silently change which functions are linked into the output.
@@ -1354,10 +1365,17 @@ fn rebuild_fresh_target(
             let plan=|frame:&[u8]| emitter.run_link_target_planner(
                 planner.as_deref().ok_or("missing native link target planner")?,frame,
             );
+            let binding_scratch=crate::native_compiler::Scratch::new(&temp.0)?;
+            let binding=binding_package.as_deref()
+                .map(|bytes|emitter.build_link_target_planner(&binding_scratch,bytes,"bind_modules")).transpose()?;
+            let bind=|frame:&[u8]| emitter.run_link_target_planner(
+                binding.as_deref().ok_or("missing native binding planner")?,frame,
+            );
             return compiler::link_encoded_unit(root,entry,&programs,&edges,&packages,&symbols,
                 &mut policy,require_native_link,
                 planner.as_ref().map(|_| &plan as &dyn Fn(&[u8])->R<Vec<u8>>),
-                material.as_ref().map(|_| &collect as &dyn Fn(&[u8])->R<Vec<u8>>));
+                material.as_ref().map(|_| &collect as &dyn Fn(&[u8])->R<Vec<u8>>),
+                binding.as_ref().map(|_| &bind as &dyn Fn(&[u8])->R<Vec<u8>>));
         }
         let linked = if relocation {
             compiler::link_relocated_with_symbols(root,programs,&edges,&mut policy,&symbols)?

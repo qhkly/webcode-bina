@@ -439,6 +439,7 @@ pub(crate) fn link_encoded_unit(
     require_native_entry: bool,
     plan_targets: Option<&dyn Fn(&[u8])->R<Vec<u8>>>,
     plan_modules: Option<&dyn Fn(&[u8])->R<Vec<u8>>>,
+    bind_modules: Option<&dyn Fn(&[u8])->R<Vec<u8>>>,
 )->R<Vec<u8>> {
     use std::collections::BTreeMap;
     type Key = (String,u64);
@@ -500,6 +501,9 @@ pub(crate) fn link_encoded_unit(
             ids.insert((**key).clone(),new as u16);
         }
     }
+    let module_names:Vec<_>=programs.keys().collect();
+    let module_ids:BTreeMap<_,_>=module_names.iter().enumerate()
+        .map(|(index,module)|(module.as_str(),(index+1) as u16)).collect();
     let mut imports=BTreeMap::<Key,Key>::new();
     let mut requests=BTreeMap::<&String,Vec<(Key,Vec<u8>)>>::new();
     for (module,program) in programs {
@@ -507,6 +511,60 @@ pub(crate) fn link_encoded_unit(
             Some(frame)=>Some(frame),
             None=>policy(22,&packages[module],&[1])?,
         };
+        if let (Some(bind),Some(raw))=(bind_modules,native_records.as_deref()) {
+            // Supply declarations and checked export tables, not resolved
+            // symbols. The independent native binder follows each alias
+            // and checks every requested signature itself.
+            let mut deps=Vec::new();
+            let mut used=std::collections::BTreeSet::new();
+            for ((from,alias),target) in edges {
+                if from!=module {continue;}
+                let n=u8::try_from(alias.len()).map_err(|_|"module alias too long")?;
+                let id=*module_ids.get(target.as_str()).ok_or("missing declared target module")?;
+                deps.push(n);
+                deps.extend_from_slice(alias.as_bytes());
+                deps.extend_from_slice(&id.to_be_bytes());
+                used.insert(id);
+            }
+            let mut tables=Vec::new();
+            let mut fits=true;
+            for id in used {
+                let name=module_names[usize::from(id)-1];
+                let table=symbols.get(name).ok_or("missing native binding export table")?;
+                let Ok(n)=u16::try_from(table.len()) else {fits=false;break;};
+                if tables.len()+4+table.len()>65_534 {fits=false;break;}
+                tables.extend_from_slice(&id.to_be_bytes());
+                tables.extend_from_slice(&n.to_be_bytes());
+                tables.extend_from_slice(table);
+            }
+            if fits && 4+raw.len()+deps.len()+tables.len()<=65_534 {
+                let mut frame=Vec::new();
+                frame.extend_from_slice(&(raw.len() as u16).to_be_bytes());
+                frame.extend_from_slice(&(deps.len() as u16).to_be_bytes());
+                frame.extend_from_slice(raw);
+                frame.extend_from_slice(&deps);
+                frame.extend_from_slice(&tables);
+                let reply=bind(&frame).map_err(|e|format!("{module}: native module bindings: {e}"))?;
+                if reply.first()!=Some(&9) || reply.len()!=1+18*program.0.imports.len() {
+                    return Err(format!("{module}: invalid native module bindings"));
+                }
+                for record in reply[1..].chunks_exact(18) {
+                    let from=u64::from_le_bytes(record[..8].try_into().unwrap());
+                    let import=program.0.imports.get(&binary_core::NodeId(from)).ok_or("unknown native binding import")?;
+                    let ordinal=u16::from_be_bytes(record[8..10].try_into().unwrap());
+                    let target=module_names.get(usize::from(ordinal).wrapping_sub(1)).ok_or("invalid native binding module")?;
+                    if edges.get(&(module.clone(),import.alias.clone()))!=Some(*target) {
+                        return Err("native binding disagrees with declared dependency".into());
+                    }
+                    let to=(**target).clone();
+                    let to=(to,u64::from_le_bytes(record[10..18].try_into().unwrap()));
+                    if !ids.contains_key(&to) || imports.insert((module.clone(),from),to).is_some() {
+                        return Err("invalid native binding identity".into());
+                    }
+                }
+                continue;
+            }
+        }
         let records=if let Some(frame)=native_records {
             let raw=raw_import_records(&frame)?;
             if raw.len()!=program.0.imports.len() {return Err("raw import record count mismatch".into());}

@@ -275,6 +275,35 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
             frame[..frame.len()-1].to_vec(),
         ] { assert!(run(&invalid).is_empty()); }
     }
+    if std::env::var_os("BINA_VERIFY_RUST_FREE").is_none() {
+        let src=sources.join("link_bind_plan.bina");
+        let package=root.join("link-bind-plan.bpk");
+        let built=Command::new(&compiler).arg(&src).arg(&package).env_clear().output().unwrap();
+        assert!(built.status.success(),"native import binder compilation: {:?}",built.status);
+        let built=Command::new(&emitter).arg("emit-executable").arg(&package)
+            .arg("bind_modules").env_clear().output().unwrap();
+        assert!(built.status.success() && !built.stdout.is_empty(),"native import binder emission");
+        let linker=root.join("link-bind-plan");
+        fs::write(&linker,built.stdout).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&linker,fs::Permissions::from_mode(0o700)).unwrap();
+        let fixtures:&[(&[u8],&[u8])]=&[
+            (&[0,37,0,8,1,15,0,0,0,0,0,0,0,1,97,3,114,117,110,1,0,1,16,0,0,0,0,0,0,0,1,98,5,111,116,104,101,114,1,2,0,1,97,0,2,1,98,0,3,0,2,0,15,3,114,117,110,2,0,1,19,0,0,0,0,0,0,0,0,3,0,17,5,111,116,104,101,114,2,2,0,99,0,0,0,0,0,0,0],&[9,15,0,0,0,0,0,0,0,0,2,19,0,0,0,0,0,0,0,16,0,0,0,0,0,0,0,0,3,99,0,0,0,0,0,0,0]),
+            (&[0,37,0,4,1,15,0,0,0,0,0,0,0,1,97,3,114,117,110,1,0,1,16,0,0,0,0,0,0,0,1,98,5,111,116,104,101,114,1,2,0,1,97,0,2,0,2,0,15,3,114,117,110,2,0,1,19,0,0,0,0,0,0,0,0,3,0,17,5,111,116,104,101,114,2,2,0,99,0,0,0,0,0,0,0],&[]),
+            (&[0,37,0,12,1,15,0,0,0,0,0,0,0,1,97,3,114,117,110,1,0,1,16,0,0,0,0,0,0,0,1,98,5,111,116,104,101,114,1,2,0,1,97,0,2,1,98,0,3,1,97,0,3,0,2,0,15,3,114,117,110,2,0,1,19,0,0,0,0,0,0,0,0,3,0,17,5,111,116,104,101,114,2,2,0,99,0,0,0,0,0,0,0],&[]),
+            (&[0,37,0,8,1,15,0,0,0,0,0,0,0,1,97,3,114,117,110,1,0,1,16,0,0,0,0,0,0,0,1,98,5,111,116,104,101,114,1,2,0,1,97,0,2,1,98,0,3,0,2,0,15,3,114,117,110,2,0,1,19,0,0,0,0,0,0,0,0,3,0,17,5,111,116,104,101,114,2,0,0,99,0,0,0,0,0,0,0],&[]),
+            (&[0,37,0,8,1,15,0,0,0,0,0,0,0,1,97,3,114,117,110,1,0,1,16,0,0,0,0,0,0,0,1,98,5,111,116,104,101,114,1,2,0,1,97,0,2,1,98,0,3,0,2,0,15,3,114,117,110,2,0,1,19,0,0,0,0,0,0,0,0,3,0,17,5,111,116,104,101,114,2,2,0,99,0,0,0,0,0,0],&[]),
+            (&[0,1,0,0,1],&[9]),
+        ];
+        for &(input,expected) in fixtures {
+            let mut child=Command::new(&linker).env_clear().stdin(Stdio::piped())
+                .stdout(Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(input).unwrap();
+            let output=child.wait_with_output().unwrap();
+            assert!(output.status.success());
+            assert_eq!(output.stdout,expected);
+        }
+    }
     let expected_compiler = fs::read(&compiler).unwrap();
     let expected_emitter = fs::read(&emitter).unwrap();
     fs::remove_dir_all(&seed).unwrap();

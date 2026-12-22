@@ -2427,5 +2427,8 @@ the compatible Rust-backed path.
 
 `link_target_plan.bina` is an independently compiled and executed prototype
 for the bounded local/import target table. It is not included in the emitter
-image or production rebuild path yet. The paired integration fixture builds
-it with the generated Bina pair and tests malformed and ambiguous mappings.
+image. The paired worker builds it with the previous Bina tools and uses
+its output for module target tables of up to 254 records. Older snapshots
+without the source or file-emission capability, and larger tables, retain
+the existing path. Once the helper is selected, rejection does not fall back.
+The Rust phase worker still orchestrates the link and verifies the packages.

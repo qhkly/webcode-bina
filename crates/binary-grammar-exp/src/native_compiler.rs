@@ -1582,6 +1582,32 @@ impl StandaloneEmitter {
             .map(|(code, _)| code)
     }
 
+    pub(crate) fn build_link_target_planner(
+        &self, previous: &Path, scratch: &Scratch, source: &Path,
+    ) -> R<Option<PathBuf>> {
+        if native_stage_abi(&self.path)? < 9 || !standalone_supports_source_path(previous)? {
+            return Ok(None);
+        }
+        match source.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Ok(meta) if meta.is_file() => (),
+            _ => return Err("expected a regular link target planner source".into()),
+        }
+        let bytes = compile_standalone_source_path(previous,scratch,source)
+            .map_err(|e| format!("compile native link target planner: {e}"))?;
+        let package=scratch.0.join("link-target-planner.bpk");
+        crate::packages::write_new(&package,&bytes).map_err(|e|e.to_string())?;
+        let image=self.emit_rebuild_file(&package,bytes.len() as u64,"link_targets")?
+            .ok_or("native link target planner exceeds ordinary emission budget")?;
+        let executable=scratch.0.join("link-target-planner.native");
+        crate::packages::write_new_executable(&executable,&image).map_err(|e|e.to_string())?;
+        fs::canonicalize(executable).map(Some).map_err(|e|e.to_string())
+    }
+
+    pub(crate) fn run_link_target_planner(&self, planner: &Path, frame: &[u8]) -> R<Vec<u8>> {
+        call_standalone_with_limited_output(planner,&self.scratch,Stdio::piped(),Some(frame),&[],2541)
+    }
+
     pub(crate) fn emit_rebuild_file(
         &self, file: &Path, len: u64, name: &str,
     ) -> R<Option<Vec<u8>>> {

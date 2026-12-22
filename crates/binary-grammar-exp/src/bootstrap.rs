@@ -1319,7 +1319,14 @@ fn rebuild_fresh_target(
         let (programs,edges) = link_fresh_module_plan(programs,root,declared,
             if extended { Some(&mut policy) } else { None },Some(&aliases))?;
         if raw_link {
-            return compiler::link_encoded_unit(root,entry,&programs,&edges,&packages,&symbols,&mut policy,require_native_link);
+            let planner_scratch=crate::native_compiler::Scratch::new(&temp.0)?;
+            let planner=emitter.build_link_target_planner(previous,&planner_scratch,&sources.join("link_target_plan.bina"))?;
+            let plan=|frame:&[u8]| emitter.run_link_target_planner(
+                planner.as_deref().ok_or("missing native link target planner")?,frame,
+            );
+            return compiler::link_encoded_unit(root,entry,&programs,&edges,&packages,&symbols,
+                &mut policy,require_native_link,
+                planner.as_ref().map(|_| &plan as &dyn Fn(&[u8])->R<Vec<u8>>));
         }
         let linked = if relocation {
             compiler::link_relocated_with_symbols(root,programs,&edges,&mut policy,&symbols)?

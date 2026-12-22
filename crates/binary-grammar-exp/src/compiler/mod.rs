@@ -437,6 +437,7 @@ pub(crate) fn link_encoded_unit(
     symbols:&std::collections::BTreeMap<String,Vec<u8>>,
     policy:&mut LinkPolicy<'_>,
     require_native_entry: bool,
+    plan_targets: Option<&dyn Fn(&[u8])->R<Vec<u8>>>,
 )->R<Vec<u8>> {
     use std::collections::BTreeMap;
     type Key = (String,u64);
@@ -519,22 +520,36 @@ pub(crate) fn link_encoded_unit(
     let mut graph=Vec::new();
     let mut calls=Vec::<Vec<(u64,u16)>>::with_capacity(functions.len());
     let native_calls=op(policy,20,&[],&[0])?==[2];
-    let mut module_targets=BTreeMap::<&str,Vec<u8>>::new();
+    let mut module_targets=BTreeMap::<&str,(u16,Vec<u8>)>::new();
     if native_calls {
         for (key,id) in &ids {
             if imports.contains_key(key) {continue;}
-            let table=module_targets.entry(&key.0).or_default();
+            let (count,table)=module_targets.entry(&key.0).or_default();
+            *count+=1;
             table.extend_from_slice(&key.1.to_le_bytes());
             table.extend_from_slice(&id.to_be_bytes());
         }
         for (from,to) in &imports {
-            let table=module_targets.entry(&from.0).or_default();
+            let (_,table)=module_targets.entry(&from.0).or_default();
             table.extend_from_slice(&from.1.to_le_bytes());
             table.extend_from_slice(&ids[to].to_be_bytes());
         }
+        if let Some(plan)=plan_targets {
+            for (module,(count,table)) in &mut module_targets {
+                // Keep the previous path for modules outside this prototype's
+                // bounded record window. A selected planner failure is fatal.
+                if table.len()>2540 {continue;}
+                let frame=[count.to_be_bytes().as_slice(),table.as_slice()].concat();
+                let result=plan(&frame).map_err(|e|format!("native link targets for {module}: {e}"))?;
+                if result.first()!=Some(&1) || result.len()!=table.len()+1 {
+                    return Err(format!("native link target planner rejected {module}"));
+                }
+                *table=result.into_iter().skip(1).collect();
+            }
+        }
     }
     for (key,(_,body)) in &functions {
-        let table=module_targets.get(key.0.as_str()).filter(|t|t.len()<=65535);
+        let table=module_targets.get(key.0.as_str()).map(|(_,table)|table).filter(|t|t.len()<=65535);
         if let Some(table)=table {
             let frame=op(policy,20,body,table)?;
             if frame.first()!=Some(&2) || (frame.len()-1)%10!=0 {return Err("invalid native bound call graph".into());}

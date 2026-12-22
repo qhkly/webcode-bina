@@ -2427,7 +2427,8 @@ the compatible Rust-backed path.
 
 `link_target_plan.bina` is an independently compiled and executed prototype
 for the bounded local/import target table. It is not included in the emitter
-image. The paired worker builds it with the previous Bina tools and uses
+image. The previous Bina compiler compiles it in the same native batch as
+the selected modules when batch compilation is available. The worker uses
 its output for module target tables of up to 254 records. Older snapshots
 without the source or file-emission capability, and larger tables, retain
 the existing path. Once the helper is selected, rejection does not fall back. Eligible module

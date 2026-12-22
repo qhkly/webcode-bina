@@ -1294,8 +1294,11 @@ fn rebuild_fresh_target(
             if planned.contains(&name) { recipes.push((name, file)); }
         }
         recipes.push((root.into(), filename));
+        let planner_source=sources.join("link_target_plan.bina");
+        let includes_planner=raw_link && path_input && emitter.supports_link_target_planner(&planner_source)?;
         let mut compiled_files = if native_batch {
-            let files: Vec<_> = recipes.iter().map(|(_, file)| sources.join(file)).collect();
+            let mut files: Vec<_> = recipes.iter().map(|(_, file)| sources.join(file)).collect();
+            if includes_planner {files.push(planner_source.clone());}
             crate::native_compiler::compile_standalone_batch(previous, temp, &files)?
         } else { Vec::new() }.into_iter();
         for (name, file) in recipes {
@@ -1313,6 +1316,15 @@ fn rebuild_fresh_target(
             symbols.insert(name.clone(),exports);
             packages.insert(name,bytes);
         }
+        let planner_package=if includes_planner {
+            let bytes=if native_batch {
+                compiled_files.next().ok_or("native source batch omitted the linker package")?
+            }else{
+                crate::native_compiler::compile_standalone_source_path(previous,temp,&planner_source)
+                    .map_err(|e|format!("compile native link target planner: {e}"))?
+            };
+            Some(bytes)
+        }else{None};
         if compiled_files.next().is_some() { return Err("extra native source batch package".into()); }
         // Verify the loaded modules' actual imports; a stale declared graph
         // must not silently change which functions are linked into the output.
@@ -1320,7 +1332,8 @@ fn rebuild_fresh_target(
             if extended { Some(&mut policy) } else { None },Some(&aliases))?;
         if raw_link {
             let planner_scratch=crate::native_compiler::Scratch::new(&temp.0)?;
-            let planner=emitter.build_link_target_planner(previous,&planner_scratch,&sources.join("link_target_plan.bina"))?;
+            let planner=planner_package.as_deref()
+                .map(|bytes|emitter.build_link_target_planner(&planner_scratch,bytes)).transpose()?;
             let plan=|frame:&[u8]| emitter.run_link_target_planner(
                 planner.as_deref().ok_or("missing native link target planner")?,frame,
             );

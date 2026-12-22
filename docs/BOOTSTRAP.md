@@ -2405,3 +2405,21 @@ window is consumed exactly and that the stream ends after the declared
 function count. Previous emitters retain their existing function-window
 adapter. The checked host still validates and indexes the input before
 launching this mode.
+
+
+### Rust-free rebuild acceptance
+
+On macOS ARM64, run:
+
+```sh
+BINA_VERIFY_RUST_FREE=1 cargo test --locked -p binary-grammar-exp \
+  --test bootstrap_pipeline -- --skip standalone_pipeline_rebuilds_two_generations
+```
+
+This opt-in check prepares the ordinary and unchanged oversized seed pairs,
+then runs their native supervisor with an empty environment and a worker
+that records and refuses every phase request instead of running Rust. Each
+fixture must produce three generations of byte-identical compiler/emitter
+pairs. Failure reports the first rejected phase; the gate must pass before
+claiming Rust-free self-hosting. The default regression suite still exercises
+the compatible Rust-backed path.

@@ -8,6 +8,45 @@ use std::{
     process::{Command, Stdio},
 };
 
+// The Rust test supplies the seed pair, but it never acts as phase worker.
+fn verify_rust_free_rebuild(
+    root: &Path, sources: &Path, compiler: &Path, emitter: &Path,
+) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let gate = root.join("deny-rust-worker");
+    fs::write(&gate, br#"#!/bin/sh
+printf '%s\n' "$7" > "$6/requested-rust-phase"
+exit 125
+"#).unwrap();
+    fs::set_permissions(&gate, fs::Permissions::from_mode(0o700)).unwrap();
+    let tools = ["compiler.native", "emitter.native"];
+    let expected = [fs::read(compiler).unwrap(), fs::read(emitter).unwrap()];
+    let mut previous = [compiler.to_path_buf(), emitter.to_path_buf()];
+    for generation in 1..=3 {
+        let stage = root.join(format!("rust-free-stage-{generation}"));
+        let output = root.join(format!("rust-free-generation-{generation}"));
+        fs::create_dir_all(stage.join("ready")).unwrap();
+        let result = Command::new(&previous[1]).arg("rebuild-phases").arg(&gate)
+            .arg(sources).arg(&previous[0]).arg(&stage).arg(&output)
+            .env_clear().current_dir(&stage).stdin(Stdio::null()).output()
+            .map_err(|e|format!("launch Rust-free generation {generation}: {e}"))?;
+        match fs::read_to_string(stage.join("requested-rust-phase")) {
+            Ok(phase) => return Err(format!("Rust-free generation {generation}: Rust worker requested for phase {}",phase.trim())),
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(format!("read Rust-worker trace: {e}")),
+        }
+        if !result.status.success() {
+            return Err(format!("Rust-free generation {generation}: native supervisor failed ({})",result.status));
+        }
+        for (i,tool) in tools.iter().enumerate() {
+            previous[i]=output.join(tool);
+            let bytes=fs::read(&previous[i]).map_err(|e|format!("Rust-free generation {generation}: {tool}: {e}"))?;
+            if bytes!=expected[i] {return Err(format!("Rust-free generation {generation}: {tool} differs from seed"));}
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn standalone_pipeline_rebuilds_two_generations() -> Result<(), String> {
     let root = std::env::temp_dir().join(format!(
@@ -146,6 +185,9 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     let expected_emitter = fs::read(&emitter).unwrap();
     fs::remove_dir_all(&seed).unwrap();
     fs::remove_dir_all(&seed_emitter).unwrap();
+    if std::env::var_os("BINA_VERIFY_RUST_FREE").is_some() {
+        return verify_rust_free_rebuild(&root,&sources,&compiler,&emitter);
+    }
     let second = root.join("second");
     bootstrap::rebuild_standalone_toolchain_native_plan(&sources, &compiler, &emitter, &root, &second)?;
     fs::remove_dir_all(&first).unwrap();
@@ -1010,6 +1052,9 @@ fn oversized_linked_emitter_runs_with_function_windows() -> Result<(), String> {
     let next = root.join("next");
     fs::remove_dir_all(&seed).unwrap();
     fs::remove_dir_all(&emitter_seed).unwrap();
+    if std::env::var_os("BINA_VERIFY_RUST_FREE").is_some() {
+        return verify_rust_free_rebuild(&root,&sources,&compiler,&executable);
+    }
     let staged = root.join("phase-work");
     let ready = staged.join("ready");
     fs::create_dir(&staged).unwrap();

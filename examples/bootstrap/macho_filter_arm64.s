@@ -44,28 +44,11 @@ Linput:
   mov x19, sp
   add x20, x19, #16, lsl #12
   add x20, x20, #32
-  mov x21, #0
-Lread:
+  add x19, x19, #8
   mov x22, #1
-  lsl x22, x22, #16
-  sub x22, x22, x21
-  cbnz x22, Lmore
-  mov x22, #1
-Lmore:
-  add x1, x19, #8
-  add x1, x1, x21
-  mov x0, x27
-  mov x2, x22
-  mov x16, #3
-  svc #0x80
-  b.cs Lfail
-  cbz x0, Lrun
-  cmp x0, x22
-  b.hi Lfail
-  add x21, x21, x0
-  cmp x21, #16, lsl #12
-  b.hi Lfail
-  b Lread
+  movk x22, #1, lsl #16
+  bl Lread_bounded
+  sub x19, x19, #8
 Lrun:
   str x21, [x19]
   sub x2, x20, #16
@@ -86,10 +69,10 @@ Lrun:
   mov x27, #1
   cbz x28, Lwrite
   cbz x21, Lfail
-  mov x0, x28
-  mov x1, #2561
   mov x2, #384
 Lopen_output:
+  mov x0, x28
+  mov x1, #2561
   mov x16, #5
   svc #0x80
   b.cs Lfail
@@ -232,22 +215,9 @@ Lraw:
   ldr x28, [x1, #24]
   sub sp, sp, #257, lsl #12
   mov x19, sp
-  mov x21, #0
   mov x22, #1
   movk x22, #16, lsl #16
-Lraw_read:
-  mov x0, #0
-  add x1, x19, x21
-  sub x2, x22, x21
-  mov x16, #3
-  svc #0x80
-  b.cs Lfail
-  cbz x0, Lraw_complete
-  add x21, x21, x0
-  cmp x21, x22
-  b.hs Lfail
-  b Lraw_read
-Lraw_complete:
+  bl Lread_bounded
   cmp x21, #4
   b.lo Lfail
   ldr w9, [x19]
@@ -255,10 +225,27 @@ Lraw_complete:
   movk w10, #0xfeed, lsl #16
   cmp w9, w10
   b.ne Lfail
-  mov x0, x28
-  mov x1, #2561
   mov x2, #448
   b Lopen_output
+// x22 is the payload limit plus one overflow-probe byte.
+Lread_bounded:
+  mov x21, #0
+Lread_more:
+  mov x0, x27
+  add x1, x19, x21
+  sub x2, x22, x21
+  mov x16, #3
+  svc #0x80
+  b.cs Lfail
+  cbz x0, Lread_done
+  cmp x0, x2
+  b.hi Lfail
+  add x21, x21, x0
+  cmp x21, x22
+  b.hs Lfail
+  b Lread_more
+Lread_done:
+  ret
 Lraw_flag:
   .asciz "write-executable"
   .byte 0, 0

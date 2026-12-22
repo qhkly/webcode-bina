@@ -227,7 +227,7 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     assert!(!rejected_output.exists());
     // The paired rebuild recognizes this marker and must use the native
     // writer for the second and third generations, not the legacy writer.
-    assert_eq!(&expected_compiler[1996..2004], b"BINAWR04");
+    assert_eq!(&expected_compiler[1944..1952], b"BINAWR04");
     let write_executable = |bytes: &[u8], dest: &Path| {
         let mut child = Command::new(&compiler)
             .args(["write-executable", "-"]).arg(dest).env_clear()
@@ -822,7 +822,7 @@ esac
     assert_eq!(state, sha2::Sha256::digest(&page).to_vec());
     assert!(invoke([15,0,0], &[&state,&[0;65]]).is_empty());
     let layout = invoke([13,1,0], &[&4u32.to_le_bytes()]);
-    assert_eq!(layout.len(), 8 + 2004);
+    assert_eq!(layout.len(), 8 + 1952);
     assert_eq!(&layout[layout.len() - 8..], b"BINAWR04");
     assert_eq!(&layout[..4], &16384u32.to_le_bytes());
     assert_eq!(&layout[4..8], &256u32.to_le_bytes());
@@ -1072,7 +1072,7 @@ fn oversized_linked_emitter_runs_with_function_windows() -> Result<(), String> {
     let page: Vec<_> = (0..4096).map(|i| (i * 137) as u8).collect();
     assert_eq!(call([18, 0, 0], &[&page[..2004], &page[2004..]]), page);
     let layout = call([13, 1, 0], &[&4u32.to_le_bytes()]);
-    assert_eq!(layout.len(), 2012);
+    assert_eq!(layout.len(), 1960);
     assert_eq!(&layout[layout.len() - 8..], b"BINAWR04");
     Ok(())
 }

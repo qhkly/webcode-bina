@@ -465,7 +465,25 @@ pub(crate) fn link_encoded_unit(
         }
     }
     if functions.is_empty() || functions.len()>4096 { return Err("raw linker function budget".into()); }
-    let ids:BTreeMap<_,_>=functions.keys().enumerate().map(|(i,k)|(k.clone(),i as u16+1)).collect();
+    // IDs are local to modules. Preserve their opaque identities and table
+    // order, but let the same native allocator used for final numbering
+    // produce the initial graph ordinals. Bound each reply to 32 KiB.
+    let keys:Vec<_>=functions.keys().collect();
+    let mut ids=BTreeMap::new();
+    for (batch,chunk) in keys.chunks(2048).enumerate() {
+        let start=(batch*2048+1) as u32;
+        let input:Vec<_>=chunk.iter().flat_map(|key|key.1.to_le_bytes()).collect();
+        let allocated=op(policy,8,&input,&start.to_le_bytes())?;
+        if allocated.len()!=16*chunk.len() {return Err("invalid native initial identity allocation length".into());}
+        for (index,(key,record)) in chunk.iter().zip(allocated.chunks_exact(16)).enumerate() {
+            let old=u64::from_le_bytes(record[..8].try_into().unwrap());
+            let new=u64::from_le_bytes(record[8..].try_into().unwrap());
+            if old!=key.1 || new!=u64::from(start)+index as u64 {
+                return Err("invalid native initial identity allocation".into());
+            }
+            ids.insert((**key).clone(),new as u16);
+        }
+    }
     let mut imports=BTreeMap::<Key,Key>::new();
     let mut requests=BTreeMap::<&String,Vec<(Key,Vec<u8>)>>::new();
     for (module,program) in programs {

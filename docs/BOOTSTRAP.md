@@ -2448,3 +2448,9 @@ framing fits, the helper emits the prefix and root trailer and the host
 inserts the previously relocated bodies without re-encoding them. Older
 workers and larger directories retain the chunked writer. Rust still
 orchestrates the link and fully validates the assembled packages.
+
+
+The fresh raw linker requests initial function ordinals from the native
+allocator in bounded batches. Module identities can coincide across source
+files; the host preserves module ordering, verifies returned IDs and
+associates each native ordinal with its originating module and function.

@@ -1438,7 +1438,11 @@ pub fn apply_standalone_rebuild_phase(
                     return Err(format!("linked unit already exists: {unit_name}"));
                 }
                 let unit = rebuild_fresh_target(sources, &previous, &scratch, &emitter, true, target)?;
-                packages::write_new(&unit_file, &unit).map_err(|e| e.to_string())
+                if native_compiler::stage_standalone_linked_package(&previous, &scratch, &unit_file, &unit)? {
+                    Ok(())
+                } else {
+                    packages::write_new(&unit_file, &unit).map_err(|e| e.to_string())
+                }
             }
             PairedStep::Emit(_) => {
                 const MAX_UNIT: u64 = 64 * 1024 * 1024;

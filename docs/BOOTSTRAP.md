@@ -2384,6 +2384,12 @@ reads the directory and then the function bodies from one staged file
 cursor. Rust still supplies the entry body and window plan and runs the
 complete semantic checks. ABI 13 keeps its original request format.
 
+Compiler writer ABI 5 adds a bounded package mode (`write-executable p <file>`) for staged
+linked packages. When supported, the linker worker writes via the previous
+native compiler and atomically installs the staged file without overwriting.
+Older compilers and packages beyond the 1 MiB raw writer limit retain the
+host writer; a selected native write failure is not retried through Rust.
+
 Stage ABI 15 replaces the entry bytes with their file offset. The
 emitter reads the entry before preparing emission, then seeks back to
 the first body. The emission request contains only metadata and the

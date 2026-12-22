@@ -946,7 +946,7 @@ pub(crate) fn standalone_output_abi(path: &Path) -> R<u8> {
     use std::io::{Seek, SeekFrom};
     if !standalone_supports_source_path(path)? { return Ok(0); }
     let mut executable = fs::File::open(path).map_err(|e| e.to_string())?;
-    for (offset, expected, abi) in [(1944, b"BINAWR04", 4), (1996, b"BINAWR04", 4), (1944, b"BINAWR03", 3), (1784, b"BINAWR02", 2), (1720, b"BINAWR01", 1)] {
+    for (offset, expected, abi) in [(2020, b"BINAWR05", 5), (1944, b"BINAWR04", 4), (1996, b"BINAWR04", 4), (1944, b"BINAWR03", 3), (1784, b"BINAWR02", 2), (1720, b"BINAWR01", 1)] {
         executable.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
         let mut marker = [0; 8];
         match executable.read_exact(&mut marker) {
@@ -972,6 +972,32 @@ pub(crate) fn publish_standalone_directory(
     )?;
     if !out.is_empty() { return Err("unexpected native publisher output".into()); }
     Ok(())
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub(crate) fn stage_standalone_linked_package(
+    compiler: &Path, scratch: &Scratch, destination: &Path, bytes: &[u8],
+) -> R<bool> {
+    use std::{ffi::OsStr, os::unix::fs::PermissionsExt};
+    // Older workers and packages exceeding the checked raw input arena
+    // retain the existing host writer. Once selected, this path never falls back.
+    if bytes.len() > 1_048_576 || standalone_output_abi(compiler)? < 5 { return Ok(false); }
+    let staged = std::path::absolute(scratch.0.join("linked-package.bpk")).map_err(|e| e.to_string())?;
+    let out = call_standalone_with_input(
+        compiler, scratch, Stdio::piped(), Some(bytes),
+        &[OsStr::new("write-executable"), OsStr::new("p"), staged.as_os_str()],
+    )?;
+    if !out.is_empty() { return Err("unexpected native linked package writer output".into()); }
+    let file = fs::File::open(&staged).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() != bytes.len() as u64 || meta.permissions().mode() & 0o777 != 0o600 {
+        return Err("invalid native staged linked package".into());
+    }
+    file.sync_all().map_err(|e| e.to_string())?;
+    fs::hard_link(&staged,destination).map_err(|e| e.to_string())?;
+    let parent=destination.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    fs::File::open(parent).and_then(|f|f.sync_all()).map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -1428,6 +1454,7 @@ impl StandaloneEmitter {
             (1, 1736) => 1728, // Compiler with native executable writing.
             (1, 1800) => 1792, // Compiler with native paired publication.
             (1, 1960) => 1952, // Compiler with native child wait.
+            (1, 2036) => 2028, // Native package writer mode.
             (1, 2012) => 2004, // Compiler with native batch compilation.
             (2..=8, 1352) => 1344, // Legacy single-request stage.
             (2..=8, 1504) => 1496, // Resident-capable stage.

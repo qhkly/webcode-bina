@@ -227,10 +227,10 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     assert!(!rejected_output.exists());
     // The paired rebuild recognizes this marker and must use the native
     // writer for the second and third generations, not the legacy writer.
-    assert_eq!(&expected_compiler[1944..1952], b"BINAWR04");
-    let write_executable = |bytes: &[u8], dest: &Path| {
+    assert_eq!(&expected_compiler[2020..2028], b"BINAWR05");
+    let write_raw = |mode: &str, bytes: &[u8], dest: &Path| {
         let mut child = Command::new(&compiler)
-            .args(["write-executable", "-"]).arg(dest).env_clear()
+            .args(["write-executable", mode]).arg(dest).env_clear()
             .current_dir(&third).stdin(Stdio::piped()).stdout(Stdio::piped())
             .spawn().unwrap();
         let sent = child.stdin.take().unwrap().write_all(bytes);
@@ -238,6 +238,15 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         if output.status.success() { sent.unwrap(); }
         output
     };
+    let write_executable = |bytes, dest| write_raw("-", bytes, dest);
+    let package_out = root.join("native linked package write");
+    assert!(write_raw("p", &result.stdout, &package_out).status.success());
+    assert_eq!(fs::read(&package_out).unwrap(), result.stdout);
+    assert!(!write_raw("p", &result.stdout, &package_out).status.success());
+    assert_eq!(fs::read(&package_out).unwrap(), result.stdout);
+    let bad_package_out = root.join("rejected native package");
+    assert!(!write_raw("p", &expected_emitter, &bad_package_out).status.success());
+    assert!(!bad_package_out.exists());
     let exe_out = root.join("native executable write");
     assert!(write_executable(&expected_emitter, &exe_out).status.success());
     assert_eq!(fs::read(&exe_out).unwrap(), expected_emitter);
@@ -822,8 +831,8 @@ esac
     assert_eq!(state, sha2::Sha256::digest(&page).to_vec());
     assert!(invoke([15,0,0], &[&state,&[0;65]]).is_empty());
     let layout = invoke([13,1,0], &[&4u32.to_le_bytes()]);
-    assert_eq!(layout.len(), 8 + 1952);
-    assert_eq!(&layout[layout.len() - 8..], b"BINAWR04");
+    assert_eq!(layout.len(), 8 + 2028);
+    assert_eq!(&layout[layout.len() - 8..], b"BINAWR05");
     assert_eq!(&layout[..4], &16384u32.to_le_bytes());
     assert_eq!(&layout[4..8], &256u32.to_le_bytes());
     assert!(invoke([13,0,0], &[&4u32.to_le_bytes()]).is_empty());
@@ -1072,7 +1081,7 @@ fn oversized_linked_emitter_runs_with_function_windows() -> Result<(), String> {
     let page: Vec<_> = (0..4096).map(|i| (i * 137) as u8).collect();
     assert_eq!(call([18, 0, 0], &[&page[..2004], &page[2004..]]), page);
     let layout = call([13, 1, 0], &[&4u32.to_le_bytes()]);
-    assert_eq!(layout.len(), 1960);
-    assert_eq!(&layout[layout.len() - 8..], b"BINAWR04");
+    assert_eq!(layout.len(), 2036);
+    assert_eq!(&layout[layout.len() - 8..], b"BINAWR05");
     Ok(())
 }

@@ -212,12 +212,21 @@ Lpublish:
   b.cc Lsuccess
   b Lfail
 Lraw:
+  ldr x9, [x1, #16]
+  ldrb w24, [x9]
+  cmp w24, #112
+  b.ne Lraw_setup
+  ldrb w9, [x9, #1]
+  cbnz w9, Lfail
+Lraw_setup:
   ldr x28, [x1, #24]
   sub sp, sp, #257, lsl #12
   mov x19, sp
   mov x22, #1
   movk x22, #16, lsl #16
   bl Lread_bounded
+  cmp w24, #112
+  b.eq Lraw_package
   cmp x21, #4
   b.lo Lfail
   ldr w9, [x19]
@@ -226,6 +235,16 @@ Lraw:
   cmp w9, w10
   b.ne Lfail
   mov x2, #448
+  b Lopen_output
+Lraw_package:
+  cmp x21, #20
+  b.lo Lfail
+  ldr x9, [x19]
+  adr x10, Lpackage_magic
+  ldr x10, [x10]
+  cmp x9, x10
+  b.ne Lfail
+  mov x2, #384
   b Lopen_output
 // x22 is the payload limit plus one overflow-probe byte.
 Lread_bounded:
@@ -259,5 +278,7 @@ Lpublish_flag:
 Lrun_flag:
   .asciz "run-compiler"
   .p2align 2
-  .ascii "BINAWR04"
+Lpackage_magic:
+  .ascii "BINAIR01"
+  .ascii "BINAWR05"
 Lbody:

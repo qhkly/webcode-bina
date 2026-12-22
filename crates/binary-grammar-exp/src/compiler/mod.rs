@@ -701,15 +701,25 @@ pub(crate) fn link_encoded_unit(
         if relocated.len()!=body.len() {return Err("raw body relocation failed".into());}
         bodies.extend(relocated);
     }
-    let out=compiled::write_raw_native_link(
-        reachable,
-        functions.values().zip(&final_ids).filter_map(|(&(row,_),&id)|
-            (id!=0).then_some((u64::from(id),&row[8..]))),
-        entry,
-        u64::from(final_ids[usize::from(ids[&root_key])-1]),
-        &bodies,
-        policy,
-    )?;
+    let entry_id=final_ids[usize::from(ids[&root_key])-1];
+    let rows=functions.values().zip(&final_ids).filter_map(|(&(row,_),&id)|
+        (id!=0).then_some((u64::from(id),&row[8..])));
+    let tails_len=rows.clone().map(|(_,tail)|tail.len()).sum::<usize>();
+    let expected=38+entry.len()+8*reachable+tails_len+bodies.len();
+    let out=if let Some(plan)=plan_targets.filter(|_| expected<65_534 && (1..=128).contains(&entry.len())) {
+        let mut frame=vec![255,252,reachable as u8,entry_id,entry.len() as u8];
+        frame.extend_from_slice(&(tails_len as u16).to_be_bytes());
+        frame.extend_from_slice(entry.as_bytes());
+        for (_,tail) in rows {frame.extend_from_slice(tail);}
+        frame.extend_from_slice(&bodies);
+        let reply=plan(&frame).map_err(|e|format!("independent linked package assembly: {e}"))?;
+        if reply.first()!=Some(&7) || reply.len()!=expected+1 {
+            return Err("independent native linker rejected package assembly".into());
+        }
+        reply.into_iter().skip(1).collect()
+    }else{
+        compiled::write_raw_native_link(reachable,rows,entry,u64::from(entry_id),&bodies,policy)?
+    };
     load_compiled_package(&out)?.require_linked()?;
     Ok(out)
 }

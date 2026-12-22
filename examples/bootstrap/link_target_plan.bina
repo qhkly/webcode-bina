@@ -176,6 +176,42 @@ fn relocate_plan(frame:Bytes)->Bytes {
         }
     }
 }
+fn package_rows(frame:Bytes,start:Int,stop:Int,count:Int)->Bytes {
+    let state:Bytes=while s:Bytes=byte_push(word(start),0);byte_len(s)>=3 && be16(s,0)<stop {
+        let pos:Int=be16(s,0);
+        let n:Int=byte_at(s,2)+1;
+        let arity:Int=byte_at(frame,pos);
+        let end:Int=pos+2+9*arity;
+        if end>stop || n>count || arity>32 {bytes(0x)}else{
+            let check:Int=while j:Int=pos+1;j<pos+arity+2 && byte_at(frame,j)<=3{j+1};
+            if check!=pos+arity+2 {bytes(0x)}else{
+                let id:Bytes=byte_push(bytes(0x),n);
+                let row:Bytes=byte_concat(byte_concat(id,bytes(0x00000000000000)),byte_slice(frame,pos,end));
+                byte_concat(byte_push(word(end),n),byte_concat(byte_slice(s,3,byte_len(s)),row))
+            }
+        }
+    };
+    if byte_len(state)>=3 && be16(state,0)==stop && byte_at(state,2)==count {byte_slice(state,3,byte_len(state))}else{bytes(0x)}
+}
+fn assemble_package(frame:Bytes)->Bytes {
+    let size:Int=byte_len(frame);
+    if size<8 || size>65534 {bytes(0x)}else{
+        let count:Int=byte_at(frame,2);
+        let entry:Int=byte_at(frame,3);
+        let name:Int=byte_at(frame,4);
+        let start:Int=7+name;
+        let stop:Int=start+be16(frame,5);
+        if count==0 || count>254 || entry==0 || entry>count || name==0 || name>128 || stop>=size || size+32+8*count>65534 {bytes(0x)}else{
+            let rows:Bytes=package_rows(frame,start,stop,count);
+            if byte_len(rows)==0 {bytes(0x)}else{
+                let header:Bytes=byte_concat(byte_push(bytes(0x0742494e4149523031),count),bytes(0x0000000000000001000000));
+                let exported:Bytes=byte_concat(byte_slice(frame,4,5),byte_concat(byte_slice(frame,7,start),byte_push(bytes(0x),entry)));
+                let tail:Bytes=byte_concat(bytes(0x00000000000000),byte_concat(byte_slice(frame,stop,size),bytes(0x000000000000000000)));
+                byte_concat(byte_concat(header,rows),byte_concat(exported,tail))
+            }
+        }
+    }
+}
 pub fn link_targets(frame:Bytes)->Bytes {
     if byte_len(frame)>=2 && be16(frame,0)==65535 {
         if byte_len(frame)<6 || byte_len(frame)>65534 {bytes(0x)}else{dense_plan(frame)}
@@ -184,7 +220,7 @@ pub fn link_targets(frame:Bytes)->Bytes {
             if byte_len(frame)>65534 {bytes(0x)}else{target_batch(frame)}
         }else{
             if byte_len(frame)>=2 && be16(frame,0)==65533 {relocate_plan(frame)}
-            else{target_table(frame)}
+            else{if byte_len(frame)>=2 && be16(frame,0)==65532 {assemble_package(frame)}else{target_table(frame)}}
         }
     }
 }

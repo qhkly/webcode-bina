@@ -223,6 +223,16 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         assert!(run(&bad_edge).is_empty());
         assert!(run(&edge_plan[..edge_plan.len()-1]).is_empty());
         assert!(run(&[255,255,0,5,0,0]).is_empty());
+        let body=[&[0][..],&42i64.to_le_bytes()].concat();
+        let assemble=[&[255,252,1,1,3,0,2][..],b"run",&[0,0],&body].concat();
+        let assembled=run(&assemble);
+        assert_eq!(assembled.first(),Some(&7));
+        let simple=compiler::load_compiled_package(&assembled[1..])?;
+        simple.require_linked()?;
+        assert_eq!(simple.call_export("run",&[])?,compiler::Val::Int(42));
+        let mut bad_package=assemble.clone();
+        bad_package[11]=4;
+        assert!(run(&bad_package).is_empty());
         let call=[&[3][..],&19u64.to_le_bytes(),&[0,0]].concat();
         let pairs=[&19u64.to_le_bytes()[..],&2u64.to_le_bytes()].concat();
         let request=[&[255,253,0,11][..],&call,&pairs].concat();

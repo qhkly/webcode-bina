@@ -2437,5 +2437,8 @@ The helper also computes reachable functions and their dense numbering
 together for graphs within its input window. The worker validates the
 returned numbering and closure before use; large graphs keep the previous
 emitter path. The helper also rewrites target IDs in bounded function bodies;
-a missing target or malformed body is rejected. Rust still orchestrates the
-link and verifies the packages.
+a missing target or malformed body is rejected. If the complete linked
+package fits the native output window, the helper assembles it in a single
+request, including its directory and deterministic root. Larger packages
+retain the chunked record writer. Rust still orchestrates the link and
+fully validates the assembled packages.

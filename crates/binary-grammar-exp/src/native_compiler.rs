@@ -1605,7 +1605,7 @@ impl StandaloneEmitter {
     }
 
     pub(crate) fn run_link_target_planner(&self, planner: &Path, frame: &[u8]) -> R<Vec<u8>> {
-        call_standalone_with_limited_output(planner,&self.scratch,Stdio::piped(),Some(frame),&[],4097)
+        call_standalone_with_limited_output(planner,&self.scratch,Stdio::piped(),Some(frame),&[],65_534)
     }
 
     pub(crate) fn emit_rebuild_file(

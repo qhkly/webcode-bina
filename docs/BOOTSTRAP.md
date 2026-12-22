@@ -2430,7 +2430,9 @@ for the bounded local/import target table. It is not included in the emitter
 image. The paired worker builds it with the previous Bina tools and uses
 its output for module target tables of up to 254 records. Older snapshots
 without the source or file-emission capability, and larger tables, retain
-the existing path. Once the helper is selected, rejection does not fall back.
+the existing path. Once the helper is selected, rejection does not fall back. Eligible module
+tables are processed in bounded batches, and a malformed table rejects the
+whole batch rather than yielding partial bindings.
 The helper also computes reachable functions and their dense numbering
 together for graphs within its input window. The worker validates the
 returned numbering and closure before use; large graphs keep the previous

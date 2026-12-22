@@ -535,17 +535,36 @@ pub(crate) fn link_encoded_unit(
             table.extend_from_slice(&ids[to].to_be_bytes());
         }
         if let Some(plan)=plan_targets {
-            for (module,(count,table)) in &mut module_targets {
-                // Keep the previous path for modules outside this prototype's
-                // bounded record window. A selected planner failure is fatal.
-                if table.len()>2540 {continue;}
-                let frame=[count.to_be_bytes().as_slice(),table.as_slice()].concat();
-                let result=plan(&frame).map_err(|e|format!("native link targets for {module}: {e}"))?;
-                if result.first()!=Some(&1) || result.len()!=table.len()+1 {
-                    return Err(format!("native link target planner rejected {module}"));
+            let mut frame=vec![255,254];
+            let mut pending=Vec::new();
+            let flush=|frame:&mut Vec<u8>, pending:&mut Vec<&mut Vec<u8>>| -> R<()> {
+                if pending.is_empty() {return Ok(());}
+                let expected=1+pending.iter().map(|table|table.len()).sum::<usize>();
+                let result=plan(frame).map_err(|e|format!("native link target batch: {e}"))?;
+                if result.first()!=Some(&3) || result.len()!=expected {
+                    return Err("native link target planner rejected a module batch".into());
                 }
-                *table=result.into_iter().skip(1).collect();
+                let mut rest=&result[1..];
+                for table in pending.drain(..) {
+                    let (rows,next)=rest.split_at(table.len());
+                    table.copy_from_slice(rows);
+                    rest=next;
+                }
+                frame.truncate(2);
+                Ok(())
+            };
+            for (count,table) in module_targets.values_mut() {
+                // Preserve legacy support beyond the helper's per-module window.
+                if table.len()>2540 {continue;}
+                if frame.len()+4+table.len()>65_534 {
+                    flush(&mut frame,&mut pending)?;
+                }
+                frame.extend_from_slice(&((table.len()+2) as u16).to_be_bytes());
+                frame.extend_from_slice(&count.to_be_bytes());
+                frame.extend_from_slice(table);
+                pending.push(table);
             }
+            flush(&mut frame,&mut pending)?;
         }
     }
     for (key,(_,body)) in &functions {

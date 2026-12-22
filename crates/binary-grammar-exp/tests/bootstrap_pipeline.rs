@@ -209,6 +209,13 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         let frame=[&[0,1][..],&locals,&imports].concat();
         assert_eq!(run(&frame),[&[1][..],&locals,&imports].concat());
         assert_eq!(run(&[0,0]),[1]);
+        let second=[&[0,1][..],&row(7,4096)].concat();
+        let batch=[&[255,254,0,22][..],&frame,&[0,12],&second].concat();
+        assert_eq!(run(&batch),[&[3][..],&locals,&imports,&second[2..]].concat());
+        assert!(run(&batch[..batch.len()-1]).is_empty());
+        let mut malformed=batch.clone();
+        *malformed.last_mut().unwrap()=1;
+        assert!(run(&malformed).is_empty(),"failure in one module rejects the entire batch");
         let edge_plan = [255,255,0,5,0,3,0,2,0,1,0,3,0,2,0,1,0,3];
         assert_eq!(run(&edge_plan),[4,1,2,3,0,0]);
         let mut bad_edge=edge_plan;

@@ -74,9 +74,30 @@ fn dense_plan(frame:Bytes)->Bytes {
         if byte_len(state)==byte_len(flags)+2 {byte_slice(state,1,byte_len(state))}else{bytes(0x)}
     }
 }
+fn target_batch(frame:Bytes)->Bytes {
+    let n:Int=byte_len(frame);
+    let state:Bytes=while s:Bytes=bytes(0x000203);byte_len(s)>=3 && be16(s,0)<n {
+        let i:Int=be16(s,0);
+        if i+2>n {bytes(0x)}else{
+            let size:Int=be16(frame,i);
+            let end:Int=i+2+size;
+            if size<2 || size>2542 || end>n {bytes(0x)}else{
+                let table:Bytes=target_table(byte_slice(frame,i+2,end));
+                if byte_len(table)!=size-1 {bytes(0x)}else{
+                    byte_concat(byte_concat(word(end),byte_slice(s,2,byte_len(s))),byte_slice(table,1,byte_len(table)))
+                }
+            }
+        }
+    };
+    if byte_len(state)>=3 && be16(state,0)==n {byte_slice(state,2,byte_len(state))}else{bytes(0x)}
+}
 pub fn link_targets(frame:Bytes)->Bytes {
     if byte_len(frame)>=2 && be16(frame,0)==65535 {
         if byte_len(frame)<6 || byte_len(frame)>65534 {bytes(0x)}else{dense_plan(frame)}
-    }else{target_table(frame)}
+    }else{
+        if byte_len(frame)>=2 && be16(frame,0)==65534 {
+            if byte_len(frame)>65534 {bytes(0x)}else{target_batch(frame)}
+        }else{target_table(frame)}
+    }
 }
 fn main()->Int {0}

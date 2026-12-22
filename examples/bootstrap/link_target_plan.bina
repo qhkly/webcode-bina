@@ -221,15 +221,22 @@ fn link_job(frame:Bytes)->Bytes {
     if n<8 || n>65534 {bytes(0x)}else{
         let count:Int=byte_at(frame,2);
         let start:Int=7+byte_at(frame,4)+be16(frame,5);
-        if count==0 || count>254 || start>=n {bytes(0x)}else{
-            let state:Bytes=while s:Bytes=byte_push(word(start),0);byte_len(s)>=3 && be16(s,0)<n{
+        if count==0 || count>254 || start+2>=n {bytes(0x)}else{
+            let first:Int=start+2+be16(frame,start);
+            let table:Bytes=if first<n {byte_slice(frame,start+2,first)}else{bytes(0x)};
+            let seed:Bytes=if byte_len(table)==0 || byte_len(table)>4096 {bytes(0x)}else{byte_push(word(first),0)};
+            let state:Bytes=while s:Bytes=seed;byte_len(s)>=3 && be16(s,0)<n{
                 let pos:Int=be16(s,0);
                 let k:Int=byte_at(s,2)+1;
                 if pos+4>n || k>count {bytes(0x)}else{
                     let body:Int=pos+4+be16(frame,pos);
                     let end:Int=body+be16(frame,pos+2);
                     if body==pos+4 || end>n {bytes(0x)}else{
-                        let out:Bytes=rewrite_body(byte_slice(frame,pos+4,body),byte_slice(frame,body,end));
+                        let source:Bytes=byte_slice(frame,pos+4,body);
+                        let map:Bytes=byte_slice(frame,body,end);
+                        let dense:Bytes=byte_concat(bytes(0xb7),byte_concat(word(byte_len(map)),byte_concat(map,table)));
+                        let fixed:Bytes=relocation_map(dense);
+                        let out:Bytes=if byte_len(fixed)==0 {bytes(0x)}else{relocate(source,byte_slice(fixed,1,byte_len(fixed)))};
                         if byte_len(out)!=body-pos-4 {bytes(0x)}else{
                             byte_concat(byte_push(word(end),k),byte_concat(byte_slice(s,3,byte_len(s)),out))
                         }
@@ -253,7 +260,7 @@ pub fn link_targets(frame:Bytes)->Bytes {
             else{
                 if byte_len(frame)>=2 && be16(frame,0)==65532 {assemble_package(frame,false)}else{
                     if byte_len(frame)>=2 && be16(frame,0)==65531 {assemble_package(frame,true)}else{
-                        if byte_len(frame)>=2 && be16(frame,0)==65530 {link_job(frame)}else{target_table(frame)}
+                        if byte_len(frame)>=2 && be16(frame,0)==65529 {link_job(frame)}else{target_table(frame)}
                     }
                 }
             }

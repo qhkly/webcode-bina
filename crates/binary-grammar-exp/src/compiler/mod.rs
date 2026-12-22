@@ -665,9 +665,10 @@ pub(crate) fn link_encoded_unit(
         };
         (reachable,final_ids)
     };
-    let mut jobs=Vec::with_capacity(reachable);
-    for ((&(_,body),targets),&id) in functions.values().zip(&calls).zip(&final_ids) {
-        if id==0 {continue;}
+    let jobs:Vec<_>=functions.values().zip(&calls).zip(&final_ids)
+        .filter_map(|((&(_,body),targets),&id)|(id!=0).then_some((body,targets)))
+        .collect();
+    let build_map=|targets:&[(u64,u16)]| -> R<Vec<u8>> {
         let mut map=Vec::new();
         if native_renumber && targets.len()<=4096 {
             map.push(183);
@@ -688,8 +689,8 @@ pub(crate) fn link_encoded_unit(
                 map.extend_from_slice(&new.to_le_bytes());
             }
         }
-        jobs.push((body,map));
-    }
+        Ok(map)
+    };
     let entry_id=final_ids[usize::from(ids[&root_key])-1];
     let rows=functions.values().zip(&final_ids).filter_map(|(&(row,_),&id)|
         (id!=0).then_some((u64::from(id),&row[8..])));
@@ -697,7 +698,8 @@ pub(crate) fn link_encoded_unit(
     let framing_len=38+entry.len()+8*reachable+tails_len;
     let body_len=jobs.iter().map(|(body,_)|body.len()).sum::<usize>();
     let expected=framing_len+body_len;
-    let job_len=7+entry.len()+tails_len+jobs.iter().map(|(body,map)|4+body.len()+map.len()).sum::<usize>();
+    let job_len=9+entry.len()+tails_len+final_ids.len()
+        +jobs.iter().map(|(body,targets)|4+body.len()+10*targets.len()).sum::<usize>();
     let header=|mode:u8| {
         let mut frame=vec![255,mode,reachable as u8,entry_id,entry.len() as u8];
         frame.extend_from_slice(&(tails_len as u16).to_be_bytes());
@@ -705,13 +707,19 @@ pub(crate) fn link_encoded_unit(
         for (_,tail) in rows.clone() {frame.extend_from_slice(tail);}
         frame
     };
-    if let Some(plan)=plan_targets.filter(|_| expected<65_534 && job_len<=65_534 && (1..=128).contains(&entry.len())) {
-        let mut frame=header(250);
-        for (body,map) in &jobs {
+    if let Some(plan)=plan_targets.filter(|_| native_renumber && expected<65_534
+        && job_len<=65_534 && (1..=128).contains(&entry.len())) {
+        let mut frame=header(249);
+        frame.extend_from_slice(&(final_ids.len() as u16).to_be_bytes());
+        frame.extend_from_slice(&final_ids);
+        for (body,targets) in &jobs {
             frame.extend_from_slice(&(body.len() as u16).to_be_bytes());
-            frame.extend_from_slice(&(map.len() as u16).to_be_bytes());
+            frame.extend_from_slice(&((10*targets.len()) as u16).to_be_bytes());
             frame.extend_from_slice(body);
-            frame.extend_from_slice(map);
+            for (old,to) in *targets {
+                frame.extend_from_slice(&old.to_le_bytes());
+                frame.extend_from_slice(&to.to_be_bytes());
+            }
         }
         let reply=plan(&frame).map_err(|e|format!("independent native link job: {e}"))?;
         if reply.first()!=Some(&7) || reply.len()!=expected+1 {
@@ -722,7 +730,8 @@ pub(crate) fn link_encoded_unit(
         return Ok(out);
     }
     let mut bodies=Vec::with_capacity(body_len);
-    for (body,map) in jobs {
+    for (body,targets) in jobs {
+        let map=build_map(targets)?;
         let relocated=if let Some(plan)=plan_targets.filter(|_| body.len()+map.len()<=65_530) {
             let frame=[&[255,253][..],&(body.len() as u16).to_be_bytes(),body,&map].concat();
             let reply=plan(&frame).map_err(|e|format!("independent function relocation: {e}"))?;

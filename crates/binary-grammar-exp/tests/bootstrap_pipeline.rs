@@ -223,6 +223,16 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         assert!(run(&bad_edge).is_empty());
         assert!(run(&edge_plan[..edge_plan.len()-1]).is_empty());
         assert!(run(&[255,255,0,5,0,0]).is_empty());
+        let call=[&[3][..],&19u64.to_le_bytes(),&[0,0]].concat();
+        let pairs=[&19u64.to_le_bytes()[..],&2u64.to_le_bytes()].concat();
+        let request=[&[255,253,0,11][..],&call,&pairs].concat();
+        assert_eq!(run(&request),[&[6,3][..],&2u64.to_le_bytes(),&[0,0]].concat());
+        assert!(run(&request[..request.len()-1]).is_empty());
+        let bad=[&[255,253,0,11][..],&call,&7u64.to_le_bytes(),&2u64.to_le_bytes()].concat();
+        assert!(run(&bad).is_empty());
+        let dense=[&[183,0,10][..],&19u64.to_le_bytes(),&[0,1,2]].concat();
+        assert_eq!(run(&[&[255,253,0,11][..],&call,&dense].concat()),
+            [&[6,3][..],&2u64.to_le_bytes(),&[0,0]].concat());
         for invalid in [
             [&[0,1][..],&locals,&row(7,2)].concat(),
             [&[0,1][..],&row(0,1)].concat(),

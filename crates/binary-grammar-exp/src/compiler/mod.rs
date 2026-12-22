@@ -688,7 +688,16 @@ pub(crate) fn link_encoded_unit(
                 map.extend_from_slice(&new.to_le_bytes());
             }
         }
-        let relocated=op(policy,7,body,&map)?;
+        let relocated=if let Some(plan)=plan_targets.filter(|_| body.len()+map.len()<=65_530) {
+            let frame=[&[255,253][..],&(body.len() as u16).to_be_bytes(),body,&map].concat();
+            let reply=plan(&frame).map_err(|e|format!("independent function relocation: {e}"))?;
+            if reply.first()!=Some(&6) || reply.len()!=body.len()+1 {
+                return Err("independent native linker rejected function relocation".into());
+            }
+            reply.into_iter().skip(1).collect()
+        }else{
+            op(policy,7,body,&map)?
+        };
         if relocated.len()!=body.len() {return Err("raw body relocation failed".into());}
         bodies.extend(relocated);
     }

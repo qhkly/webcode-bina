@@ -91,13 +91,101 @@ fn target_batch(frame:Bytes)->Bytes {
     };
     if byte_len(state)>=3 && be16(state,0)==n {byte_slice(state,2,byte_len(state))}else{bytes(0x)}
 }
+fn le32(b:Bytes,i:Int)->Int {byte_at(b,i)+256*byte_at(b,i+1)+65536*byte_at(b,i+2)+16777216*byte_at(b,i+3)}
+fn target(mapping:Bytes,id:Bytes)->Bytes {
+    let i:Int=while k:Int=0;k+16<=byte_len(mapping) && byte_slice(mapping,k,k+8)!=id{k+16};
+    if i+16>byte_len(mapping) {bytes(0x)}else{byte_slice(mapping,i+8,i+16)}
+}
+fn relocation_record(b:Bytes,i:Int,m:Bytes)->Bytes {
+    let tag:Int=byte_at(b,i);
+    let size:Int=if tag==0 || tag==4 || tag==9 {9}else{
+        if tag==1 || tag==5 {2}else{
+            if tag==2 {10}else{
+                if tag==3 {11}else{
+                    if tag==6 || tag==8 || tag==10 {1}else{
+                        if tag==7 && i+5<=byte_len(b) {5+le32(b,i+1)}else{0}
+                    }
+                }
+            }
+        }
+    };
+    if size==0 || i+size>byte_len(b) {bytes(0x)}else{
+        let children:Int=if tag==3 {byte_at(b,i+10)}else{
+            if tag==4 || tag==5 {2}else{
+                if tag==6 || tag==9 || tag==10 {3}else{if tag==8 {1}else{0}}
+            }
+        };
+        if children>32 {bytes(0x)}else{
+            let record:Bytes=if tag==3 {
+                let id:Bytes=target(m,byte_slice(b,i+1,i+9));
+                if byte_len(id)!=8 || id==bytes(0x0000000000000000) {bytes(0x)}
+                else{byte_concat(bytes(0x03),byte_concat(id,byte_slice(b,i+9,i+11)))}
+            }else{byte_slice(b,i,i+size)};
+            if byte_len(record)!=size {bytes(0x)}
+            else{byte_concat(word(children),record)}
+        }
+    }
+}
+fn relocate(b:Bytes,m:Bytes)->Bytes {
+    if byte_len(b)==0 || byte_len(b)>65532 || (while n:Int=byte_len(m);n>=16{n-16})!=0 {bytes(0x)}else{
+        let state:Bytes=while s:Bytes=bytes(0x0001);byte_len(s)>=2 && be16(s,0)>0 && byte_len(s)-2<byte_len(b){
+            let i:Int=byte_len(s)-2;
+            let next:Bytes=relocation_record(b,i,m);
+            if byte_len(next)<3 {bytes(0x)}else{
+                let pending:Int=be16(s,0)-1+be16(next,0);
+                if pending>65535 {bytes(0x)}else{
+                    byte_concat(word(pending),byte_concat(byte_slice(s,2,byte_len(s)),byte_slice(next,2,byte_len(next))))
+                }
+            }
+        };
+        if byte_len(state)==byte_len(b)+2 && be16(state,0)==0 {byte_slice(state,2,byte_len(state))}else{bytes(0x)}
+    }
+}
+fn relocation_map(frame:Bytes)->Bytes {
+    if byte_len(frame)<3 || byte_at(frame,0)!=183 {bytes(0x)}else{
+        let last:Int=3+be16(frame,1);
+        if last>byte_len(frame) {bytes(0x)}else{
+            let out:Bytes=while st:Bytes=bytes(0x0003);byte_len(st)>=2 && be16(st,0)<last{
+                let pos:Int=be16(st,0);
+                if pos+10>last {bytes(0x)}else{
+                    let target:Int=be16(frame,pos+8);
+                    let slot:Int=last+target-1;
+                    if target==0 || slot>=byte_len(frame) || byte_at(frame,slot)==0 {bytes(0x)}else{
+                        let pair:Bytes=byte_concat(byte_slice(frame,pos,pos+8),byte_concat(byte_slice(frame,slot,slot+1),bytes(0x00000000000000)));
+                        byte_concat(word(pos+10),byte_concat(byte_slice(st,2,byte_len(st)),pair))
+                    }
+                }
+            };
+            if byte_len(out)>=2 && be16(out,0)==last {byte_concat(bytes(0x01),byte_slice(out,2,byte_len(out)))}else{bytes(0x)}
+        }
+    }
+}
+
+fn relocate_plan(frame:Bytes)->Bytes {
+    let n:Int=byte_len(frame);
+    if n<5 || n>65534 {bytes(0x)}else{
+        let stop:Int=4+be16(frame,2);
+        if stop<=4 || stop>n {bytes(0x)}else{
+            let body:Bytes=byte_slice(frame,4,stop);
+            let plan:Bytes=byte_slice(frame,stop,n);
+            let changed:Bytes=if (while n:Int=byte_len(plan);n>=16{n-16})==0 {relocate(body,plan)}else{
+                let pairs:Bytes=relocation_map(plan);
+                if byte_len(pairs)==0 {bytes(0x)}else{relocate(body,byte_slice(pairs,1,byte_len(pairs)))}
+            };
+            if byte_len(changed)==byte_len(body) {byte_concat(bytes(0x06),changed)}else{bytes(0x)}
+        }
+    }
+}
 pub fn link_targets(frame:Bytes)->Bytes {
     if byte_len(frame)>=2 && be16(frame,0)==65535 {
         if byte_len(frame)<6 || byte_len(frame)>65534 {bytes(0x)}else{dense_plan(frame)}
     }else{
         if byte_len(frame)>=2 && be16(frame,0)==65534 {
             if byte_len(frame)>65534 {bytes(0x)}else{target_batch(frame)}
-        }else{target_table(frame)}
+        }else{
+            if byte_len(frame)>=2 && be16(frame,0)==65533 {relocate_plan(frame)}
+            else{target_table(frame)}
+        }
     }
 }
 fn main()->Int {0}

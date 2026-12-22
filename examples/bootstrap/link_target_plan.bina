@@ -161,6 +161,12 @@ fn relocation_map(frame:Bytes)->Bytes {
     }
 }
 
+fn rewrite_body(body:Bytes,plan:Bytes)->Bytes {
+    if (while n:Int=byte_len(plan);n>=16{n-16})==0 {relocate(body,plan)}else{
+        let pairs:Bytes=relocation_map(plan);
+        if byte_len(pairs)==0 {bytes(0x)}else{relocate(body,byte_slice(pairs,1,byte_len(pairs)))}
+    }
+}
 fn relocate_plan(frame:Bytes)->Bytes {
     let n:Int=byte_len(frame);
     if n<5 || n>65534 {bytes(0x)}else{
@@ -168,10 +174,7 @@ fn relocate_plan(frame:Bytes)->Bytes {
         if stop<=4 || stop>n {bytes(0x)}else{
             let body:Bytes=byte_slice(frame,4,stop);
             let plan:Bytes=byte_slice(frame,stop,n);
-            let changed:Bytes=if (while n:Int=byte_len(plan);n>=16{n-16})==0 {relocate(body,plan)}else{
-                let pairs:Bytes=relocation_map(plan);
-                if byte_len(pairs)==0 {bytes(0x)}else{relocate(body,byte_slice(pairs,1,byte_len(pairs)))}
-            };
+            let changed:Bytes=rewrite_body(body,plan);
             if byte_len(changed)==byte_len(body) {byte_concat(bytes(0x06),changed)}else{bytes(0x)}
         }
     }
@@ -213,6 +216,32 @@ fn assemble_package(frame:Bytes,parts:Bool)->Bytes {
         }
     }
 }
+fn link_job(frame:Bytes)->Bytes {
+    let n:Int=byte_len(frame);
+    if n<8 || n>65534 {bytes(0x)}else{
+        let count:Int=byte_at(frame,2);
+        let start:Int=7+byte_at(frame,4)+be16(frame,5);
+        if count==0 || count>254 || start>=n {bytes(0x)}else{
+            let state:Bytes=while s:Bytes=byte_push(word(start),0);byte_len(s)>=3 && be16(s,0)<n{
+                let pos:Int=be16(s,0);
+                let k:Int=byte_at(s,2)+1;
+                if pos+4>n || k>count {bytes(0x)}else{
+                    let body:Int=pos+4+be16(frame,pos);
+                    let end:Int=body+be16(frame,pos+2);
+                    if body==pos+4 || end>n {bytes(0x)}else{
+                        let out:Bytes=rewrite_body(byte_slice(frame,pos+4,body),byte_slice(frame,body,end));
+                        if byte_len(out)!=body-pos-4 {bytes(0x)}else{
+                            byte_concat(byte_push(word(end),k),byte_concat(byte_slice(s,3,byte_len(s)),out))
+                        }
+                    }
+                }
+            };
+            if byte_len(state)<3 || be16(state,0)!=n || byte_at(state,2)!=count {bytes(0x)}else{
+                assemble_package(byte_concat(byte_slice(frame,0,start),byte_slice(state,3,byte_len(state))),false)
+            }
+        }
+    }
+}
 pub fn link_targets(frame:Bytes)->Bytes {
     if byte_len(frame)>=2 && be16(frame,0)==65535 {
         if byte_len(frame)<6 || byte_len(frame)>65534 {bytes(0x)}else{dense_plan(frame)}
@@ -223,7 +252,9 @@ pub fn link_targets(frame:Bytes)->Bytes {
             if byte_len(frame)>=2 && be16(frame,0)==65533 {relocate_plan(frame)}
             else{
                 if byte_len(frame)>=2 && be16(frame,0)==65532 {assemble_package(frame,false)}else{
-                    if byte_len(frame)>=2 && be16(frame,0)==65531 {assemble_package(frame,true)}else{target_table(frame)}
+                    if byte_len(frame)>=2 && be16(frame,0)==65531 {assemble_package(frame,true)}else{
+                        if byte_len(frame)>=2 && be16(frame,0)==65530 {link_job(frame)}else{target_table(frame)}
+                    }
                 }
             }
         }

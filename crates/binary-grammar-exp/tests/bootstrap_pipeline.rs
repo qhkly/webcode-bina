@@ -230,6 +230,12 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         let simple=compiler::load_compiled_package(&assembled[1..])?;
         simple.require_linked()?;
         assert_eq!(simple.call_export("run",&[])?,compiler::Val::Int(42));
+        let job=[&[255,250,1,1,3,0,2][..],b"run",&[0,0],&[0,9,0,0],&body].concat();
+        assert_eq!(run(&job),assembled);
+        assert!(run(&job[..job.len()-1]).is_empty());
+        let mut bad_job=job.clone();
+        bad_job[2]=2;
+        assert!(run(&bad_job).is_empty());
         let parts_request=[&[255,251,1,1,3,0,2][..],b"run",&[0,0]].concat();
         let parts=run(&parts_request);
         assert_eq!(parts.first(),Some(&8));

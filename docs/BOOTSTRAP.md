@@ -2438,7 +2438,9 @@ The helper also computes reachable functions and their dense numbering
 together for graphs within its input window. The worker validates the
 returned numbering and closure before use; large graphs keep the previous
 emitter path. The helper also rewrites target IDs in bounded function bodies;
-a missing target or malformed body is rejected. If the complete linked
+a missing target or malformed body is rejected. When a whole link job fits
+the input and output windows, the helper rewrites all bodies and assembles
+the final package in one call, with no partial results. If the complete linked
 package fits the native output window, the helper assembles it in a single
 request, including its directory and deterministic root. When only the
 framing fits, the helper emits the prefix and root trailer and the host

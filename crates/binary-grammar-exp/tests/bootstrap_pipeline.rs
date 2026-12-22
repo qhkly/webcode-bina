@@ -181,6 +181,43 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         &root,
         &emitter,
     )?;
+    if std::env::var_os("BINA_VERIFY_RUST_FREE").is_none() {
+        // Build and run the link-table helper with the generated Bina pair.
+        // It is intentionally not linked into the size-constrained emitter.
+        let src=sources.join("link_target_plan.bina");
+        let package=root.join("link-target-plan.bpk");
+        let built=Command::new(&compiler).arg(&src).arg(&package).env_clear().output().unwrap();
+        assert!(built.status.success(),"Bina link helper compile: {:?}",built.status);
+        let built=Command::new(&emitter).arg("emit-executable").arg(&package)
+            .arg("link_targets").env_clear().output().unwrap();
+        assert!(built.status.success() && !built.stdout.is_empty(),"Bina link helper emit");
+        let linker=root.join("link-target-plan");
+        fs::write(&linker,built.stdout).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&linker,fs::Permissions::from_mode(0o700)).unwrap();
+        let run=|input:&[u8]| {
+            let mut child=Command::new(&linker).env_clear().stdin(Stdio::piped())
+                .stdout(Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(input).unwrap();
+            let output=child.wait_with_output().unwrap();
+            assert!(output.status.success());
+            output.stdout
+        };
+        let row=|id:u64,target:u16|[id.to_le_bytes().as_slice(),target.to_be_bytes().as_slice()].concat();
+        let locals=row(7,2);
+        let imports=row(19,4096);
+        let frame=[&[0,1][..],&locals,&imports].concat();
+        assert_eq!(run(&frame),[&[1][..],&locals,&imports].concat());
+        assert_eq!(run(&[0,0]),[1]);
+        for invalid in [
+            [&[0,1][..],&locals,&row(7,2)].concat(),
+            [&[0,1][..],&row(0,1)].concat(),
+            [&[0,1][..],&row(7,0)].concat(),
+            [&[0,1][..],&row(7,4097)].concat(),
+            [&[0,2][..],&locals].concat(),
+            frame[..frame.len()-1].to_vec(),
+        ] { assert!(run(&invalid).is_empty()); }
+    }
     let expected_compiler = fs::read(&compiler).unwrap();
     let expected_emitter = fs::read(&emitter).unwrap();
     fs::remove_dir_all(&seed).unwrap();

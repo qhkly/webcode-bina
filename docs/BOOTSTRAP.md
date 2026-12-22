@@ -2423,3 +2423,9 @@ fixture must produce three generations of byte-identical compiler/emitter
 pairs. Failure reports the first rejected phase; the gate must pass before
 claiming Rust-free self-hosting. The default regression suite still exercises
 the compatible Rust-backed path.
+
+
+`link_target_plan.bina` is an independently compiled and executed prototype
+for the bounded local/import target table. It is not included in the emitter
+image or production rebuild path yet. The paired integration fixture builds
+it with the generated Bina pair and tests malformed and ambiguous mappings.

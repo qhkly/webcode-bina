@@ -1,0 +1,25 @@
+fn ordinal(b:Bytes,i:Int)->Int {
+    byte_at(b,i+8)*256+byte_at(b,i+9)
+}
+fn contains_id(rows:Bytes,id:Bytes)->Bool {
+    let i:Int=while i:Int=0;i<byte_len(rows) && byte_slice(rows,i,i+8)!=id{i+10};
+    i<byte_len(rows)
+}
+pub fn link_targets(frame:Bytes)->Bytes {
+    let n:Int=byte_len(frame);
+    if n<2 || n>2542 {bytes(0x)}else{
+        let local:Int=byte_at(frame,0)*256+byte_at(frame,1);
+        let count:Int=while k:Int=0;2+10*k<n{k+1};
+        if 2+10*count!=n || local>count {bytes(0x)}else{
+            let out:Bytes=while rows:Bytes=bytes(0x01);byte_len(rows)>0 && byte_len(rows)+1<n{
+                let i:Int=byte_len(rows)+1;
+                let id:Bytes=byte_slice(frame,i,i+8);
+                let target:Int=ordinal(frame,i);
+                if id==bytes(0x0000000000000000) || target==0 || target>4096 || contains_id(byte_slice(rows,1,byte_len(rows)),id) {bytes(0x)}
+                else{byte_concat(rows,byte_slice(frame,i,i+10))}
+            };
+            out
+        }
+    }
+}
+fn main()->Int {0}

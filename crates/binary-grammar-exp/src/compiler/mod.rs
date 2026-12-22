@@ -440,6 +440,7 @@ pub(crate) fn link_encoded_unit(
     plan_targets: Option<&dyn Fn(&[u8])->R<Vec<u8>>>,
     plan_modules: Option<&dyn Fn(&[u8])->R<Vec<u8>>>,
     bind_modules: Option<&dyn Fn(&[u8])->R<Vec<u8>>>,
+    whole_link: Option<&dyn Fn(&[u8])->R<Vec<u8>>>,
 )->R<Vec<u8>> {
     use std::collections::BTreeMap;
     type Key = (String,u64);
@@ -681,7 +682,6 @@ pub(crate) fn link_encoded_unit(
     let root_id=encoded_entry_from_linker(table, entry, policy, require_native_entry)?;
     let root_key=(root.to_owned(),root_id);
     if !ids.contains_key(&root_key) {return Err("missing raw entry function".into());}
-    let mut graph=Vec::new();
     let mut calls=Vec::<Vec<(u64,u16)>>::with_capacity(functions.len());
     let native_calls=op(policy,20,&[],&[0])?==[2];
     let mut module_targets=BTreeMap::<&str,(u16,Vec<u8>)>::new();
@@ -741,8 +741,6 @@ pub(crate) fn link_encoded_unit(
                 let old=u64::from_le_bytes(record[..8].try_into().unwrap());
                 let id=u16::from_be_bytes(record[8..].try_into().unwrap());
                 if id==0 || usize::from(id)>functions.len() {return Err("missing native bound call target".into());}
-                graph.extend_from_slice(&ids[key].to_be_bytes());
-                graph.extend_from_slice(&id.to_be_bytes());
                 targets.push((old,id));
             }
             targets.sort_unstable_by_key(|(id,_)|*id);
@@ -756,16 +754,53 @@ pub(crate) fn link_encoded_unit(
                 let local=(key.0.clone(),id);
                 let to=imports.get(&local).unwrap_or(&local);
                 let &target=ids.get(to).ok_or("missing raw call target")?;
-                if targets.insert(id,target).is_none() {
-                    graph.extend_from_slice(&ids[key].to_be_bytes());
-                    graph.extend_from_slice(&target.to_be_bytes());
-                }
+                targets.insert(id,target);
             }
             calls.push(targets.into_iter().collect());
         }
     }
     let request=[(functions.len() as u16).to_be_bytes(),ids[&root_key].to_be_bytes()].concat();
     let native_renumber=native_calls && op(policy,20,&[],&[0,0])?==[3];
+    // Give the ordinary native linker all functions and bound call records.
+    // It owns graph construction, closure, numbering, relocation and
+    // package assembly as a single job, including discarding unreachable rows.
+    let whole_len=7+entry.len()+functions.values().zip(&calls).map(|(&(row,body),targets)|
+        6+row.len()-8+body.len()+10*targets.len()).sum::<usize>();
+    let edges_len=4*calls.iter().map(Vec::len).sum::<usize>();
+    if let Some(plan)=whole_link.filter(|_| native_renumber
+        && whole_len+functions.len()+64<=65_534 && edges_len<=65_526
+        && (1..=128).contains(&entry.len())) {
+        let mut frame=vec![255,248];
+        frame.extend_from_slice(&request);
+        frame.push(entry.len() as u8);
+        frame.extend_from_slice(entry.as_bytes());
+        for ((row,body),targets) in functions.values().zip(&calls) {
+            let tail=&row[8..];
+            frame.extend_from_slice(&(tail.len() as u16).to_be_bytes());
+            frame.extend_from_slice(&(body.len() as u16).to_be_bytes());
+            frame.extend_from_slice(&((10*targets.len()) as u16).to_be_bytes());
+            frame.extend_from_slice(tail);
+            frame.extend_from_slice(body);
+            for (old,to) in targets {
+                frame.extend_from_slice(&old.to_le_bytes());
+                frame.extend_from_slice(&to.to_be_bytes());
+            }
+        }
+        let reply=plan(&frame).map_err(|e|format!("independent whole native link job: {e}"))?;
+        if reply.first()!=Some(&7) || reply.len()>65_534 {
+            return Err("independent native linker rejected whole link job".into());
+        }
+        let out=reply[1..].to_vec();
+        load_compiled_package(&out)?.require_linked()?;
+        return Ok(out);
+    }
+    let mut graph=Vec::with_capacity(edges_len);
+    for (key,targets) in functions.keys().zip(&calls) {
+        for (_,id) in targets {
+            graph.extend_from_slice(&ids[key].to_be_bytes());
+            graph.extend_from_slice(&id.to_be_bytes());
+        }
+    }
     let (reachable,final_ids)=if let Some(plan)=plan_targets.filter(|_| graph.len()<=65_528) {
         let frame=[&[255,255][..],&request,&graph].concat();
         let reply=plan(&frame).map_err(|e|format!("native dense link plan: {e}"))?;

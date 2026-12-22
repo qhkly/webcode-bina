@@ -186,6 +186,7 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         // It is intentionally not linked into the size-constrained emitter.
         let src=sources.join("link_target_plan.bina");
         let package=root.join("link-target-plan.bpk");
+        compiler::check_source(&fs::read_to_string(&src).unwrap()).map_err(|e|format!("reference parse of native linker: {e}"))?;
         let built=Command::new(&compiler).arg(&src).arg(&package).env_clear().output().unwrap();
         assert!(built.status.success(),"Bina link helper compile: {:?}",built.status);
         let built=Command::new(&emitter).arg("emit-executable").arg(&package)
@@ -244,6 +245,51 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         assert_eq!(native.first(),Some(&7));
         let dense_result=compiler::load_compiled_package(&native[1..])?;
         assert_eq!(dense_result.call_export("run",&[])?,compiler::Val::Int(42));
+        let whole_src=sources.join("link_whole_plan.bina");
+        let whole_package=root.join("link-whole-plan.bpk");
+        compiler::check_source(&fs::read_to_string(&whole_src).unwrap()).map_err(|e|format!("reference parse of whole linker: {e}"))?;
+        let built=Command::new(&compiler).arg(&whole_src).arg(&whole_package).env_clear().output().unwrap();
+        assert!(built.status.success(),"Bina whole link planner compile: {:?}",built.status);
+        let built=Command::new(&emitter).arg("emit-executable").arg(&whole_package)
+            .arg("whole_link").env_clear().output().unwrap();
+        assert!(built.status.success() && !built.stdout.is_empty(),"Bina whole link planner emit");
+        let whole_exe=root.join("link-whole-plan");
+        fs::write(&whole_exe,built.stdout).unwrap();
+        fs::set_permissions(&whole_exe,fs::Permissions::from_mode(0o700)).unwrap();
+        let stage=|input:&[u8]| {
+            let mut child=Command::new(&whole_exe).env_clear().stdin(Stdio::piped())
+                .stdout(Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(input).unwrap();
+            let output=child.wait_with_output().unwrap();
+            assert!(output.status.success());
+            output.stdout
+        };
+        let run_whole=|frame:&[u8]|{
+            let graph=stage(frame);
+            if !graph.starts_with(&[255,255]) {return Vec::new();}
+            let dense=run(&graph);
+            if dense.first()!=Some(&4) {return Vec::new();}
+            let request=[&[255,247][..],&(dense.len() as u16).to_be_bytes(),&dense,frame].concat();
+            let job=stage(&request);
+            if !job.starts_with(&[255,249]) {return Vec::new();}
+            run(&job)
+        };
+        // The root has original ordinal two, calls original ordinal
+        // three, and ordinal one is unreachable. Native whole linking
+        // constructs the graph and removes the first row itself.
+        let target3=[&19u64.to_le_bytes()[..],&[0,3]].concat();
+        let dead=[&[0,2,0,9,0,0,0,0][..],&body].concat();
+        let live=[&[0,2,0,11,0,10,0,0][..],&first_body,&target3].concat();
+        let whole=[&[255,248,0,3,0,2,3][..],b"run",&dead,&live,&dead].concat();
+        assert_eq!(run_whole(&whole),native);
+        assert!(run_whole(&whole[..whole.len()-1]).is_empty());
+        let mut invalid_whole=whole.clone();
+        invalid_whole[10+dead.len()+live.len()-1]=4;
+        assert!(run_whole(&invalid_whole).is_empty());
+        let mut invalid_root=whole.clone();
+        invalid_root[5]=0;
+        assert!(run_whole(&invalid_root).is_empty());
+        assert!(run_whole(&[&whole[..],&[0]].concat()).is_empty());
         let mut bad_target=dense_job.clone();
         bad_target[header.len()+4+first_body.len()+9]=3;
         assert!(run(&bad_target).is_empty());

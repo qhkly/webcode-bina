@@ -2471,3 +2471,5 @@ the reply's declared dependency and identities; unsupported larger frames
 and older snapshots retain the existing per-target lookup path.
 
 The independent Bina import binder also accepts a bounded whole-unit batch: one shared export table followed by each selected module’s raw imports and declared alias rows. Any malformed module rejects the entire batch; oversized frames retain the checked per-module path. This is native import binding, not a Rust-free rebuild-phase driver.
+
+The bounded whole-link job transfers all function rows, bodies and native bound call records, including unreachable ones, to the standalone Bina whole-link planner. This planner constructs the reachability request (0xfff8), then turns the native dense result into the selected relocation and assembly job (0xfff7). The existing target linker performs dense reachability, relocation and assembly; the host only transfers these frames. Separate executable sources preserve the compiler token budget without duplicating graph or assembly algorithms. Host-side collection and full semantic verification remain; larger units continue through the checked windowed path.

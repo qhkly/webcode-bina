@@ -1,0 +1,133 @@
+fn ordinal(b:Bytes,i:Int)->Int {
+    byte_at(b,i+8)*256+byte_at(b,i+9)
+}
+fn contains_id(rows:Bytes,id:Bytes)->Bool {
+    let i:Int=while i:Int=0;i<byte_len(rows) && byte_slice(rows,i,i+8)!=id{i+10};
+    i<byte_len(rows)
+}
+fn be16(b:Bytes,i:Int)->Int {byte_at(b,i)*256+byte_at(b,i+1)}
+fn word(n:Int)->Bytes {
+    let hi:Int=while q:Int=0;(q+1)*256<=n{q+1};
+    byte_push(byte_push(bytes(0x),hi),n-hi*256)
+}
+fn whole_bounds(frame:Bytes,i:Int)->Bytes {
+  let n:Int=byte_len(frame);
+  if i+6>n {bytes(0x)}else{
+    let a:Int=i+6+be16(frame,i);
+    let b:Int=a+be16(frame,i+2);
+    let c:Int=b+be16(frame,i+4);
+    if a<i+8 || b==a || c>n || (while k:Int=c-b;k>=10{k-10})!=0 {bytes(0x)}else{
+      byte_concat(word(a),byte_concat(word(b),word(c)))
+    }
+  }
+}
+fn whole_edges(rows:Bytes,source:Int,count:Int)->Bytes {
+  let result:Bytes=while s:Bytes=bytes(0x000001);byte_len(s)>=3 && be16(s,0)<byte_len(rows){
+    let pos:Int=be16(s,0);
+    let dest:Int=ordinal(rows,pos);
+    let id:Bytes=byte_slice(rows,pos,pos+8);
+    if dest<1 || dest>count || id==bytes(0x0000000000000000) || contains_id(byte_slice(rows,0,pos),id) {bytes(0x)}else{
+      byte_concat(word(pos+10),byte_concat(byte_slice(s,2,byte_len(s)),byte_concat(word(source),word(dest))))
+    }
+  };
+  if byte_len(result)>=3 && be16(result,0)==byte_len(rows) {byte_slice(result,2,byte_len(result))}else{bytes(0x)}
+}
+fn whole_graph(frame:Bytes,start:Int,count:Int)->Bytes {
+  let n:Int=byte_len(frame);
+  let initial:Bytes=byte_concat(word(start),bytes(0x000001));
+  let state:Bytes=while s:Bytes=initial;byte_len(s)>=5 && be16(s,2)<count {
+    let pos:Int=be16(s,0);
+    let k:Int=be16(s,2)+1;
+    let bounds:Bytes=whole_bounds(frame,pos);
+    if byte_len(bounds)!=6 {bytes(0x)}else{
+      let a:Int=be16(bounds,2);
+      let b:Int=be16(bounds,4);
+      let edges:Bytes=whole_edges(byte_slice(frame,a,b),k,count);
+      if byte_len(edges)==0 || byte_len(s)+byte_len(edges)-1>65534 {bytes(0x)}else{
+        byte_concat(word(b),byte_concat(word(k),byte_concat(byte_slice(s,4,byte_len(s)),byte_slice(edges,1,byte_len(edges)))))
+      }
+    }
+  };
+  if byte_len(state)>=5 && be16(state,0)==n && be16(state,2)==count {byte_slice(state,4,byte_len(state))}else{bytes(0x)}
+}
+fn whole_parts(frame:Bytes,start:Int,table:Bytes,tails:Bool)->Bytes {
+  let n:Int=byte_len(frame);
+  let initial:Bytes=byte_concat(word(start),bytes(0x0000));
+  let state:Bytes=while s:Bytes=initial;byte_len(s)>=4 && be16(s,2)<byte_len(table) {
+    let pos:Int=be16(s,0);
+    let k:Int=be16(s,2);
+    let bounds:Bytes=whole_bounds(frame,pos);
+    if byte_len(bounds)!=6 {bytes(0x)}else{
+      let a:Int=be16(bounds,0);
+      let c:Int=be16(bounds,4);
+      let item:Bytes=if byte_at(table,k)==0 {bytes(0x)}else{
+        if tails {byte_slice(frame,pos+6,a)}else{byte_concat(byte_slice(frame,pos+2,pos+6),byte_slice(frame,a,c))}
+      };
+      if byte_len(s)+byte_len(item)>65534 {bytes(0x)}else{
+        byte_concat(word(c),byte_concat(word(k+1),byte_concat(byte_slice(s,4,byte_len(s)),item)))
+      }
+    }
+  };
+  if byte_len(state)>=4 && be16(state,0)==n && be16(state,2)==byte_len(table) {byte_slice(state,4,byte_len(state))}else{bytes(0x)}
+}
+fn whole_graph_request(frame:Bytes)->Bytes {
+    let n:Int=byte_len(frame);
+    if n<9 || n>65534 {bytes(0x)}else{
+        let count:Int=be16(frame,2);
+        let root:Int=be16(frame,4);
+        let name:Int=byte_at(frame,6);
+        let start:Int=7+name;
+        if count==0 || count>4096 || root==0 || root>count || name==0 || name>128 || start>=n {bytes(0x)}else{
+            let graph:Bytes=whole_graph(frame,start,count);
+            if byte_len(graph)==0 || byte_len(graph)>65529 {bytes(0x)}else{
+                byte_concat(bytes(0xffff),byte_concat(byte_slice(frame,2,6),byte_slice(graph,1,byte_len(graph))))
+            }
+        }
+    }
+}
+fn whole_job(frame:Bytes,plan:Bytes)->Bytes {
+    let n:Int=byte_len(frame);
+    if n<9 || n>65534 {bytes(0x)}else{
+        let count:Int=be16(frame,2);
+        let root:Int=be16(frame,4);
+        let name:Int=byte_at(frame,6);
+        let start:Int=7+name;
+        if count==0 || count>4096 || root==0 || root>count || name==0 || name>128 || start>=n || byte_len(plan)!=count+1 || byte_at(plan,0)!=4 {bytes(0x)}else{
+            let table:Bytes=byte_slice(plan,1,byte_len(plan));
+            let id:Int=byte_at(table,root-1);
+            let seen:Bytes=while s:Bytes=bytes(0x000000);byte_len(s)==3 && be16(s,0)<count {
+                let k:Int=be16(s,0);
+                let v:Int=byte_at(table,k);
+                let prev:Int=byte_at(s,2);
+                if v!=0 && (v!=prev+1 || v>254) {bytes(0x)}else{
+                    byte_push(word(k+1),if v==0 {prev}else{v})
+                }
+            };
+            if byte_len(seen)!=3 || be16(seen,0)!=count || id==0 {bytes(0x)}else{
+                let live:Int=byte_at(seen,2);
+                let tails:Bytes=whole_parts(frame,start,table,true);
+                let bodies:Bytes=whole_parts(frame,start,table,false);
+                if live==0 || byte_len(tails)==0 || byte_len(bodies)==0 || 9+name+byte_len(table)+byte_len(tails)+byte_len(bodies)>65534 {bytes(0x)}else{
+                    let prefix:Bytes=byte_push(byte_push(byte_push(bytes(0xfff9),live),id),name);
+                    let head:Bytes=byte_concat(prefix,byte_concat(word(byte_len(tails)),byte_slice(frame,7,start)));
+                    byte_concat(head,byte_concat(tails,byte_concat(word(count),byte_concat(table,bodies))))
+                }
+            }
+        }
+    }
+}
+pub fn whole_link(frame:Bytes)->Bytes {
+    let n:Int=byte_len(frame);
+    if n<2 || n>65534 {bytes(0x)}else{
+        let mode:Int=be16(frame,0);
+        if mode==65528 {whole_graph_request(frame)}else{
+            if mode==65527 && n>=4 {
+                let i:Int=4+be16(frame,2);
+                if i<=4 || i+2>n || be16(frame,i)!=65528 {bytes(0x)}else{
+                    whole_job(byte_slice(frame,i,n),byte_slice(frame,4,i))
+                }
+            }else{bytes(0x)}
+        }
+    }
+}
+fn main()->Int {0}

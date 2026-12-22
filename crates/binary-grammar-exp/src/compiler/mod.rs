@@ -705,18 +705,27 @@ pub(crate) fn link_encoded_unit(
     let rows=functions.values().zip(&final_ids).filter_map(|(&(row,_),&id)|
         (id!=0).then_some((u64::from(id),&row[8..])));
     let tails_len=rows.clone().map(|(_,tail)|tail.len()).sum::<usize>();
-    let expected=38+entry.len()+8*reachable+tails_len+bodies.len();
-    let out=if let Some(plan)=plan_targets.filter(|_| expected<65_534 && (1..=128).contains(&entry.len())) {
-        let mut frame=vec![255,252,reachable as u8,entry_id,entry.len() as u8];
+    let framing_len=38+entry.len()+8*reachable+tails_len;
+    let expected=framing_len+bodies.len();
+    let out=if let Some(plan)=plan_targets.filter(|_| framing_len<65_534 && (1..=128).contains(&entry.len())) {
+        let parts=expected>=65_534;
+        let mut frame=vec![255,if parts {251}else{252},reachable as u8,entry_id,entry.len() as u8];
         frame.extend_from_slice(&(tails_len as u16).to_be_bytes());
         frame.extend_from_slice(entry.as_bytes());
         for (_,tail) in rows {frame.extend_from_slice(tail);}
-        frame.extend_from_slice(&bodies);
+        if !parts {frame.extend_from_slice(&bodies);}
         let reply=plan(&frame).map_err(|e|format!("independent linked package assembly: {e}"))?;
-        if reply.first()!=Some(&7) || reply.len()!=expected+1 {
+        let marker=if parts {8}else{7};
+        let output_len=if parts {framing_len}else{expected};
+        if reply.first()!=Some(&marker) || reply.len()!=output_len+1 {
             return Err("independent native linker rejected package assembly".into());
         }
-        reply.into_iter().skip(1).collect()
+        if parts {
+            let split=reply.len()-9;
+            [&reply[1..split],&bodies[..],&reply[split..]].concat()
+        }else{
+            reply.into_iter().skip(1).collect()
+        }
     }else{
         compiled::write_raw_native_link(reachable,rows,entry,u64::from(entry_id),&bodies,policy)?
     };

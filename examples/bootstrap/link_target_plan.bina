@@ -193,7 +193,7 @@ fn package_rows(frame:Bytes,start:Int,stop:Int,count:Int)->Bytes {
     };
     if byte_len(state)>=3 && be16(state,0)==stop && byte_at(state,2)==count {byte_slice(state,3,byte_len(state))}else{bytes(0x)}
 }
-fn assemble_package(frame:Bytes)->Bytes {
+fn assemble_package(frame:Bytes,parts:Bool)->Bytes {
     let size:Int=byte_len(frame);
     if size<8 || size>65534 {bytes(0x)}else{
         let count:Int=byte_at(frame,2);
@@ -201,10 +201,11 @@ fn assemble_package(frame:Bytes)->Bytes {
         let name:Int=byte_at(frame,4);
         let start:Int=7+name;
         let stop:Int=start+be16(frame,5);
-        if count==0 || count>254 || entry==0 || entry>count || name==0 || name>128 || stop>=size || size+32+8*count>65534 {bytes(0x)}else{
+        if count==0 || count>254 || entry==0 || entry>count || name==0 || name>128 || stop>size || (parts && stop!=size) || (parts==false && stop==size) || size+32+8*count>65534 {bytes(0x)}else{
             let rows:Bytes=package_rows(frame,start,stop,count);
             if byte_len(rows)==0 {bytes(0x)}else{
-                let header:Bytes=byte_concat(byte_push(bytes(0x0742494e4149523031),count),bytes(0x0000000000000001000000));
+                let begin:Bytes=if parts {bytes(0x0842494e4149523031)}else{bytes(0x0742494e4149523031)};
+                let header:Bytes=byte_concat(byte_push(begin,count),bytes(0x0000000000000001000000));
                 let exported:Bytes=byte_concat(byte_slice(frame,4,5),byte_concat(byte_slice(frame,7,start),byte_push(bytes(0x),entry)));
                 let tail:Bytes=byte_concat(bytes(0x00000000000000),byte_concat(byte_slice(frame,stop,size),bytes(0x000000000000000000)));
                 byte_concat(byte_concat(header,rows),byte_concat(exported,tail))
@@ -220,7 +221,11 @@ pub fn link_targets(frame:Bytes)->Bytes {
             if byte_len(frame)>65534 {bytes(0x)}else{target_batch(frame)}
         }else{
             if byte_len(frame)>=2 && be16(frame,0)==65533 {relocate_plan(frame)}
-            else{if byte_len(frame)>=2 && be16(frame,0)==65532 {assemble_package(frame)}else{target_table(frame)}}
+            else{
+                if byte_len(frame)>=2 && be16(frame,0)==65532 {assemble_package(frame,false)}else{
+                    if byte_len(frame)>=2 && be16(frame,0)==65531 {assemble_package(frame,true)}else{target_table(frame)}
+                }
+            }
         }
     }
 }

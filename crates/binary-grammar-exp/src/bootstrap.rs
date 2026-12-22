@@ -941,18 +941,27 @@ fn link_fresh_module_plan(
             .map(|(i,name)| (name.clone(), (i+1) as u16)).collect();
         let root_id = *ids.get(root).ok_or("missing fresh module")?;
         let mut graph = Vec::new();
+        // Reuse the same checked alias table for reachability and binding.
+        // Keep unresolved aliases until reachability is known: an unreachable
+        // module may have imports outside the selected source plan.
+        let mut bindings = BTreeMap::new();
         for (name,program) in &modules {
             let aliases = if let Some(tables) = native_aliases {
                 tables.get(name).ok_or("missing native import table")?.clone()
             } else {
                 program.imports().into_iter().map(|i| i.alias).collect()
             };
+            let mut rows = Vec::with_capacity(aliases.len());
             for alias in aliases {
-                if let Some(target) = declared.get(&(name.clone(),alias)) {
+                let key = (name.clone(),alias);
+                let target = declared.get(&key);
+                if let Some(target) = target {
                     graph.extend_from_slice(&ids[name].to_be_bytes());
                     graph.extend_from_slice(&ids[target].to_be_bytes());
                 }
+                rows.push((key,target));
             }
+            bindings.insert(name.clone(),rows);
         }
         let request = [(modules.len() as u16).to_be_bytes(),root_id.to_be_bytes()].concat();
         let flags = policy(9,&graph,&request)?.ok_or("native module graph unavailable")?;
@@ -964,9 +973,8 @@ fn link_fresh_module_plan(
         let mut edges = BTreeMap::new();
         for (name,program) in modules {
             if flags[ids[&name] as usize-1] == 0 { continue; }
-            for import in program.imports() {
-                let key = (name.clone(),import.alias);
-                let target = declared.get(&key).ok_or("undeclared fresh module dependency")?;
+            for (key,target) in bindings.remove(&name).ok_or("missing native module bindings")? {
+                let target = target.ok_or("undeclared fresh module dependency")?;
                 if flags[ids[target] as usize-1] != 1 {
                     return Err("incomplete native module closure".into());
                 }
@@ -1065,6 +1073,34 @@ mod fresh_module_tests {
         assert!(!programs.contains_key("unused"));
         let linked = compiler::link("pipeline",programs,&edges)?;
         assert_eq!(linked.call_export("run",&[])?,compiler::Val::Int(42));
+        Ok(())
+    }
+
+    #[test]
+    fn native_alias_plan_binds_the_same_edges_it_used_for_reachability() -> R<()> {
+        // Inject the output of the alias layer to isolate this test from the
+        // Rust program parser. Rebuild cross-checks that output before planning.
+        let mut aliases = BTreeMap::from([
+            ("pipeline".into(),vec!["alternate".into()]),
+            ("driver".into(),vec!["leaf".into()]),
+            ("leaf".into(),Vec::new()),
+            ("unused".into(),vec!["not_declared".into()]),
+        ]);
+        let declared = BTreeMap::from([
+            (("pipeline".into(),"alternate".into()),"driver".into()),
+            (("driver".into(),"leaf".into()),"leaf".into()),
+        ]);
+        let mut plan = |op,a:&[u8],b:&[u8]| {
+            assert_eq!(op,9);
+            assert_eq!(a,&[0,1,0,2,0,3,0,1]);
+            assert_eq!(b,&[0,4,0,3]);
+            Ok(Some(vec![1,1,1,0]))
+        };
+        let (selected,edges)=link_fresh_module_plan(fixture()?,"pipeline",declared.clone(),Some(&mut plan),Some(&aliases))?;
+        assert!(!selected.contains_key("unused"));
+        assert_eq!(edges,declared);
+        aliases.get_mut("pipeline").unwrap().push("not_declared".into());
+        assert!(link_fresh_module_plan(fixture()?,"pipeline",declared,Some(&mut plan),Some(&aliases)).is_err());
         Ok(())
     }
 

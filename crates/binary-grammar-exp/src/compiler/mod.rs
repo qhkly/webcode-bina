@@ -506,7 +506,75 @@ pub(crate) fn link_encoded_unit(
         .map(|(index,module)|(module.as_str(),(index+1) as u16)).collect();
     let mut imports=BTreeMap::<Key,Key>::new();
     let mut requests=BTreeMap::<&String,Vec<(Key,Vec<u8>)>>::new();
+    // The native linker can consume all selected modules in a single
+    // bounded frame, sharing the export table instead of copying it per
+    // importer. Keep the checked per-module path for larger requests.
+    let mut whole_bound=false;
+    if let Some(bind)=bind_modules {
+        let mut tables=Vec::new();
+        let mut rows=Vec::new();
+        let mut fits=programs.len()<=128 && materials.len()==programs.len();
+        if fits {
+            for name in &module_names {
+                let table=symbols.get(*name).ok_or("missing shared export table")?;
+                let Ok(n)=u16::try_from(table.len()) else {fits=false;break;};
+                if tables.len()+4+table.len()>65_534 {fits=false;break;}
+                tables.extend_from_slice(&module_ids[name.as_str()].to_be_bytes());
+                tables.extend_from_slice(&n.to_be_bytes());
+                tables.extend_from_slice(table);
+            }
+        }
+        if fits {
+            for name in &module_names {
+                let raw=&materials[*name];
+                let mut deps=Vec::new();
+                for ((from,alias),target) in edges {
+                    if from!=*name {continue;}
+                    let n=u8::try_from(alias.len()).map_err(|_|"module alias too long")?;
+                    deps.push(n);
+                    deps.extend_from_slice(alias.as_bytes());
+                    deps.extend_from_slice(&module_ids[target.as_str()].to_be_bytes());
+                }
+                if raw.len()>65_534 || deps.len()>65_534 ||
+                    6+tables.len()+rows.len()+4+raw.len()+deps.len()>65_534 {fits=false;break;}
+                rows.extend_from_slice(&(raw.len() as u16).to_be_bytes());
+                rows.extend_from_slice(&(deps.len() as u16).to_be_bytes());
+                rows.extend_from_slice(raw);
+                rows.extend_from_slice(&deps);
+            }
+        }
+        let expected=1+18*programs.values().map(|p|p.0.imports.len()).sum::<usize>();
+        if fits && expected<=65_530 {
+            let mut frame=vec![255,255];
+            frame.extend_from_slice(&(tables.len() as u16).to_be_bytes());
+            frame.extend_from_slice(&(programs.len() as u16).to_be_bytes());
+            frame.extend_from_slice(&tables);
+            frame.extend_from_slice(&rows);
+            let reply=bind(&frame).map_err(|e|format!("native batch module bindings: {e}"))?;
+            if reply.first()!=Some(&9) || reply.len()!=expected {
+                return Err("invalid native batch module bindings".into());
+            }
+            let mut records=reply[1..].chunks_exact(18);
+            for (module,program) in programs {
+                for record in records.by_ref().take(program.0.imports.len()) {
+                    let from=u64::from_le_bytes(record[..8].try_into().unwrap());
+                    let import=program.0.imports.get(&binary_core::NodeId(from)).ok_or("unknown native batch import")?;
+                    let ordinal=u16::from_be_bytes(record[8..10].try_into().unwrap());
+                    let target=module_names.get(usize::from(ordinal).wrapping_sub(1)).ok_or("invalid native batch module")?;
+                    if edges.get(&(module.clone(),import.alias.clone()))!=Some(*target) {
+                        return Err("native batch binding disagrees with declared dependency".into());
+                    }
+                    let to=((**target).clone(),u64::from_le_bytes(record[10..18].try_into().unwrap()));
+                    if !ids.contains_key(&to) || imports.insert((module.clone(),from),to).is_some() {
+                        return Err("invalid native batch binding identity".into());
+                    }
+                }
+            }
+            whole_bound=true;
+        }
+    }
     for (module,program) in programs {
+        if whole_bound {break;}
         let native_records=match materials.remove(module) {
             Some(frame)=>Some(frame),
             None=>policy(22,&packages[module],&[1])?,

@@ -80,20 +80,47 @@ fn bind_one(p:Bytes,i:Int,deps:Bytes,tables:Bytes)->Bytes {
         }
     }
 }
+fn bind_payload(p:Bytes,deps:Bytes,tables:Bytes)->Bytes {
+    if byte_len(p)==0 || byte_at(p,0)!=1 {bytes(0x)}else{
+        let result:Bytes=while s:Bytes=bytes(0x000109);byte_len(s)>=3 && be16(s,0)<byte_len(p){
+            let next:Bytes=bind_one(p,be16(s,0),deps,tables);
+            if byte_len(next)!=20 || byte_len(s)+18>65534 {bytes(0x)}else{byte_concat(byte_slice(next,0,2),byte_concat(byte_slice(s,2,byte_len(s)),byte_slice(next,2,20)))}
+        };
+        if byte_len(result)>=3 && be16(result,0)==byte_len(p){byte_slice(result,2,byte_len(result))}else{bytes(0x)}
+    }
+}
+fn bind_batch(frame:Bytes)->Bytes {
+    let n:Int=byte_len(frame);
+    if n<6 {bytes(0x)}else{
+        let begin:Int=6+be16(frame,2);
+        let count:Int=be16(frame,4);
+        if begin>n || count==0 || count>128 {bytes(0x)}else{
+            let tables:Bytes=byte_slice(frame,6,begin);
+            let initial:Bytes=byte_concat(word(begin),bytes(0x000009));
+            let result:Bytes=while s:Bytes=initial;byte_len(s)>=5 && be16(s,2)<count{
+                let i:Int=be16(s,0);
+                if i+4>n {bytes(0x)}else{
+                    let a:Int=i+4+be16(frame,i);
+                    let z:Int=a+be16(frame,i+2);
+                    if a<=i+4 || z>n {bytes(0x)}else{
+                        let row:Bytes=bind_payload(byte_slice(frame,i+4,a),byte_slice(frame,a,z),tables);
+                        if byte_len(row)==0 || byte_at(row,0)!=9 || byte_len(s)+byte_len(row)-1>65534 {bytes(0x)}else{
+                            byte_concat(word(z),byte_concat(word(be16(s,2)+1),byte_concat(byte_slice(s,4,byte_len(s)),byte_slice(row,1,byte_len(row)))))
+                        }
+                    }
+                }
+            };
+            if byte_len(result)>=5 && be16(result,2)==count && be16(result,0)==n {byte_slice(result,4,byte_len(result))}else{bytes(0x)}
+        }
+    }
+}
 pub fn bind_modules(frame:Bytes)->Bytes {
     let n:Int=byte_len(frame);
     if n<5 || n>65534 {bytes(0x)}else{
-        let a:Int=4+be16(frame,0);
-        let b:Int=a+be16(frame,2);
-        if a<=4 || b>n || byte_at(frame,4)!=1 {bytes(0x)}else{
-            let p:Bytes=byte_slice(frame,4,a);
-            let deps:Bytes=byte_slice(frame,a,b);
-            let tables:Bytes=byte_slice(frame,b,n);
-            let result:Bytes=while s:Bytes=bytes(0x000109);byte_len(s)>=3 && be16(s,0)<byte_len(p){
-                let next:Bytes=bind_one(p,be16(s,0),deps,tables);
-                if byte_len(next)!=20 {bytes(0x)}else{byte_concat(byte_slice(next,0,2),byte_concat(byte_slice(s,2,byte_len(s)),byte_slice(next,2,20)))}
-            };
-            if byte_len(result)>=3 && be16(result,0)==byte_len(p){byte_slice(result,2,byte_len(result))}else{bytes(0x)}
+        if be16(frame,0)==65535 {bind_batch(frame)}else{
+            let a:Int=4+be16(frame,0);
+            let z:Int=a+be16(frame,2);
+            if a<=4 || z>n {bytes(0x)}else{bind_payload(byte_slice(frame,4,a),byte_slice(frame,a,z),byte_slice(frame,z,n))}
         }
     }
 }

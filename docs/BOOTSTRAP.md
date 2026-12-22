@@ -2469,3 +2469,5 @@ resolves every typed import itself and returns the concrete target module
 and function identity. The host retains package verification and checks
 the reply's declared dependency and identities; unsupported larger frames
 and older snapshots retain the existing per-target lookup path.
+
+The independent Bina import binder also accepts a bounded whole-unit batch: one shared export table followed by each selected module’s raw imports and declared alias rows. Any malformed module rejects the entire batch; oversized frames retain the checked per-module path. This is native import binding, not a Rust-free rebuild-phase driver.

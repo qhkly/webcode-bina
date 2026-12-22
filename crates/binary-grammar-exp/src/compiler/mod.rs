@@ -438,6 +438,7 @@ pub(crate) fn link_encoded_unit(
     policy:&mut LinkPolicy<'_>,
     require_native_entry: bool,
     plan_targets: Option<&dyn Fn(&[u8])->R<Vec<u8>>>,
+    plan_modules: Option<&dyn Fn(&[u8])->R<Vec<u8>>>,
 )->R<Vec<u8>> {
     use std::collections::BTreeMap;
     type Key = (String,u64);
@@ -445,19 +446,34 @@ pub(crate) fn link_encoded_unit(
         policy(n,a,b)?.ok_or("missing native raw linker operation".into())
     };
     let mut functions = BTreeMap::<Key,(&[u8],&[u8])>::new();
+    let mut materials=BTreeMap::new();
     for (module,program) in programs {
         let p=packages.get(module).ok_or("missing raw module")?;
-        let ranges=op(policy,22,p,&[])?;
-        if ranges.first()!=Some(&1) || ranges.len()!=1+8*program.0.functions.len() {
-            return Err("invalid native function ranges".into());
-        }
-        for r in ranges[1..].chunks_exact(8) {
+        let count=program.0.functions.len();
+        let (ranges,width)=if let Some(collect)=plan_modules.filter(|_| p.len()+16*count<65_534) {
+            let reply=collect(p).map_err(|e|format!("{module}: native module material: {e}"))?;
+            let stop=1+16*count;
+            if reply.first()!=Some(&9) || reply.get(stop)!=Some(&1) {
+                return Err(format!("{module}: invalid native module material"));
+            }
+            materials.insert(module.clone(),reply[stop..].to_vec());
+            (reply[..stop].to_vec(),16)
+        }else{
+            let ranges=op(policy,22,p,&[])?;
+            if ranges.first()!=Some(&1) || ranges.len()!=1+8*count {
+                return Err("invalid native function ranges".into());
+            }
+            (ranges,8)
+        };
+        for row in ranges[1..].chunks_exact(width) {
+            let r=&row[width-8..];
             let at=|i|u16::from_be_bytes([r[i],r[i+1]]) as usize;
             let (h,e,b,z)=(at(0),at(2),at(4),at(6));
             if h<20 || h+10>e || e>b || b>=z || z>p.len() {
                 return Err("invalid native function range".into());
             }
             let id=u64::from_le_bytes(p[h..h+8].try_into().unwrap());
+            if width==16 && row[..8]!=id.to_le_bytes() {return Err("native material identity mismatch".into());}
             if !program.0.functions.contains_key(&binary_core::NodeId(id)) ||
                 functions.insert((module.clone(),id),(&p[h..e],&p[b..z])).is_some() {
                 return Err("invalid native function identity".into());
@@ -487,7 +503,11 @@ pub(crate) fn link_encoded_unit(
     let mut imports=BTreeMap::<Key,Key>::new();
     let mut requests=BTreeMap::<&String,Vec<(Key,Vec<u8>)>>::new();
     for (module,program) in programs {
-        let records=if let Some(frame)=policy(22, &packages[module], &[1])? {
+        let native_records=match materials.remove(module) {
+            Some(frame)=>Some(frame),
+            None=>policy(22,&packages[module],&[1])?,
+        };
+        let records=if let Some(frame)=native_records {
             let raw=raw_import_records(&frame)?;
             if raw.len()!=program.0.imports.len() {return Err("raw import record count mismatch".into());}
             raw

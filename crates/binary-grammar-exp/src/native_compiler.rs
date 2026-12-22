@@ -1591,10 +1591,10 @@ impl StandaloneEmitter {
         }
     }
 
-    pub(crate) fn build_link_target_planner(&self, scratch: &Scratch, bytes: &[u8]) -> R<PathBuf> {
+    pub(crate) fn build_link_target_planner(&self, scratch: &Scratch, bytes: &[u8], entry: &str) -> R<PathBuf> {
         let package=scratch.0.join("link-target-planner.bpk");
         crate::packages::write_new(&package,bytes).map_err(|e|e.to_string())?;
-        let image=self.emit_rebuild_file(&package,bytes.len() as u64,"link_targets")?
+        let image=self.emit_rebuild_file(&package,bytes.len() as u64,entry)?
             .ok_or("native link target planner exceeds ordinary emission budget")?;
         let executable=scratch.0.join("link-target-planner.native");
         crate::packages::write_new_executable(&executable,&image).map_err(|e|e.to_string())?;

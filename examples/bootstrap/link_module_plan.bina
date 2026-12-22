@@ -1,0 +1,134 @@
+fn function_ranges(p:Bytes)->Bytes {
+    if byte_len(p)<20 || byte_len(p)>65534 || byte_slice(p,0,8)!=bytes(0x42494e4149523031) {bytes(0x)}else{
+        let nf:Int=le32(p,8); let ni:Int=le32(p,12); let ne:Int=le32(p,16);
+        if nf+ni>254 || ne>nf {bytes(0x)}else{
+            let h:Bytes=function_offsets(p,nf);
+            if byte_len(h)!=2+2*nf {bytes(0x)}else{
+                let pos:Bytes=after_imports(p,be16(h,0),ni);
+                if byte_len(pos)!=3 {bytes(0x)}else{
+                    let ex:Bytes=after_exports(p,be16(pos,0),ne);
+                    if byte_len(ex)!=3 {bytes(0x)}else{
+                        let r:Bytes=while r:Bytes=byte_concat(byte_slice(ex,0,2),bytes(0x00));byte_len(r)>=3 && byte_at(r,2)<nf{
+                            let k:Int=byte_at(r,2); let start:Int=be16(r,0);
+                            let end:Bytes=expression_end(p,start,bytes(0x));
+                            if byte_len(end)!=2 {bytes(0x)}else{
+                                let f:Int=be16(h,2+2*k);
+                                let rec:Bytes=byte_concat(word(f),byte_concat(word(f+10+9*byte_at(p,f+8)),byte_concat(word(start),end)));
+                                byte_concat(byte_push(end,k+1),byte_concat(byte_slice(r,3,byte_len(r)),rec))
+                            }
+                        };
+                        if byte_len(r)!=3+8*nf {bytes(0x)}else{
+                            let end:Bytes=expression_end(p,be16(r,0),bytes(0x));
+                            if byte_len(end)!=2 || be16(end,0)!=byte_len(p) {bytes(0x)}else{byte_concat(bytes(0x01),byte_slice(r,3,byte_len(r)))}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+fn le32(b:Bytes,i:Int)->Int {byte_at(b,i)+256*byte_at(b,i+1)+65536*byte_at(b,i+2)+16777216*byte_at(b,i+3)}
+fn function_offsets(p:Bytes,n:Int)->Bytes {
+    while h:Bytes=word(20);byte_len(h)>=2 && byte_len(h)<2+2*n{
+        let i:Int=be16(h,0);
+        if i+10>byte_len(p) {bytes(0x)}else{
+            let a:Int=byte_at(p,i+8);
+            if a>32 || i+10+9*a>byte_len(p) {bytes(0x)}else{
+                byte_concat(word(i+10+9*a),byte_concat(byte_slice(h,2,byte_len(h)),word(i)))
+            }
+        }
+    }
+}
+fn word(n:Int)->Bytes {
+    let hi:Int=while q:Int=0;(q+1)*256<=n{q+1};
+    byte_push(byte_push(bytes(0x),hi),n-hi*256)
+}
+fn be16(b:Bytes,i:Int)->Int {byte_at(b,i)*256+byte_at(b,i+1)}
+fn after_imports(p:Bytes,start:Int,n:Int)->Bytes {
+    while r:Bytes=byte_push(word(start),0);byte_len(r)==3 && byte_at(r,2)<n{
+        let i:Int=be16(r,0)+8;
+        if i>=byte_len(p) {bytes(0x)}else{
+            let j:Int=i+1+byte_at(p,i);
+            if j>=byte_len(p) {bytes(0x)}else{
+                let k:Int=j+1+byte_at(p,j);
+                if k>=byte_len(p) {bytes(0x)}else{
+                    let end:Int=k+2+byte_at(p,k);
+                    if end>byte_len(p) || byte_at(p,k)>32 {bytes(0x)}else{byte_push(word(end),byte_at(r,2)+1)}
+                }
+            }
+        }
+    }
+}
+fn after_exports(p:Bytes,start:Int,ne:Int)->Bytes {
+    while ex:Bytes=byte_push(word(start),0);byte_len(ex)==3 && byte_at(ex,2)<ne{
+        let i:Int=be16(ex,0);
+        if i>=byte_len(p) {bytes(0x)}else{
+            let end:Int=i+9+byte_at(p,i);
+            if end>byte_len(p) {bytes(0x)}else{byte_push(word(end),byte_at(ex,2)+1)}
+        }
+    }
+}
+fn expression_end(p:Bytes,start:Int,table:Bytes)->Bytes {
+    let state:Bytes=while s:Bytes=byte_concat(word(start),bytes(0x0001));byte_len(s)==4 && be16(s,2)>0 && be16(s,0)<byte_len(p){
+        let next:Bytes=target_record(p,be16(s,0));
+        if byte_len(next)<3 {bytes(0x)}else{
+            let pending:Int=be16(s,2)-1+byte_at(next,2);
+            if pending>65535 {bytes(0x)}else{byte_concat(byte_slice(next,0,2),word(pending))}
+        }
+    };
+    if byte_len(state)==4 && be16(state,2)==0 {byte_slice(state,0,2)}else{bytes(0x)}
+}
+fn target_record(b:Bytes,i:Int)->Bytes {
+    let tag:Int=byte_at(b,i);
+    let size:Int=if tag==0 || tag==4 || tag==9 {9}else{
+        if tag==1 || tag==5 {2}else{
+            if tag==2 {10}else{
+                if tag==3 {11}else{
+                    if tag==6 || tag==8 || tag==10 {1}else{
+                        if tag==7 && i+5<=byte_len(b) {5+le32(b,i+1)}else{0}
+                    }
+                }
+            }
+        }
+    };
+    if size==0 || i+size>byte_len(b) {bytes(0x)}else{
+        let children:Int=if tag==3 {byte_at(b,i+10)}else{
+            if tag==4 || tag==5 {2}else{
+                if tag==6 || tag==9 || tag==10 {3}else{if tag==8 {1}else{0}}
+            }
+        };
+        if children>32 {bytes(0x)}else{
+            byte_concat(byte_push(word(i+size),children),if tag==3 {byte_slice(b,i+1,i+9)}else{bytes(0x)})
+        }
+    }
+}
+fn import_records(p:Bytes)->Bytes {
+    if byte_len(p)<20 || byte_len(p)>65534 || byte_slice(p,0,8)!=bytes(0x42494e4149523031) {bytes(0x)}else{
+        let nf:Int=le32(p,8); let ni:Int=le32(p,12);
+        if nf+ni>254 {bytes(0x)}else{
+            let h:Bytes=function_offsets(p,nf);
+            if byte_len(h)!=2+2*nf {bytes(0x)}else{
+                let end:Bytes=after_imports(p,be16(h,0),ni);
+                if byte_len(end)!=3 {bytes(0x)}else{
+                    byte_concat(bytes(0x01),byte_slice(p,be16(h,0),be16(end,0)))
+                }
+            }
+        }
+    }
+}
+pub fn module_material(p:Bytes)->Bytes {
+    let ranges:Bytes=function_ranges(p);
+    let imports:Bytes=import_records(p);
+    if byte_len(ranges)==0 || byte_len(imports)==0 {bytes(0x)}else{
+        let data:Bytes=while st:Bytes=bytes(0x000109);byte_len(st)>=3 && be16(st,0)<byte_len(ranges){
+            let i:Int=be16(st,0);
+            let h:Int=be16(ranges,i);
+            let record:Bytes=byte_concat(byte_slice(p,h,h+8),byte_slice(ranges,i,i+8));
+            byte_concat(word(i+8),byte_concat(byte_slice(st,2,byte_len(st)),record))
+        };
+        if byte_len(data)<3 || be16(data,0)!=byte_len(ranges) {bytes(0x)}else{
+            byte_concat(byte_slice(data,2,byte_len(data)),imports)
+        }
+    }
+}
+fn main()->Int{0}

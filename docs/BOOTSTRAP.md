@@ -2454,3 +2454,10 @@ The fresh raw linker requests initial function ordinals from the native
 allocator in bounded batches. Module identities can coincide across source
 files; the host preserves module ordering, verifies returned IDs and
 associates each native ordinal with its originating module and function.
+
+
+The independent module-material reader consumes ordinary compiled source
+packages directly. It returns function identities, directory and body ranges,
+and raw import records together. The host checks the result against its
+semantic loader while the link orchestrator is migrated. Earlier source
+snapshots without the reader retain the established emitter scanner.

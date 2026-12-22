@@ -5,7 +5,7 @@ fn contains_id(rows:Bytes,id:Bytes)->Bool {
     let i:Int=while i:Int=0;i<byte_len(rows) && byte_slice(rows,i,i+8)!=id{i+10};
     i<byte_len(rows)
 }
-pub fn link_targets(frame:Bytes)->Bytes {
+fn target_table(frame:Bytes)->Bytes {
     let n:Int=byte_len(frame);
     if n<2 || n>2542 {bytes(0x)}else{
         let local:Int=byte_at(frame,0)*256+byte_at(frame,1);
@@ -21,5 +21,62 @@ pub fn link_targets(frame:Bytes)->Bytes {
             out
         }
     }
+}
+fn be16(b:Bytes,i:Int)->Int {byte_at(b,i)*256+byte_at(b,i+1)}
+fn word(n:Int)->Bytes {
+    let hi:Int=while q:Int=0;(q+1)*256<=n{q+1};
+    byte_push(byte_push(bytes(0x),hi),n-hi*256)
+}
+fn mark(flags:Bytes,id:Int)->Bytes {
+    byte_concat(byte_slice(flags,0,id-1),byte_concat(bytes(0x01),byte_slice(flags,id,byte_len(flags))))
+}
+fn visit_edges(edges:Bytes,flags:Bytes)->Bytes {
+    let state:Bytes=while s:Bytes=byte_concat(bytes(0x0000),flags);byte_len(s)>0 && be16(s,0)*4<byte_len(edges){
+        let i:Int=be16(s,0)*4;
+        let a:Int=be16(edges,i);
+        let b:Int=be16(edges,i+2);
+        let f:Bytes=byte_slice(s,2,byte_len(s));
+        if a<1 || b<1 || a>byte_len(f) || b>byte_len(f) {bytes(0x)}else{
+            let next:Bytes=if byte_at(f,a-1)==1 && byte_at(f,b-1)==0 {mark(f,b)}else{f};
+            byte_concat(word(be16(s,0)+1),next)
+        }
+    };
+    if byte_len(state)==byte_len(flags)+2 {byte_slice(state,2,byte_len(state))}else{bytes(0x)}
+}
+fn reachable(edges:Bytes,request:Bytes)->Bytes {
+    if byte_len(request)!=4 || (while n:Int=byte_len(edges);n>=4{n-4})!=0 {bytes(0x)}else{
+        let count:Int=be16(request,0);
+        let root:Int=be16(request,2);
+        if count<1 || count>4096 || root<1 || root>count {bytes(0x)}else{
+            let zero:Bytes=while z:Bytes=bytes(0x);byte_len(z)<count{byte_push(z,0)};
+            let initial:Bytes=mark(zero,root);
+            let r:Bytes=while s:Bytes=byte_concat(bytes(0x01),initial);byte_len(s)>1 && byte_at(s,0)==1 {
+                let old:Bytes=byte_slice(s,1,byte_len(s));
+                let next:Bytes=visit_edges(edges,old);
+                if byte_len(next)!=count {bytes(0x)}else{
+                    byte_concat(byte_push(bytes(0x),if next==old {0}else{1}),next)
+                }
+            };
+            if byte_len(r)==count+1 {byte_slice(r,1,byte_len(r))}else{bytes(0x)}
+        }
+    }
+}
+fn dense_plan(frame:Bytes)->Bytes {
+    let flags:Bytes=reachable(byte_slice(frame,6,byte_len(frame)),byte_slice(frame,2,6));
+    if byte_len(flags)==0 {bytes(0x)}else{
+        let state:Bytes=while s:Bytes=bytes(0x0004);byte_len(s)>=2 && byte_len(s)-2<byte_len(flags){
+            let live:Int=byte_at(flags,byte_len(s)-2);
+            let id:Int=byte_at(s,0)+live;
+            if id>254 {bytes(0x)}else{
+                byte_concat(byte_push(bytes(0x),id),byte_push(byte_slice(s,1,byte_len(s)),if live==1 {id}else{0}))
+            }
+        };
+        if byte_len(state)==byte_len(flags)+2 {byte_slice(state,1,byte_len(state))}else{bytes(0x)}
+    }
+}
+pub fn link_targets(frame:Bytes)->Bytes {
+    if byte_len(frame)>=2 && be16(frame,0)==65535 {
+        if byte_len(frame)<6 || byte_len(frame)>65534 {bytes(0x)}else{dense_plan(frame)}
+    }else{target_table(frame)}
 }
 fn main()->Int {0}

@@ -209,6 +209,13 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
         let frame=[&[0,1][..],&locals,&imports].concat();
         assert_eq!(run(&frame),[&[1][..],&locals,&imports].concat());
         assert_eq!(run(&[0,0]),[1]);
+        let edge_plan = [255,255,0,5,0,3,0,2,0,1,0,3,0,2,0,1,0,3];
+        assert_eq!(run(&edge_plan),[4,1,2,3,0,0]);
+        let mut bad_edge=edge_plan;
+        bad_edge[9]=6;
+        assert!(run(&bad_edge).is_empty());
+        assert!(run(&edge_plan[..edge_plan.len()-1]).is_empty());
+        assert!(run(&[255,255,0,5,0,0]).is_empty());
         for invalid in [
             [&[0,1][..],&locals,&row(7,2)].concat(),
             [&[0,1][..],&row(0,1)].concat(),

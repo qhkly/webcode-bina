@@ -582,44 +582,69 @@ pub(crate) fn link_encoded_unit(
         }
     }
     let request=[(functions.len() as u16).to_be_bytes(),ids[&root_key].to_be_bytes()].concat();
-    let flags=op(policy,9,&graph,&request)?;
-    if flags.len()!=functions.len() || flags[ids[&root_key] as usize-1]!=1 || flags.iter().any(|&f|f>1) {
-        return Err("invalid raw reachability".into());
-    }
-    let reachable=flags.iter().filter(|&&flag|flag==1).count();
-    if reachable>254 {return Err("raw executable function budget".into());}
     let native_renumber=native_calls && op(policy,20,&[],&[0,0])?==[3];
-    // Both allocation protocols produce one array indexed by the original
-    // function ordinal. The native call records already use that ordinal.
-    let final_ids=if native_renumber && op(policy,20,&[],&[0,0,0])?==[4] {
-        let frame=op(policy,20,&flags,&[0,0,0])?;
-        if frame.len()!=flags.len()+1 || frame[0]!=4 {
-            return Err("invalid native dense function table".into());
+    let (reachable,final_ids)=if let Some(plan)=plan_targets.filter(|_| graph.len()<=65_528) {
+        let frame=[&[255,255][..],&request,&graph].concat();
+        let reply=plan(&frame).map_err(|e|format!("native dense link plan: {e}"))?;
+        if reply.first()!=Some(&4) || reply.len()!=1+functions.len() {
+            return Err("invalid independent dense link plan".into());
         }
-        let map=&frame[1..];
-        let mut ordinal=0;
-        for (&flag,&id) in flags.iter().zip(map) {
-            ordinal+=flag;
-            if id!=if flag==0 {0}else{ordinal} {
-                return Err("invalid native dense function ordinal".into());
-            }
+        let map=&reply[1..];
+        let mut next=1u16;
+        for &id in map {
+            if id==0 {continue;}
+            if u16::from(id)!=next || id>254 {return Err("invalid independent dense ordinal".into());}
+            next+=1;
         }
-        map.to_vec()
+        if map[usize::from(ids[&root_key])-1]==0 {
+            return Err("independent link plan omitted entry".into());
+        }
+        for edge in graph.chunks_exact(4) {
+            let from=usize::from(u16::from_be_bytes([edge[0],edge[1]]))-1;
+            let to=usize::from(u16::from_be_bytes([edge[2],edge[3]]))-1;
+            if map[from]!=0 && map[to]==0 {return Err("independent link plan omitted called function".into());}
+        }
+        (usize::from(next-1),map.to_vec())
     }else{
-        let indices=||flags.iter().enumerate().filter(|(_,flag)|**flag==1).map(|(i,_)|i);
-        let input:Vec<u8>=indices().flat_map(|i|(i as u64+1).to_le_bytes()).collect();
-        let allocated=op(policy,8,&input,&1u32.to_le_bytes())?;
-        if allocated.len()!=16*reachable {return Err("invalid native raw identity allocation length".into());}
-        let mut map=vec![0u8;ids.len()];
-        for (i,(index,record)) in indices().zip(allocated.chunks_exact(16)).enumerate() {
-            let old=u64::from_le_bytes(record[..8].try_into().unwrap());
-            let new=u64::from_le_bytes(record[8..].try_into().unwrap());
-            if old!=index as u64+1 || new!=i as u64+1 {
-                return Err("invalid native raw identity allocation".into());
-            }
-            map[index]=new as u8;
+        let flags=op(policy,9,&graph,&request)?;
+        if flags.len()!=functions.len() || flags[ids[&root_key] as usize-1]!=1 || flags.iter().any(|&f|f>1) {
+            return Err("invalid raw reachability".into());
         }
-        map
+        let reachable=flags.iter().filter(|&&flag|flag==1).count();
+        if reachable>254 {return Err("raw executable function budget".into());}
+        // Both allocation protocols produce one array indexed by the original
+        // function ordinal. The native call records already use that ordinal.
+        let final_ids=if native_renumber && op(policy,20,&[],&[0,0,0])?==[4] {
+            let frame=op(policy,20,&flags,&[0,0,0])?;
+            if frame.len()!=flags.len()+1 || frame[0]!=4 {
+                return Err("invalid native dense function table".into());
+            }
+            let map=&frame[1..];
+            let mut ordinal=0;
+            for (&flag,&id) in flags.iter().zip(map) {
+                ordinal+=flag;
+                if id!=if flag==0 {0}else{ordinal} {
+                    return Err("invalid native dense function ordinal".into());
+                }
+            }
+            map.to_vec()
+        }else{
+            let indices=||flags.iter().enumerate().filter(|(_,flag)|**flag==1).map(|(i,_)|i);
+            let input:Vec<u8>=indices().flat_map(|i|(i as u64+1).to_le_bytes()).collect();
+            let allocated=op(policy,8,&input,&1u32.to_le_bytes())?;
+            if allocated.len()!=16*reachable {return Err("invalid native raw identity allocation length".into());}
+            let mut map=vec![0u8;ids.len()];
+            for (i,(index,record)) in indices().zip(allocated.chunks_exact(16)).enumerate() {
+                let old=u64::from_le_bytes(record[..8].try_into().unwrap());
+                let new=u64::from_le_bytes(record[8..].try_into().unwrap());
+                if old!=index as u64+1 || new!=i as u64+1 {
+                    return Err("invalid native raw identity allocation".into());
+                }
+                map[index]=new as u8;
+            }
+            map
+        };
+        (reachable,final_ids)
     };
     let mut bodies=Vec::new();
     for ((&(_,body),targets),&id) in functions.values().zip(&calls).zip(&final_ids) {

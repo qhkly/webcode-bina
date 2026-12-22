@@ -2431,4 +2431,7 @@ image. The paired worker builds it with the previous Bina tools and uses
 its output for module target tables of up to 254 records. Older snapshots
 without the source or file-emission capability, and larger tables, retain
 the existing path. Once the helper is selected, rejection does not fall back.
-The Rust phase worker still orchestrates the link and verifies the packages.
+The helper also computes reachable functions and their dense numbering
+together for graphs within its input window. The worker validates the
+returned numbering and closure before use; large graphs keep the previous
+emitter path. Rust still orchestrates the link and verifies the packages.

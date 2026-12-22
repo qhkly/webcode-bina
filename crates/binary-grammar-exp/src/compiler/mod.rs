@@ -517,9 +517,8 @@ pub(crate) fn link_encoded_unit(
     let root_key=(root.to_owned(),root_id);
     if !ids.contains_key(&root_key) {return Err("missing raw entry function".into());}
     let mut graph=Vec::new();
-    let mut calls=BTreeMap::<Key,Vec<(u64,Key)>>::new();
+    let mut calls=Vec::<Vec<(u64,u16)>>::with_capacity(functions.len());
     let native_calls=op(policy,20,&[],&[0])?==[2];
-    let indexed:Vec<_>=ids.keys().collect();
     let mut module_targets=BTreeMap::<&str,Vec<u8>>::new();
     if native_calls {
         for (key,id) in &ids {
@@ -543,13 +542,13 @@ pub(crate) fn link_encoded_unit(
             for record in frame[1..].chunks_exact(10) {
                 let old=u64::from_le_bytes(record[..8].try_into().unwrap());
                 let id=u16::from_be_bytes(record[8..].try_into().unwrap());
-                let to=indexed.get(usize::from(id).wrapping_sub(1)).ok_or("missing native bound call target")?;
+                if id==0 || usize::from(id)>functions.len() {return Err("missing native bound call target".into());}
                 graph.extend_from_slice(&ids[key].to_be_bytes());
                 graph.extend_from_slice(&id.to_be_bytes());
-                targets.push((old,(*to).clone()));
+                targets.push((old,id));
             }
             targets.sort_unstable_by_key(|(id,_)|*id);
-            calls.insert(key.clone(),targets);
+            calls.push(targets);
         }else{
             let frame=op(policy,20,body,&[])?;
             if frame.first()!=Some(&1) || (frame.len()-1)%8!=0 {return Err("invalid raw call graph".into());}
@@ -557,14 +556,14 @@ pub(crate) fn link_encoded_unit(
             for raw in frame[1..].chunks_exact(8) {
                 let id=u64::from_le_bytes(raw.try_into().unwrap());
                 let local=(key.0.clone(),id);
-                let to=imports.get(&local).cloned().unwrap_or(local);
-                let target=ids.get(&to).ok_or("missing raw call target")?;
-                if targets.insert(id,to).is_none() {
+                let to=imports.get(&local).unwrap_or(&local);
+                let &target=ids.get(to).ok_or("missing raw call target")?;
+                if targets.insert(id,target).is_none() {
                     graph.extend_from_slice(&ids[key].to_be_bytes());
                     graph.extend_from_slice(&target.to_be_bytes());
                 }
             }
-            calls.insert(key.clone(),targets.into_iter().collect());
+            calls.push(targets.into_iter().collect());
         }
     }
     let request=[(functions.len() as u16).to_be_bytes(),ids[&root_key].to_be_bytes()].concat();
@@ -572,57 +571,51 @@ pub(crate) fn link_encoded_unit(
     if flags.len()!=functions.len() || flags[ids[&root_key] as usize-1]!=1 || flags.iter().any(|&f|f>1) {
         return Err("invalid raw reachability".into());
     }
-    let reachable:Vec<_>=functions.keys().filter(|k|flags[ids[*k] as usize-1]==1).collect();
-    if reachable.len()>254 {return Err("raw executable function budget".into());}
+    let reachable=flags.iter().filter(|&&flag|flag==1).count();
+    if reachable>254 {return Err("raw executable function budget".into());}
     let native_renumber=native_calls && op(policy,20,&[],&[0,0])?==[3];
-    let mut selected=BTreeMap::new();
-    let final_ids=if native_renumber && flags.len()<=4096 && op(policy,20,&[],&[0,0,0])?==[4] {
+    // Both allocation protocols produce one array indexed by the original
+    // function ordinal. The native call records already use that ordinal.
+    let final_ids=if native_renumber && op(policy,20,&[],&[0,0,0])?==[4] {
         let frame=op(policy,20,&flags,&[0,0,0])?;
         if frame.len()!=flags.len()+1 || frame[0]!=4 {
             return Err("invalid native dense function table".into());
         }
         let map=&frame[1..];
-        let mut ordinal=0u64;
-        for (index,key) in functions.keys().enumerate() {
-            if flags[index]==0 {
-                if map[index]!=0 {return Err("native dense table includes unreachable function".into());}
-            }else{
-                ordinal+=1;
-                if u64::from(map[index])!=ordinal {
-                    return Err("invalid native dense function ordinal".into());
-                }
-                selected.insert(key.clone(),ordinal);
+        let mut ordinal=0;
+        for (&flag,&id) in flags.iter().zip(map) {
+            ordinal+=flag;
+            if id!=if flag==0 {0}else{ordinal} {
+                return Err("invalid native dense function ordinal".into());
             }
         }
         map.to_vec()
     }else{
-        let input:Vec<u8>=reachable.iter().flat_map(|k|u64::from(ids[*k]).to_le_bytes()).collect();
+        let indices=||flags.iter().enumerate().filter(|(_,flag)|**flag==1).map(|(i,_)|i);
+        let input:Vec<u8>=indices().flat_map(|i|(i as u64+1).to_le_bytes()).collect();
         let allocated=op(policy,8,&input,&1u32.to_le_bytes())?;
-        if allocated.len()!=16*reachable.len() {return Err("invalid native raw identity allocation length".into());}
-        for (i,(key,record)) in reachable.into_iter().zip(allocated.chunks_exact(16)).enumerate() {
+        if allocated.len()!=16*reachable {return Err("invalid native raw identity allocation length".into());}
+        let mut map=vec![0u8;ids.len()];
+        for (i,(index,record)) in indices().zip(allocated.chunks_exact(16)).enumerate() {
             let old=u64::from_le_bytes(record[..8].try_into().unwrap());
             let new=u64::from_le_bytes(record[8..].try_into().unwrap());
-            if old!=u64::from(ids[key]) || new!=i as u64+1 || selected.insert(key.clone(),new).is_some() {
+            if old!=index as u64+1 || new!=i as u64+1 {
                 return Err("invalid native raw identity allocation".into());
             }
-        }
-        let mut map=vec![0u8;ids.len()];
-        if native_renumber {
-            for (key,id) in &selected {map[usize::from(ids[key])-1]=*id as u8;}
+            map[index]=new as u8;
         }
         map
     };
     let mut bodies=Vec::new();
-    for key in selected.keys() {
-        let (_,body)=functions[key];
-        let targets=&calls[key];
+    for ((&(_,body),targets),&id) in functions.values().zip(&calls).zip(&final_ids) {
+        if id==0 {continue;}
         let mut map=Vec::new();
         if native_renumber && targets.len()<=4096 {
             map.push(183);
             map.extend_from_slice(&((10*targets.len()) as u16).to_be_bytes());
             for (old,to) in targets {
                 map.extend_from_slice(&old.to_le_bytes());
-                map.extend_from_slice(&ids[to].to_be_bytes());
+                map.extend_from_slice(&to.to_be_bytes());
             }
             map.extend_from_slice(&final_ids);
             // Legacy relocation pairs are always a multiple of sixteen bytes.
@@ -630,7 +623,8 @@ pub(crate) fn link_encoded_unit(
             if map.len()%16==0 {map.push(0);}
         }else{
             for (old,to) in targets {
-                let new=selected.get(to).ok_or("raw closure incomplete")?;
+                let new=u64::from(final_ids[usize::from(*to)-1]);
+                if new==0 {return Err("raw closure incomplete".into());}
                 map.extend_from_slice(&old.to_le_bytes());
                 map.extend_from_slice(&new.to_le_bytes());
             }
@@ -640,10 +634,11 @@ pub(crate) fn link_encoded_unit(
         bodies.extend(relocated);
     }
     let out=compiled::write_raw_native_link(
-        selected.len(),
-        selected.iter().map(|(key,id)| (*id,&functions[key].0[8..])),
+        reachable,
+        functions.values().zip(&final_ids).filter_map(|(&(row,_),&id)|
+            (id!=0).then_some((u64::from(id),&row[8..]))),
         entry,
-        selected[&root_key],
+        u64::from(final_ids[usize::from(ids[&root_key])-1]),
         &bodies,
         policy,
     )?;

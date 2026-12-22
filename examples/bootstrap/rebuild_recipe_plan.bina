@@ -1,0 +1,44 @@
+fn word(n:Int)->Bytes {
+    let hi:Int=while q:Int=0;(q+1)*256<=n{q+1};
+    byte_push(byte_push(bytes(0x),hi),n-hi*256)
+}
+fn be16(b:Bytes,i:Int)->Int {byte_at(b,i)*256+byte_at(b,i+1)}
+fn allowed(c:Int)->Bool {
+    c>=65 && c<=90 || c>=97 && c<=122 || c>=48 && c<=57 || c==95 || c==46
+}
+fn recipe_row(frame:Bytes,i:Int)->Bytes {
+    let n:Int=byte_len(frame);
+    if i+2>=n || byte_at(frame,i+1)!=32 {bytes(0x)}else{
+        let code:Int=byte_at(frame,i);
+        let count:Int=if code==68 {3}else{if code==77 || code==82 {2}else{0}};
+        if count==0 {bytes(0x)}else{
+            let seed:Bytes=byte_push(byte_push(word(i+2),0),code);
+            let done:Bytes=while s:Bytes=seed;byte_len(s)>=4 && byte_at(s,2)<count {
+                let a:Int=be16(s,0);
+                let k:Int=byte_at(s,2)+1;
+                let z:Int=while j:Int=a;j<n && allowed(byte_at(frame,j)){j+1};
+                if z<=a || z-a>128 || z>=n {bytes(0x)}else{
+                    let delim:Int=if k==count {10}else{32};
+                    if byte_at(frame,z)!=delim {bytes(0x)}else{
+                        let value:Bytes=byte_push(bytes(0x),z-a);
+                        byte_concat(byte_push(word(z+1),k),byte_concat(byte_slice(s,3,byte_len(s)),byte_concat(value,byte_slice(frame,a,z))))
+                    }
+                }
+            };
+            if byte_len(done)>=4 && byte_at(done,2)==count {byte_concat(byte_slice(done,0,2),byte_slice(done,3,byte_len(done)))}else{bytes(0x)}
+        }
+    }
+}
+pub fn parse_recipe_manifest(frame:Bytes)->Bytes {
+    let n:Int=byte_len(frame);
+    if n==0 || n>8192 {bytes(0x)}else{
+        let state:Bytes=while s:Bytes=bytes(0x000009);byte_len(s)>=3 && be16(s,0)<n {
+            let row:Bytes=recipe_row(frame,be16(s,0));
+            if byte_len(row)<3 || byte_len(s)+byte_len(row)>16384 {bytes(0x)}else{
+                byte_concat(byte_slice(row,0,2),byte_concat(byte_slice(s,2,byte_len(s)),byte_slice(row,2,byte_len(row))))
+            }
+        };
+        if byte_len(state)>=3 && be16(state,0)==n {byte_slice(state,2,byte_len(state))}else{bytes(0x)}
+    }
+}
+fn main()->Int {0}

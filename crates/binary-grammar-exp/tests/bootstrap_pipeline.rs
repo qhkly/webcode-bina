@@ -204,6 +204,31 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
             assert!(output.status.success());
             output.stdout
         };
+        // The newest native parser reads the actual line-based rebuild recipes.
+        let manifest_source=sources.join("rebuild_recipe_plan.bina");
+        let manifest_package=root.join("rebuild-recipe-plan.bpk");
+        let built=Command::new(&compiler).arg(&manifest_source).arg(&manifest_package).env_clear().output().unwrap();
+        assert!(built.status.success(),"Bina rebuild manifest parser compile");
+        let built=Command::new(&emitter).arg("emit-executable").arg(&manifest_package)
+            .arg("parse_recipe_manifest").env_clear().output().unwrap();
+        assert!(built.status.success()&&!built.stdout.is_empty(),"Bina rebuild manifest parser emit");
+        let manifest=root.join("rebuild-recipe-plan");
+        fs::write(&manifest,built.stdout).unwrap();
+        fs::set_permissions(&manifest,fs::Permissions::from_mode(0o700)).unwrap();
+        let parse_manifest=|input:&[u8]|{
+            let mut child=Command::new(&manifest).env_clear().stdin(Stdio::piped())
+                .stdout(Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(input).unwrap();
+            let output=child.wait_with_output().unwrap();
+            assert!(output.status.success());
+            output.stdout
+        };
+        assert_eq!(parse_manifest(b"R app run\nM app app.bina\nD app x app\n"),
+            [&[9,b'R',3][..],b"app",&[3],b"run",&[b'M',3],b"app",&[8],b"app.bina",&[b'D',3],b"app",&[1],b"x",&[3],b"app"].concat());
+        assert!(parse_manifest(b"R app run").is_empty());
+        assert!(parse_manifest(b"M app ../a.bina\n").is_empty());
+        assert!(parse_manifest(b"D app x\n").is_empty());
+        assert!(parse_manifest(b"X app run\n").is_empty());
         let row=|id:u64,target:u16|[id.to_le_bytes().as_slice(),target.to_be_bytes().as_slice()].concat();
         let locals=row(7,2);
         let imports=row(19,4096);

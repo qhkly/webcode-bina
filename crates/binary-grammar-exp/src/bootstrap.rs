@@ -1222,6 +1222,58 @@ fn native_paired_plan_checks_dependencies_and_compatibility() {
 }
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+struct NativeRecipePlan {
+    root: String,
+    entry: String,
+    recipes: Vec<(String,String)>,
+    declared: std::collections::BTreeMap<(String,String),String>,
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn decode_native_recipe(reply:&[u8])->R<NativeRecipePlan> {
+    use std::collections::{BTreeMap,BTreeSet};
+    fn field(input:&mut &[u8])->R<String>{
+        let (&n,rest)=input.split_first().ok_or("missing native recipe field")?;
+        let n=usize::from(n);
+        if n==0 || n>128 || rest.len()<n {return Err("invalid native recipe field length".into());}
+        let (bytes,next)=rest.split_at(n);
+        *input=next;
+        std::str::from_utf8(bytes).map(str::to_owned).map_err(|_|"invalid native recipe text".into())
+    }
+    fn ident(s:&str)->bool{
+        !s.is_empty() && s.bytes().all(|b|b.is_ascii_alphanumeric() || b==b'_')
+    }
+    if reply.first()!=Some(&9) || reply.len()>16384 {return Err("invalid native recipe manifest".into());}
+    let mut input=&reply[1..];
+    let mut root=None;
+    let mut recipes=Vec::new();
+    let mut names=BTreeSet::new();
+    let mut declared=BTreeMap::new();
+    while let Some((&kind,tail))=input.split_first(){
+        input=tail;
+        let a=field(&mut input)?;
+        let b=field(&mut input)?;
+        if !ident(&a) {return Err("invalid native recipe name".into());}
+        match kind {
+            b'R' if root.is_none() && ident(&b)=>root=Some((a,b)),
+            b'M' if b.strip_suffix(".bina").is_some_and(ident) && names.insert(a.clone())=>recipes.push((a,b)),
+            b'D' if ident(&b)=>{
+                let to=field(&mut input)?;
+                if !ident(&to) || declared.insert((a,b),to).is_some(){
+                    return Err("duplicate or invalid native recipe dependency".into());
+                }
+            }
+            _=>return Err("invalid native recipe record".into()),
+        }
+    }
+    let (root,entry)=root.ok_or("missing native recipe root")?;
+    if !names.contains(&root) || names.len()>128 || declared.iter().any(|((from,_),to)|!names.contains(from)||!names.contains(to)){
+        return Err("unknown native recipe module".into());
+    }
+    Ok(NativeRecipePlan{root,entry,recipes,declared})
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 fn rebuild_fresh_target(
     sources: &Path,
     previous: &Path,
@@ -1256,12 +1308,33 @@ fn rebuild_fresh_target(
         } else { expected_symbols };
         Ok((checked,aliases,symbols,bytes))
     };
+    // Current generated Bina parses the source manifest. The host reads
+    // and checks names and paths before starting any child. Old source
+    // directories without this optional helper retain the seed recipe.
+    let manifest_source=sources.join("rebuild_recipe_plan.bina");
+    let prepared=if raw_link && path_input && emitter.supports_link_target_planner(&manifest_source)? {
+        let manifest_path=sources.join(match &target {
+            PairedTarget::Compiler=>"rebuild_compiler.plan",
+            PairedTarget::Emitter=>"rebuild_emitter.plan",
+        });
+        let content=source(&manifest_path)?;
+        let plan_scratch=crate::native_compiler::Scratch::new(&temp.0)?;
+        let package=crate::native_compiler::compile_standalone_source_path(previous,temp,&manifest_source)?;
+        let planner=emitter.build_link_target_planner(&plan_scratch,&package,"parse_recipe_manifest")?;
+        let raw=emitter.run_link_target_planner(&planner,content.as_bytes())?;
+        Some(decode_native_recipe(&raw)?)
+    }else{None};
     let build = |modules: SourceRecipes, deps: &str, root: &str, entry: &str,
                  filename: &str, extras: &[(&str,&str)]| -> R<Vec<u8>> {
         let mut programs = BTreeMap::new();
         let mut aliases = BTreeMap::new();
         let mut symbols = BTreeMap::new();
         let mut packages = BTreeMap::new();
+        let (all_recipes,names,declared)=if let Some(plan)=prepared {
+            if plan.root!=root || plan.entry!=entry {return Err("native manifest root or export mismatch".into());}
+            let names=plan.recipes.iter().map(|(name,_)|name.clone()).collect();
+            (plan.recipes,names,plan.declared)
+        }else{
         let targets: Vec<_> = extras.iter().map(|(alias,_)|(*alias,format!("standalone_{alias}"))).collect();
         let extra_edges: Vec<_> = targets.iter().map(|(alias,name)|(*alias,name.as_str())).collect();
         let mut names: std::collections::BTreeSet<_> = modules.iter().map(|(name,_)|(*name).to_owned()).collect();
@@ -1270,6 +1343,11 @@ fn rebuild_fresh_target(
         }
         if !names.insert(root.into()) { return Err("duplicate fresh root".into()); }
         let declared = fresh_dependencies(deps,root,&extra_edges,|name| names.contains(name))?;
+            let mut all:Vec<_>=modules.into_iter().map(|(name,file)|(name.to_owned(),file.to_owned())).collect();
+            all.extend(extras.iter().zip(targets).map(|((_,file),(_,name))|(name,(*file).to_owned())));
+            all.push((root.into(),filename.to_owned()));
+            (all,names,declared)
+        };
         let mut policy = |op,a:&[u8],b:&[u8]| {
             let result = if op >= 11 && !native_writer {
                 None
@@ -1286,14 +1364,7 @@ fn rebuild_fresh_target(
         } else {
             names
         };
-        let mut recipes = Vec::new();
-        for (name, recipe) in modules {
-            if planned.contains(name) { recipes.push((name.to_owned(), recipe)); }
-        }
-        for ((_, file), (_, name)) in extras.iter().zip(targets) {
-            if planned.contains(&name) { recipes.push((name, file)); }
-        }
-        recipes.push((root.into(), filename));
+        let recipes:Vec<_>=all_recipes.into_iter().filter(|(name,_)|planned.contains(name)).collect();
         let planner_source=sources.join("link_target_plan.bina");
         let includes_planner=raw_link && path_input && emitter.supports_link_target_planner(&planner_source)?;
         let module_source=sources.join("link_module_plan.bina");

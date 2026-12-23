@@ -18,7 +18,7 @@ fn valid_name(s: &str) -> bool {
         && (s.as_bytes()[0].is_ascii_alphabetic() || s.as_bytes()[0] == b'_')
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
-fn ty(t: Ty) -> u8 {
+pub(super) fn ty(t: Ty) -> u8 {
     match t {
         Ty::Int => 0,
         Ty::Bool => 1,
@@ -358,6 +358,22 @@ pub(super) fn write_raw_native_link<'h>(
     policy: &mut super::LinkPolicy<'_>,
 ) -> R<Vec<u8>> {
     const RAW_CHUNK: usize = 8192;
+    const ROW_MODE: &[u8] = &[0,0,0,0];
+    let functions: Vec<_> = functions.collect();
+    if functions.len()!=function_count {return Err("raw package function count mismatch".into());}
+    let tail_len: usize = functions.iter().map(|(_, tail)| tail.len()).sum();
+    let use_native_rows = (1..=254).contains(&function_count) && tail_len<=16_384
+        && functions.iter().enumerate().all(|(i,(id,_))| *id==i as u64+1)
+        && policy(20,&[],ROW_MODE)?.as_deref()==Some(&[5]);
+    let rows = if use_native_rows {
+        let mut frame=vec![function_count as u8];
+        for (_,tail) in &functions {frame.extend_from_slice(tail);}
+        let data=policy(20,&frame,ROW_MODE)?.ok_or("missing native linked function rows")?;
+        if data.len()!=1+8*function_count+tail_len || data[0]!=5 {
+            return Err("invalid native linked function rows".into());
+        }
+        Some(data)
+    }else{None};
     let mut w = BinaWriter {
         bytes: Vec::new(),
         policy: RecordPolicy::Native(policy),
@@ -366,14 +382,16 @@ pub(super) fn write_raw_native_link<'h>(
     let count = u32::try_from(function_count).map_err(|_| "IR count overflow")?;
     let counts = [count.to_be_bytes(), 0u32.to_be_bytes(), 1u32.to_be_bytes()].concat();
     w.record(0, &counts)?;
-    let mut written = 0usize;
-    for (id, tail) in functions {
-        w.id(NodeId(id))?;
-        w.record(7, tail)?;
-        written += 1;
-    }
-    if written != function_count {
-        return Err("raw package function count mismatch".into());
+    if let Some(rows)=rows {
+        // The native row writer already returned canonical bytes. Flush the
+        // preceding counts, then consume those bytes without an identity RPC.
+        w.flush()?;
+        w.append(&rows[1..])?;
+    }else{
+        for (id,tail) in functions {
+            w.id(NodeId(id))?;
+            w.record(7,tail)?;
+        }
     }
     w.name(entry)?;
     w.id(NodeId(entry_id))?;
@@ -436,6 +454,57 @@ fn raw_native_packager_batches_semantic_records_and_bounds_raw_fragments() {
     assert!(output == expected);
     assert_eq!(calls.iter().filter(|(op,_)| *op == 12).copied().collect::<Vec<_>>(), [(12, 8192)]);
 }
+#[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
+#[test]
+fn raw_native_packager_consumes_directory_without_replaying_records() {
+    let tail = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let functions = (1..=64).map(|id| (id, tail.as_slice()));
+    let encode = |native_rows: bool| {
+        let mut write = |op: u8, a: &[u8], _b: &[u8]| -> R<Option<Vec<u8>>> {
+            if op == 20 {
+                if !native_rows { return Ok(None); }
+                let mut result = vec![5];
+                if let Some((&n, signatures)) = a.split_first() {
+                    assert_eq!(usize::from(n)*tail.len(), signatures.len());
+                    for (i, sig) in signatures.chunks_exact(tail.len()).enumerate() {
+                        result.extend_from_slice(&(i as u64+1).to_le_bytes());
+                        result.extend_from_slice(sig);
+                    }
+                }
+                return Ok(Some(result));
+            }
+            assert_eq!(op, 11, "canonical directory must not be echoed");
+            let mut data=a;
+            let mut out=vec![1];
+            while !data.is_empty() {
+                let kind=data[0];
+                let len=u16::from_be_bytes([data[1],data[2]]) as usize;
+                let bytes=&data[3..3+len];
+                match kind {
+                    0 => {
+                        out.extend_from_slice(COMPILED_MAGIC);
+                        for word in bytes.chunks_exact(4) {
+                            out.extend(word.iter().rev());
+                        }
+                    }
+                    1 => out.extend(bytes.iter().rev()),
+                    2 => {out.push(len as u8);out.extend_from_slice(bytes);}
+                    4 => {out.push(0);out.extend(bytes.iter().rev());}
+                    7 => {
+                        assert!(!native_rows, "native rows must not enter the record batch");
+                        out.extend_from_slice(bytes);
+                    }
+                    _ => panic!("unexpected package record kind {kind}"),
+                }
+                data=&data[3+len..];
+            }
+            Ok(Some(out))
+        };
+        write_raw_native_link(64, functions.clone(), "run", 1, &[], &mut write).unwrap()
+    };
+    assert_eq!(encode(true),encode(false));
+}
+
 fn write_records(p: &Executable, mut w: BinaWriter<'_, '_>) -> R<Vec<u8>> {
     let mut header = Vec::new();
     for n in [p.functions.len(),p.imports.len(),p.exports.len()] {
@@ -865,19 +934,25 @@ impl<'a> Reader<'a> {
     }
 }
 pub(super) fn decode(bytes: &[u8]) -> R<Executable> {
-    decode_impl(bytes, None)
+    decode_impl(bytes, None, None)
 }
 
 pub(super) fn decode_with_body_ranges(
     bytes: &[u8],
 ) -> R<(Executable, Vec<std::ops::Range<usize>>)> {
     let mut ranges = Vec::new();
-    let program = decode_impl(bytes, Some(&mut ranges))?;
+    let program = decode_impl(bytes, Some(&mut ranges), None)?;
     Ok((program, ranges))
 }
 
+pub(super) fn decode_with_body_start(bytes: &[u8]) -> R<(Executable, usize)> {
+    let mut start = 0;
+    let program = decode_impl(bytes, None, Some(&mut start))?;
+    Ok((program, start))
+}
+
 fn decode_impl(
-    bytes: &[u8], mut ranges: Option<&mut Vec<std::ops::Range<usize>>>,
+    bytes: &[u8], mut ranges: Option<&mut Vec<std::ops::Range<usize>>>, start: Option<&mut usize>,
 ) -> R<Executable> {
     if bytes.len() > MAX_BYTES || !bytes.starts_with(COMPILED_MAGIC) {
         return Err("invalid compiled IR header".into());
@@ -939,6 +1014,7 @@ fn decode_impl(
             return Err("invalid IR export".into());
         }
     }
+    if let Some(start) = start { *start = r.pos; }
     let mut functions = BTreeMap::new();
     for (id, ps) in params {
         let mut env = ps.iter().copied().collect();

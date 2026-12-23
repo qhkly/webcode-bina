@@ -285,7 +285,7 @@ fn from_image_with_policy(
             232,
         )
     } else if *arity >= 2 && *result == 2 && types[..*arity as usize].iter().all(|&t| t == 2) {
-        ("executable_stage_text_size", "executable_stage_prefix", 320)
+        ("executable_stage_text_size", "executable_stage_prefix", 4752)
     } else if *arity != 0 {
         return Err("executable requires a zero-argument export or Bytes -> Bytes filter".into());
     } else if *result == 2 {
@@ -313,7 +313,8 @@ fn from_image_with_policy(
         Val::Bytes(bytes)
             if bytes.as_slice().len() == ENTRY_OFFSET + stub_len
                 || (prefix_export == "executable_filter_prefix"
-                    && matches!(bytes.as_slice().len().checked_sub(ENTRY_OFFSET), Some(324 | 412 | 528 | 704 | 768 | 928 | 980))) =>
+                    && matches!(bytes.as_slice().len().checked_sub(ENTRY_OFFSET), Some(324 | 412 | 528 | 704 | 768 | 928 | 980 | 1004)))
+                || (prefix_export == "executable_stage_prefix" && matches!(bytes.as_slice().len().checked_sub(ENTRY_OFFSET), Some(320 | 472 | 912 | 1024 | 1968 | 2720 | 3232 | 3528 | 3824 | 3888 | 4400 | 4496 | 4592 | 4672 | 4712 | 4760))) =>
         {
             bytes.as_slice().to_vec()
         }
@@ -410,6 +411,16 @@ pub fn write_executable_with_policies(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bina_header_accepts_current_stage_stub_at_machine_code_limit() {
+        let text_size = 540_672;
+        let sig_size = 128 + 32 * (text_size / 4096);
+        let code_len = 524_288 + 4_400;
+        assert_eq!(bina_header(code_len, text_size, sig_size).unwrap(),
+            reference_header(code_len, text_size, sig_size));
+        assert!(bina_header(text_size - ENTRY_OFFSET + 4, text_size, sig_size).is_err());
+    }
+
     #[test]
     fn bina_header_matches_reference() {
         for n in [4, 16, 15312, 15316, 65536, 524288] {

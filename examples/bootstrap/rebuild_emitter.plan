@@ -1,0 +1,37 @@
+R controller emit_stage
+M mem native_arm64_bytes.bina
+M scan native_arm64_scan.bina
+M body native_arm64_body.bina
+M abi native_arm64_abi.bina
+M driver native_arm64.bina
+M standalone_output package_writer.bina
+M standalone_header macho_header.bina
+M standalone_sign macho_signature.bina
+M standalone_hash sha256.bina
+M standalone_ranges package_ranges.bina
+M standalone_window emitter_windows.bina
+M standalone_symbols link_symbols.bina
+M standalone_rules type_rules.bina
+M standalone_type_scan native_type_scan.bina
+M controller native_emitter_dispatch.bina
+D controller driver driver
+D driver body body
+D driver mem mem
+D driver abi abi
+D abi body body
+D body scan scan
+D body mem mem
+D controller output standalone_output
+D controller header standalone_header
+D controller sign standalone_sign
+D controller hash standalone_hash
+D controller ranges standalone_ranges
+D controller window standalone_window
+D controller symbols standalone_symbols
+D controller rules standalone_rules
+D controller type_scan standalone_type_scan
+D standalone_ranges output standalone_output
+D standalone_ranges type_scan standalone_type_scan
+D standalone_type_scan rules standalone_rules
+D standalone_type_scan output standalone_output
+D standalone_window driver driver

@@ -946,7 +946,7 @@ pub(crate) fn standalone_output_abi(path: &Path) -> R<u8> {
     use std::io::{Seek, SeekFrom};
     if !standalone_supports_source_path(path)? { return Ok(0); }
     let mut executable = fs::File::open(path).map_err(|e| e.to_string())?;
-    for (offset, expected, abi) in [(1996, b"BINAWR04", 4), (1944, b"BINAWR03", 3), (1784, b"BINAWR02", 2), (1720, b"BINAWR01", 1)] {
+    for (offset, expected, abi) in [(2020, b"BINAWR05", 5), (1944, b"BINAWR04", 4), (1996, b"BINAWR04", 4), (1944, b"BINAWR03", 3), (1784, b"BINAWR02", 2), (1720, b"BINAWR01", 1)] {
         executable.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
         let mut marker = [0; 8];
         match executable.read_exact(&mut marker) {
@@ -972,6 +972,32 @@ pub(crate) fn publish_standalone_directory(
     )?;
     if !out.is_empty() { return Err("unexpected native publisher output".into()); }
     Ok(())
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub(crate) fn stage_standalone_linked_package(
+    compiler: &Path, scratch: &Scratch, destination: &Path, bytes: &[u8],
+) -> R<bool> {
+    use std::{ffi::OsStr, os::unix::fs::PermissionsExt};
+    // Older workers and packages exceeding the checked raw input arena
+    // retain the existing host writer. Once selected, this path never falls back.
+    if bytes.len() > 1_048_576 || standalone_output_abi(compiler)? < 5 { return Ok(false); }
+    let staged = std::path::absolute(scratch.0.join("linked-package.bpk")).map_err(|e| e.to_string())?;
+    let out = call_standalone_with_input(
+        compiler, scratch, Stdio::piped(), Some(bytes),
+        &[OsStr::new("write-executable"), OsStr::new("p"), staged.as_os_str()],
+    )?;
+    if !out.is_empty() { return Err("unexpected native linked package writer output".into()); }
+    let file = fs::File::open(&staged).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() != bytes.len() as u64 || meta.permissions().mode() & 0o777 != 0o600 {
+        return Err("invalid native staged linked package".into());
+    }
+    file.sync_all().map_err(|e| e.to_string())?;
+    fs::hard_link(&staged,destination).map_err(|e| e.to_string())?;
+    let parent=destination.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    fs::File::open(parent).and_then(|f|f.sync_all()).map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -1040,7 +1066,22 @@ fn call_standalone_with_input(
     path: &Path, scratch: &Scratch, stdin: Stdio, frame: Option<&[u8]>,
     args: &[&std::ffi::OsStr],
 ) -> R<Vec<u8>> {
-    const MAX_OUTPUT: usize = 65536;
+    call_standalone_with_limited_output(path, scratch, stdin, frame, args, 65_536)
+}
+
+fn call_standalone_with_limited_output(
+    path: &Path, scratch: &Scratch, stdin: Stdio, frame: Option<&[u8]>,
+    args: &[&std::ffi::OsStr], max_output: usize,
+) -> R<Vec<u8>> {
+    let writer=frame.map(|bytes| move |pipe: &mut std::process::ChildStdin| pipe.write_all(bytes));
+    call_standalone_with_writer(path,scratch,stdin,writer,args,max_output)
+}
+
+fn call_standalone_with_writer(
+    path: &Path, scratch: &Scratch, stdin: Stdio,
+    writer: Option<impl FnOnce(&mut std::process::ChildStdin) -> std::io::Result<()> + Send>,
+    args: &[&std::ffi::OsStr], max_output: usize,
+) -> R<Vec<u8>> {
     let mut command = Command::new(path);
     command.args(args);
     let mut child = command
@@ -1057,14 +1098,14 @@ fn call_standalone_with_input(
         return Err("missing standalone output pipe".into());
     };
     std::thread::scope(|scope| {
-        let sender = if let Some(frame) = frame {
+        let sender = if let Some(writer) = writer {
             let Some(mut input) = child.stdin.take() else {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err("missing standalone input pipe".into());
             };
             // Drain output while writing: either frame can fill an OS pipe buffer.
-            let thread = std::thread::Builder::new().spawn_scoped(scope, move || input.write_all(frame));
+            let thread = std::thread::Builder::new().spawn_scoped(scope, move || writer(&mut input));
             match thread {
                 Ok(sender) => Some(sender),
                 Err(error) => {
@@ -1075,8 +1116,8 @@ fn call_standalone_with_input(
             }
         } else { None };
         let mut result = Vec::new();
-        let read = output.take((MAX_OUTPUT + 1) as u64).read_to_end(&mut result);
-        if read.is_err() || result.len() > MAX_OUTPUT {
+        let read = output.take((max_output + 1) as u64).read_to_end(&mut result);
+        if read.is_err() || result.len() > max_output {
             let _ = child.kill();
             let _ = child.wait();
             if let Some(sender) = sender { let _ = sender.join(); }
@@ -1172,7 +1213,74 @@ printf BEMIT14
 }
 
 #[cfg(target_os = "macos")]
+struct ResidentStage {
+    child: Child,
+    input: ChildStdin,
+    output: ChildStdout,
+    failed: bool,
+}
+
+#[cfg(target_os = "macos")]
+impl ResidentStage {
+    fn open(path: &Path, scratch: &Scratch) -> R<Self> {
+        let mut child = Command::new(path)
+            .arg("session").env_clear().current_dir(&scratch.0)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+            .spawn().map_err(|e| e.to_string())?;
+        let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("missing resident emitter pipes".into());
+        };
+        Ok(Self { child, input, output, failed: false })
+    }
+
+    fn request(&mut self, frame: &[u8]) -> R<Vec<u8>> {
+        if self.failed { return Err("resident emitter is unavailable".into()); }
+        let result = (|| -> R<Vec<u8>> {
+            self.input.write_all(&[1]).and_then(|_| self.input.write_all(frame))
+                .map_err(|e| format!("resident emitter request: {e}"))?;
+            let mut header = [0; 8];
+            self.output.read_exact(&mut header).map_err(|e| format!("resident emitter reply: {e}"))?;
+            let len = u64::from_le_bytes(header);
+            if len > 65_536 { return Err("invalid resident emitter reply size".into()); }
+            let mut output = vec![0; len as usize];
+            self.output.read_exact(&mut output).map_err(|e| format!("resident emitter payload: {e}"))?;
+            Ok(output)
+        })();
+        if result.is_err() { self.failed = true; }
+        result
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for ResidentStage {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn native_stage_abi(path: &Path) -> R<u8> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+    for (offset, expected, abi) in [(5760, b"BINASR15", 15), (5720, b"BINASR14", 14), (5680, b"BINASR13", 13), (5768, b"BINASR13", 13), (5600, b"BINASR12", 12), (5504, b"BINASR11", 11), (5408, b"BINASR10", 10), (4896, b"BINASR09", 9), (4832, b"BINASR08", 8), (4536, b"BINASR07", 7), (4240, b"BINASR06", 6), (3728, b"BINASR05", 5), (2976, b"BINASR04", 4), (2032, b"BINASR03", 3), (1920, b"BINASR02", 2), (1480, b"BINASR01", 1)] {
+        file.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+        let mut marker = [0; 8];
+        match file.read_exact(&mut marker) {
+            Ok(()) if &marker == expected => return Ok(abi),
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => (),
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(0)
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) struct StandaloneEmitter {
+    resident: Option<std::cell::RefCell<ResidentStage>>,
     path: PathBuf,
     scratch: Scratch,
     identity: (u64, u64, u64, i64, i64, i64, i64),
@@ -1183,12 +1291,12 @@ pub(crate) struct StandaloneEmitter {
 impl StandaloneEmitter {
     pub(crate) fn open(path: &Path, scratch_parent: &Path) -> R<Self> {
         let path = fs::canonicalize(path).map_err(|e| e.to_string())?;
-        Ok(Self {
-            identity: Self::identity_of(&path)?,
-            path,
-            scratch: Scratch::new(scratch_parent)?,
-            protocol_version: std::cell::OnceCell::new(),
-        })
+        let identity = Self::identity_of(&path)?;
+        let scratch = Scratch::new(scratch_parent)?;
+        let resident = if native_stage_abi(&path)? >= 1 {
+            Some(std::cell::RefCell::new(ResidentStage::open(&path, &scratch)?))
+        } else { None };
+        Ok(Self { resident, identity, path, scratch, protocol_version: std::cell::OnceCell::new() })
     }
 
     fn identity_of(path: &Path) -> R<(u64, u64, u64, i64, i64, i64, i64)> {
@@ -1217,7 +1325,7 @@ impl StandaloneEmitter {
     fn protocol(&self) -> R<&[u8]> {
         let descriptor = self.protocol_descriptor()?;
         if (matches!(descriptor.len(), 9 | 11) && descriptor.starts_with(b"BEMIT14"))
-            || (descriptor.len() == 11 && (descriptor.starts_with(b"BEMIT15") || descriptor.starts_with(b"BEMIT16"))) {
+            || (descriptor.len() == 11 && (descriptor.starts_with(b"BEMIT15") || descriptor.starts_with(b"BEMIT16") || descriptor.starts_with(b"BEMIT17"))) {
             return Ok(b"BEMIT14");
         }
         Ok(descriptor)
@@ -1230,21 +1338,26 @@ impl StandaloneEmitter {
         frame.extend_from_slice(&op);
         for i in 0..4 {
             let data = args.get(i).copied().unwrap_or(&[]);
+            if data.len() > 65_536 { return Err("standalone emitter request field exceeds limit".into()); }
             frame.extend_from_slice(&(data.len() as u64).to_le_bytes());
             frame.extend_from_slice(data);
         }
-        call_standalone(&self.path, &self.scratch, &frame)
+        if let Some(resident) = &self.resident {
+            resident.borrow_mut().request(&frame)
+        } else {
+            call_standalone(&self.path, &self.scratch, &frame)
+        }
     }
 
     pub(crate) fn paired_rebuild_plan(&self) -> R<&[u8]> {
         let descriptor = self.protocol_descriptor()?;
-        Ok(descriptor.strip_prefix(b"BEMIT16").or_else(|| descriptor.strip_prefix(b"BEMIT15"))
+        Ok(descriptor.strip_prefix(b"BEMIT17").or_else(|| descriptor.strip_prefix(b"BEMIT16")).or_else(|| descriptor.strip_prefix(b"BEMIT15"))
             .or_else(|| descriptor.strip_prefix(b"BEMIT14")).unwrap_or_default())
     }
 
     pub(crate) fn supports_phase_resume(&self) -> R<bool> {
         let descriptor = self.protocol_descriptor()?;
-        Ok(descriptor.len() == 11 && (descriptor.starts_with(b"BEMIT15") || descriptor.starts_with(b"BEMIT16")))
+        Ok(descriptor.len() == 11 && (descriptor.starts_with(b"BEMIT15") || descriptor.starts_with(b"BEMIT16") || descriptor.starts_with(b"BEMIT17")))
     }
 
     pub(crate) fn resume_paired_rebuild(&self, completed: &[u8]) -> R<Option<u8>> {
@@ -1318,6 +1431,20 @@ impl StandaloneEmitter {
         if !(1..=8).contains(&arity) || code.len() < 4 || code.len() > 524288 || code.len() % 4 != 0 {
             return Err("invalid executable machine code".into());
         }
+        if native_stage_abi(&self.path)? >= 4 && self.protocol_descriptor()?.starts_with(b"BEMIT17") {
+            let mut request = Vec::with_capacity(8 + code.len());
+            request.extend_from_slice(&(code.len() as u32).to_le_bytes());
+            request.extend_from_slice(&u32::from(arity).to_le_bytes());
+            request.extend_from_slice(&code);
+            let image = call_standalone_with_limited_output(
+                &self.path, &self.scratch, Stdio::piped(), Some(&request),
+                &[std::ffi::OsStr::new("package-machine")], 540_672 + 4_352,
+            )?;
+            if !image.starts_with(&[0xcf, 0xfa, 0xed, 0xfe]) {
+                return Err("native packaging did not produce a Mach-O image".into());
+            }
+            return Ok(image);
+        }
         let frame = self.invoke([13, arity, 0], &[&(code.len() as u32).to_le_bytes()])?;
         let prefix_len = match (arity, frame.len()) {
             (1, 1264) => 1256, // Legacy stdin-only compiler.
@@ -1327,8 +1454,25 @@ impl StandaloneEmitter {
             (1, 1736) => 1728, // Compiler with native executable writing.
             (1, 1800) => 1792, // Compiler with native paired publication.
             (1, 1960) => 1952, // Compiler with native child wait.
+            (1, 2036) => 2028, // Native package writer mode.
             (1, 2012) => 2004, // Compiler with native batch compilation.
-            (2..=8, 1352) => 1344,
+            (2..=8, 1352) => 1344, // Legacy single-request stage.
+            (2..=8, 1504) => 1496, // Resident-capable stage.
+            (2..=8, 1944) => 1936, // Native phase supervisor.
+            (2..=8, 2056) => 2048, // Native supervisor and atomic publication.
+            (2..=8, 3000) => 2992, // Native executable packaging.
+            (2..=8, 3752) => 3744, // Native machine emission.
+            (2..=8, 4264) => 4256, // Native window-stream machine emission.
+            (2..=8, 4560) => 4552, // Direct linked-package file input.
+            (2..=8, 4856) => 4848, // Direct executable file input.
+            (2..=8, 4920) => 4912, // Direct executable file input with explicit arena.
+            (2..=8, 5432) => 5424, // Native staging and ordinary emit supervision.
+            (2..=8, 5528) => 5520, // Native bounded window file reader.
+            (2..=8, 5624) => 5616, // Checked body windows from disk.
+            (2..=8, 5784) => 5776, // Fully file-backed plan payload.
+            (2..=8, 5744) => 5736, // On-disk directory and bodies.
+            (2..=8, 5704) => 5696, // Compact native disk-backed body emission.
+            (2..=8, 5792) => 5784, // Native disk-backed body emission.
             _ => return Err("invalid native executable layout".into()),
         };
         let text_size = u32::from_le_bytes(frame[..4].try_into().unwrap()) as usize;
@@ -1338,6 +1482,14 @@ impl StandaloneEmitter {
             return Err("invalid native executable dimensions".into());
         }
         let mut bytes = Vec::with_capacity(text_size + sig_size);
+        let mut hashes = Vec::new();
+        let descriptor = self.protocol_descriptor()?;
+        let native_page_digest = descriptor.len() == 11 && descriptor.starts_with(b"BEMIT17");
+        let native_page_padding = if native_page_digest {
+            let setup = self.invoke([16, 0, 0], &[&4096u32.to_le_bytes()])?;
+            if setup.len() != 96 { return Err("invalid native page digest setup".into()); }
+            setup[32..].to_vec()
+        } else { Vec::new() };
         if version == b"BEMIT9" || version == b"BEMIT10" || version == b"BEMIT11" || version == b"BEMIT12" || version == b"BEMIT13" || version == b"BEMIT14" {
             let prefix = &frame[8..];
             for offset in (0..text_size).step_by(4096) {
@@ -1345,19 +1497,33 @@ impl StandaloneEmitter {
                 let a = &prefix[offset.min(prefix.len())..end.min(prefix.len())];
                 let b = &code[offset.saturating_sub(prefix.len()).min(code.len())
                     ..end.saturating_sub(prefix.len()).min(code.len())];
-                let page = self.invoke([18, 0, 0], &[a, b])?;
-                if page.len() != 4096 {
+                let op = if native_page_digest { 23 } else { 18 };
+                let page = self.invoke([op, 0, 0], &[a, b])?;
+                let expected = if native_page_digest { 4096 + 32 } else { 4096 };
+                if page.len() != expected {
                     return Err("invalid native executable page".into());
                 }
-                bytes.extend(page);
+                bytes.extend_from_slice(&page[..4096]);
+                if native_page_digest {
+                    let mut state = page[4096..].to_vec();
+                    for block in page[512..4096].chunks_exact(512)
+                        .chain(std::iter::once(native_page_padding.as_slice())) {
+                        state = self.invoke([24, 0, 0], &[&state, block])?;
+                        if state.len() != 32 { return Err("invalid native page digest state".into()); }
+                    }
+                    hashes.extend(state);
+                }
             }
         } else {
             bytes.extend_from_slice(&frame[8..]);
             bytes.extend(code);
             bytes.resize(text_size, 0);
         }
-        let mut hashes = Vec::new();
-        if version == b"BEMIT7" || version == b"BEMIT8" || version == b"BEMIT9" || version == b"BEMIT10" || version == b"BEMIT11" || version == b"BEMIT12" || version == b"BEMIT13" || version == b"BEMIT14" {
+        if native_page_digest {
+            if hashes.len() != 32 * (text_size / 4096) {
+                return Err("missing native executable page digests".into());
+            }
+        } else if version == b"BEMIT7" || version == b"BEMIT8" || version == b"BEMIT9" || version == b"BEMIT10" || version == b"BEMIT11" || version == b"BEMIT12" || version == b"BEMIT13" || version == b"BEMIT14" {
             let setup = self.invoke([16, 0, 0], &[&4096u32.to_le_bytes()])?;
             if setup.len() != 96 {
                 return Err("invalid native signing hash setup".into());
@@ -1412,21 +1578,164 @@ impl StandaloneEmitter {
     }
 
     pub(crate) fn emit(&mut self, package: &[u8], name: &str, compiler_arena: bool) -> R<Vec<u8>> {
-        self.emit_with_signature(package, name, compiler_arena, false)
+        self.emit_with_signature(package, name, compiler_arena, false, None)
             .map(|(code, _)| code)
     }
 
+    pub(crate) fn supports_link_target_planner(&self, source: &Path) -> R<bool> {
+        if native_stage_abi(&self.path)? < 9 {return Ok(false);}
+        match source.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Ok(meta) if meta.is_file() => Ok(true),
+            _ => Err("expected a regular link target planner source".into()),
+        }
+    }
+
+    pub(crate) fn build_link_target_planner(&self, scratch: &Scratch, bytes: &[u8], entry: &str) -> R<PathBuf> {
+        let package=scratch.0.join("link-target-planner.bpk");
+        crate::packages::write_new(&package,bytes).map_err(|e|e.to_string())?;
+        let image=self.emit_rebuild_file(&package,bytes.len() as u64,entry)?
+            .ok_or("native link target planner exceeds ordinary emission budget")?;
+        let executable=scratch.0.join("link-target-planner.native");
+        crate::packages::write_new_executable(&executable,&image).map_err(|e|e.to_string())?;
+        fs::canonicalize(executable).map_err(|e|e.to_string())
+    }
+
+    pub(crate) fn run_link_target_planner(&self, planner: &Path, frame: &[u8]) -> R<Vec<u8>> {
+        call_standalone_with_limited_output(planner,&self.scratch,Stdio::piped(),Some(frame),&[],65_534)
+    }
+
+    pub(crate) fn emit_rebuild_file(
+        &self, file: &Path, len: u64, name: &str,
+    ) -> R<Option<Vec<u8>>> {
+        if len > 65_534 || native_stage_abi(&self.path)? < 9 {
+            return Ok(None);
+        }
+        self.check_identity()?;
+        // The emitter runs in its own scratch directory.
+        let file = fs::canonicalize(file).map_err(|e| e.to_string())?;
+        let image = call_standalone_with_limited_output(
+            &self.path, &self.scratch, Stdio::null(), None,
+            &[std::ffi::OsStr::new("emit-executable"), file.as_os_str(),
+              std::ffi::OsStr::new(name), std::ffi::OsStr::new("--arena")],
+            1 << 20,
+        ).map_err(|e| format!("native rebuild emission of {}: {e}", file.display()))?;
+        if !image.starts_with(&[0xcf, 0xfa, 0xed, 0xfe]) {
+            return Err("native rebuild did not return an executable image".into());
+        }
+        Ok(Some(image))
+    }
+
     pub(crate) fn emit_executable(&mut self, package: &[u8], name: &str) -> R<Vec<u8>> {
-        let (code, arity) = self.emit_with_signature(package, name, true, true)?;
+        self.emit_linked_executable(package, name, None)
+    }
+
+    pub(crate) fn emit_linked_executable(
+        &mut self, package: &[u8], name: &str, source: Option<&Path>,
+    ) -> R<Vec<u8>> {
+        let (code, arity) = self.emit_with_signature(package, name, true, true, source)?;
         self.package_executable(code, arity)
     }
 
     fn emit_with_signature(
         &mut self, package: &[u8], name: &str, compiler_arena: bool, executable: bool,
+        source: Option<&Path>,
     ) -> R<(Vec<u8>, u8)> {
+        let stage_abi = native_stage_abi(&self.path)?;
+        let required_abi = if package.len() > 65_534 { 6 } else { 5 };
+        if stage_abi >= required_abi && self.protocol_descriptor()?.starts_with(b"BEMIT17") {
+            self.check_identity()?;
+            let native_ranges = package.len() > 65_534 && self.invoke([22,0,0], &[&[], &[2]]).map_err(|e|format!("probe native body scan: {e}"))? == [2];
+            let native_header = native_ranges && self.invoke([22,0,0], &[&[], &[3]])? == [3];
+            let checked_calls = native_header && self.invoke([22,0,0], &[&[], &[4]])? == [4];
+            let call_table=if checked_calls {
+                let table=self.invoke([22,0,0], &[&package[..65_534], &[4]])?;
+                if table.first()!=Some(&4) || table.len()>1+254*42 {
+                    return Err("native emitter rejected package call signatures".into());
+                }
+                table
+            }else{Vec::new()};
+            let native_scope=native_header && self.invoke([22,0,0], &[&[], &[8]])?==[8];
+            let function_scope=native_scope && self.invoke([22,0,0], &[&[], &[9]])?==[9];
+            let typed_scope=function_scope && self.invoke([22,0,0], &[&[], &[12]])?==[12];
+            let native_return = native_ranges && self.invoke([22,0,0], &[&[0;9], &[13], &[0]])?==[1];
+            let linked_path = if native_header && stage_abi >= 11 {
+                source.map(std::path::absolute).transpose().map_err(|e| e.to_string())?
+            } else { None };
+            let scan = |window: &[u8], mode: u8, extra: &[u8]| {
+                if mode==3 {
+                    if !native_header {return Ok(Vec::new());}
+                    if let Some(path) = &linked_path {
+                        // Offset zero, then the existing Bina directory-scan mode.
+                        let request = [0,0,0,0,0,0,0,0,3];
+                        let directory = call_standalone_with_limited_output(
+                            &self.path, &self.scratch, Stdio::piped(), Some(&request),
+                            &[std::ffi::OsStr::new("scan-linked-window"), path.as_os_str()], 3,
+                        ).map_err(|e|format!("scan linked file directory: {e}"))?;
+                        if directory.len()!=3 || directory[0]!=3 {
+                            return Err("invalid native linked file directory".into());
+                        }
+                        return Ok(directory);
+                    }
+                }
+                if mode==2 && checked_calls && stage_abi>=12 {
+                    if let Some(path) = &linked_path {
+                        // All body windows borrow slices of this staged package.
+                        let offset = (window.as_ptr() as usize).checked_sub(package.as_ptr() as usize)
+                            .filter(|&offset| offset <= package.len().saturating_sub(window.len()))
+                            .ok_or("invalid native disk body window")?;
+                        let mut request = (offset as u64).to_le_bytes().to_vec();
+                        request.push(5);
+                        request.extend_from_slice(&(window.len() as u16).to_le_bytes());
+                        request.extend_from_slice(&(call_table.len() as u16).to_le_bytes());
+                        request.extend_from_slice(&call_table);
+                        return call_standalone_with_limited_output(
+                            &self.path, &self.scratch, Stdio::piped(), Some(&request),
+                            &[std::ffi::OsStr::new("scan-linked-window"), path.as_os_str()], 17,
+                        ).map_err(|e|format!("scan linked file bodies at {offset}: {e}"));
+                    }
+                }
+                if mode==8 && !native_scope {return Ok(vec![2]);}
+                if mode==10 && !function_scope {return Ok(Vec::new());}
+                let request=if mode==2 && checked_calls {5}
+                    else if mode==10 && typed_scope {11}else{mode};
+                if mode==13 && !native_return {return Ok(vec![2]);}
+                let data=if mode==9 || mode==12 || mode==13 {extra}else{call_table.as_slice()};
+                let reply = self.invoke([22,0,0], &[window, &[request], data])
+                    .map_err(|e|format!("scan native package bytes (mode {mode}, {} bytes): {e}",window.len()))?;
+                if (mode==3 || mode==10) && reply.is_empty() {return Err("native emitter rejected package header".into());}
+                Ok(reply)
+            };
+            let frame = compiler::arm64_emission_frame(package, name, compiler_arena,
+                if native_ranges {Some(&scan)} else {None})?;
+            let disk = linked_path.as_deref().filter(|_| stage_abi >= 13);
+            let mut args = vec![std::ffi::OsStr::new(if disk.is_some() {
+                "emit-machine-windows"
+            } else { "emit-machine" })];
+            args.extend(disk.map(Path::as_os_str));
+            let result = call_standalone_with_writer(
+                &self.path, &self.scratch, Stdio::piped(),
+                Some(|pipe: &mut std::process::ChildStdin| {
+                    if disk.is_some() { frame.write_disk_request(stage_abi, pipe) } else { frame.write_to(pipe) }
+                }),
+                &args, 524_288 + 10,
+            )?;
+            let sig_len = result.first().copied().unwrap_or(0) as usize;
+            if !(1..=9).contains(&sig_len) || result.len() <= sig_len + 1 {
+                return Err("invalid native machine signature response".into());
+            }
+            let (signature, code) = result[1..].split_at(sig_len);
+            if signature.iter().any(|&tag| tag > 3) || code.len() < 4 ||
+                code.len() % 4 != 0 || code.len() > 524_288
+            {
+                return Err("invalid native machine emission".into());
+            }
+            let arity = if executable { executable_bytes_arity(signature)? } else { 0 };
+            return Ok((code.to_vec(), arity));
+        }
         if package.len() > 65_534 {
             let descriptor = self.protocol_descriptor()?;
-            if descriptor.len() != 11 || !descriptor.starts_with(b"BEMIT16") {
+            if descriptor.len() != 11 || !(descriptor.starts_with(b"BEMIT16") || descriptor.starts_with(b"BEMIT17")) {
                 return Err(format!(
                     "standalone emitter lacks function windows for {}-byte package", package.len(),
                 ));

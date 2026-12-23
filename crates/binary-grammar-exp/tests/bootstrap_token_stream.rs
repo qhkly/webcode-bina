@@ -6,7 +6,7 @@ use binary_grammar_exp::compiler::{
 fn scanner() -> Program {
     let rules = include_str!("../../../examples/bootstrap/lexer_chars.bina");
     let utf8 = include_str!("../../../examples/bootstrap/utf8.bina");
-    let tokens = include_str!("../../../examples/bootstrap/lexer_tokens.bina");
+    let tokens = lexer_tokens_fixture::unlinked_tokens();
     let rules = rules.rsplit_once("\nfn main(").unwrap().0;
     let utf8 = utf8.rsplit_once("\nfn main(").unwrap().0;
     check_source(&format!("{rules}\n{utf8}\n{tokens}")).unwrap()
@@ -72,7 +72,7 @@ fn bina_scanner_matches_complete_reference_token_streams() {
             "a\0b",
             include_str!("../../../examples/bootstrap/lexer_chars.bina"),
             include_str!("../../../examples/bootstrap/utf8.bina"),
-            include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+            lexer_tokens_fixture::unlinked_tokens(),
             include_str!("../../../examples/tools/shipping-quote/seed.bina"),
         ] {
             assert_eq!(
@@ -136,7 +136,7 @@ fn bina_scanner_compiles_real_graphs_and_reproduces_its_own_artifact() {
         .rsplit_once("\nfn main(")
         .unwrap()
         .0;
-    let tokens = include_str!("../../../examples/bootstrap/lexer_tokens.bina");
+    let tokens = lexer_tokens_fixture::unlinked_tokens();
     let combined = format!("{rules}\n{utf8}\n{tokens}");
     let stage0 = scanner();
     let a = compile_package(&stage0).unwrap();
@@ -184,3 +184,6 @@ fn bina_scanner_compiles_real_graphs_and_reproduces_its_own_artifact() {
         }
     }
 }
+
+#[path = "support/lexer_tokens_fixture.rs"]
+mod lexer_tokens_fixture;

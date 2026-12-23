@@ -129,7 +129,7 @@ fn bina_postfix_drives_real_graph_emission() {
         "{}\n{}\n{}",
         without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
         without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
-        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+        lexer_tokens_fixture::unlinked_tokens(),
     )).unwrap();
     let program = check_source(SOURCE).unwrap();
     let package = compile_package(&program).unwrap();
@@ -186,7 +186,7 @@ fn bina_expression_production_handles_typed_atoms_and_all_binary_operators() {
         "{}\n{}\n{}",
         without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
         without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
-        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+        lexer_tokens_fixture::unlinked_tokens(),
     )).unwrap();
     let parser = check_source(include_str!("../../../examples/bootstrap/parser_expression.bina")).unwrap();
     let restored = load_compiled_package(&compile_package(&parser).unwrap()).unwrap();
@@ -263,7 +263,7 @@ fn bina_call_production_drives_argument_order() {
         "{}\n{}\n{}",
         without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
         without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
-        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+        lexer_tokens_fixture::unlinked_tokens(),
     )).unwrap();
     let parser = check_source(include_str!("../../../examples/bootstrap/parser_expression.bina")).unwrap();
     let restored = load_compiled_package(&compile_package(&parser).unwrap()).unwrap();
@@ -325,7 +325,7 @@ fn bina_if_production_controls_branch_selection() {
         "{}\n{}\n{}",
         without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
         without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
-        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+        lexer_tokens_fixture::unlinked_tokens(),
     )).unwrap();
     let parser = check_source(include_str!("../../../examples/bootstrap/parser_expression.bina")).unwrap();
     let restored = load_compiled_package(&compile_package(&parser).unwrap()).unwrap();
@@ -397,7 +397,7 @@ fn bina_let_production_preserves_lexical_scope() {
         "{}\n{}\n{}",
         without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
         without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
-        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+        lexer_tokens_fixture::unlinked_tokens(),
     )).unwrap();
     let parser = check_source(include_str!("../../../examples/bootstrap/parser_expression.bina")).unwrap();
     let restored = load_compiled_package(&compile_package(&parser).unwrap()).unwrap();
@@ -467,7 +467,7 @@ fn bina_signature_production_preserves_parameter_types_and_order() {
         "{}\n{}\n{}",
         without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
         without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
-        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+        lexer_tokens_fixture::unlinked_tokens(),
     )).unwrap();
     let parser = check_source(include_str!("../../../examples/bootstrap/parser_expression.bina")).unwrap();
     let restored = load_compiled_package(&compile_package(&parser).unwrap()).unwrap();
@@ -536,7 +536,7 @@ fn bina_wide_ast_and_signature_exceed_legacy_limits() {
         "{}\n{}\n{}",
         without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
         without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
-        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+        lexer_tokens_fixture::unlinked_tokens(),
     )).unwrap();
     let parser = check_source(include_str!("../../../examples/bootstrap/parser_expression.bina")).unwrap();
     let restored = load_compiled_package(&compile_package(&parser).unwrap()).unwrap();
@@ -611,7 +611,7 @@ fn strict_bootstrap_audits_real_parser_source() {
         "{}\n{}\n{}",
         without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
         without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
-        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+        lexer_tokens_fixture::unlinked_tokens(),
     )).unwrap();
     let parser_source = include_str!("../../../examples/bootstrap/parser_expression.bina");
     let parser = check_source(parser_source).unwrap();
@@ -671,7 +671,7 @@ fn bina_byte_production_strictly_parses_literals_and_intrinsics() {
         "{}\n{}\n{}",
         without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
         without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
-        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+        lexer_tokens_fixture::unlinked_tokens(),
     )).unwrap();
     let parser = check_source(include_str!("../../../examples/bootstrap/parser_expression.bina")).unwrap();
     let restored = load_compiled_package(&compile_package(&parser).unwrap()).unwrap();
@@ -754,7 +754,7 @@ fn bina_long_production_strictly_parses_balanced_windows() {
         "{}\n{}\n{}",
         without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
         without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
-        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+        lexer_tokens_fixture::unlinked_tokens(),
     )).unwrap();
     let parser = check_source(include_str!("../../../examples/bootstrap/parser_expression.bina")).unwrap();
     let restored = load_compiled_package(&compile_package(&parser).unwrap()).unwrap();
@@ -815,7 +815,7 @@ fn bina_while_production_strictly_parses_local_state() {
         "{}\n{}\n{}",
         without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
         without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
-        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+        lexer_tokens_fixture::unlinked_tokens(),
     )).unwrap();
     let parser = check_source(include_str!("../../../examples/bootstrap/parser_expression.bina")).unwrap();
     let restored = load_compiled_package(&compile_package(&parser).unwrap()).unwrap();
@@ -890,7 +890,7 @@ fn bina_while_production_strictly_compiles_state_loops() {
         "{}\n{}\n{}",
         without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
         without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
-        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+        lexer_tokens_fixture::unlinked_tokens(),
     )).unwrap();
     let parser = check_source(include_str!("../../../examples/bootstrap/parser_expression.bina")).unwrap();
     let restored = load_compiled_package(&compile_package(&parser).unwrap()).unwrap();
@@ -942,3 +942,6 @@ fn bina_while_production_strictly_compiles_state_loops() {
         assert!(source_to_graph_with_bina_audit(text, &scanner, &malformed, true).is_err(), "{bad}");
     }
 }
+
+#[path = "support/lexer_tokens_fixture.rs"]
+mod lexer_tokens_fixture;

@@ -1,0 +1,44 @@
+R pipeline compile_pipeline
+M lexer_chars lexer_chars.bina
+M lexer_utf8 utf8.bina
+M lexer lexer_tokens.bina
+M syntax parser_stream.bina
+M types type_rules.bina
+M output package_writer.bina
+M calls compile_calls.bina
+M lowering compile_lower.bina
+M exports compile_exports.bina
+M declarations compile_declarations.bina
+M module compile_module.bina
+M index compile_index.bina
+M globals compile_globals.bina
+M functions compile_function.bina
+M assemble compile_assemble.bina
+M driver compile_body.bina
+M pipeline compile_pipeline.bina
+D pipeline driver driver
+D driver lexer lexer
+D lexer chars lexer_chars
+D lexer utf8 lexer_utf8
+D driver assemble assemble
+D assemble output output
+D driver functions functions
+D functions syntax syntax
+D functions lowering lowering
+D driver globals globals
+D driver index index
+D index syntax syntax
+D driver syntax syntax
+D driver lowering lowering
+D driver module module
+D module syntax syntax
+D module declarations declarations
+D declarations syntax syntax
+D module lowering lowering
+D module output output
+D module exports exports
+D exports output output
+D lowering types types
+D lowering output output
+D lowering calls calls
+D calls output output

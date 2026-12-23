@@ -437,6 +437,10 @@ pub(crate) fn link_encoded_unit(
     symbols:&std::collections::BTreeMap<String,Vec<u8>>,
     policy:&mut LinkPolicy<'_>,
     require_native_entry: bool,
+    plan_targets: Option<&dyn Fn(&[u8])->R<Vec<u8>>>,
+    plan_modules: Option<&dyn Fn(&[u8])->R<Vec<u8>>>,
+    bind_modules: Option<&dyn Fn(&[u8])->R<Vec<u8>>>,
+    whole_link: Option<&dyn Fn(&[u8])->R<Vec<u8>>>,
 )->R<Vec<u8>> {
     use std::collections::BTreeMap;
     type Key = (String,u64);
@@ -444,19 +448,34 @@ pub(crate) fn link_encoded_unit(
         policy(n,a,b)?.ok_or("missing native raw linker operation".into())
     };
     let mut functions = BTreeMap::<Key,(&[u8],&[u8])>::new();
+    let mut materials=BTreeMap::new();
     for (module,program) in programs {
         let p=packages.get(module).ok_or("missing raw module")?;
-        let ranges=op(policy,22,p,&[])?;
-        if ranges.first()!=Some(&1) || ranges.len()!=1+8*program.0.functions.len() {
-            return Err("invalid native function ranges".into());
-        }
-        for r in ranges[1..].chunks_exact(8) {
+        let count=program.0.functions.len();
+        let (ranges,width)=if let Some(collect)=plan_modules.filter(|_| p.len()+16*count<65_534) {
+            let reply=collect(p).map_err(|e|format!("{module}: native module material: {e}"))?;
+            let stop=1+16*count;
+            if reply.first()!=Some(&9) || reply.get(stop)!=Some(&1) {
+                return Err(format!("{module}: invalid native module material"));
+            }
+            materials.insert(module.clone(),reply[stop..].to_vec());
+            (reply[..stop].to_vec(),16)
+        }else{
+            let ranges=op(policy,22,p,&[])?;
+            if ranges.first()!=Some(&1) || ranges.len()!=1+8*count {
+                return Err("invalid native function ranges".into());
+            }
+            (ranges,8)
+        };
+        for row in ranges[1..].chunks_exact(width) {
+            let r=&row[width-8..];
             let at=|i|u16::from_be_bytes([r[i],r[i+1]]) as usize;
             let (h,e,b,z)=(at(0),at(2),at(4),at(6));
             if h<20 || h+10>e || e>b || b>=z || z>p.len() {
                 return Err("invalid native function range".into());
             }
             let id=u64::from_le_bytes(p[h..h+8].try_into().unwrap());
+            if width==16 && row[..8]!=id.to_le_bytes() {return Err("native material identity mismatch".into());}
             if !program.0.functions.contains_key(&binary_core::NodeId(id)) ||
                 functions.insert((module.clone(),id),(&p[h..e],&p[b..z])).is_some() {
                 return Err("invalid native function identity".into());
@@ -464,10 +483,158 @@ pub(crate) fn link_encoded_unit(
         }
     }
     if functions.is_empty() || functions.len()>4096 { return Err("raw linker function budget".into()); }
-    let ids:BTreeMap<_,_>=functions.keys().enumerate().map(|(i,k)|(k.clone(),i as u16+1)).collect();
+    // IDs are local to modules. Preserve their opaque identities and table
+    // order, but let the same native allocator used for final numbering
+    // produce the initial graph ordinals. Bound each reply to 32 KiB.
+    let keys:Vec<_>=functions.keys().collect();
+    let mut ids=BTreeMap::new();
+    for (batch,chunk) in keys.chunks(2048).enumerate() {
+        let start=(batch*2048+1) as u32;
+        let input:Vec<_>=chunk.iter().flat_map(|key|key.1.to_le_bytes()).collect();
+        let allocated=op(policy,8,&input,&start.to_le_bytes())?;
+        if allocated.len()!=16*chunk.len() {return Err("invalid native initial identity allocation length".into());}
+        for (index,(key,record)) in chunk.iter().zip(allocated.chunks_exact(16)).enumerate() {
+            let old=u64::from_le_bytes(record[..8].try_into().unwrap());
+            let new=u64::from_le_bytes(record[8..].try_into().unwrap());
+            if old!=key.1 || new!=u64::from(start)+index as u64 {
+                return Err("invalid native initial identity allocation".into());
+            }
+            ids.insert((**key).clone(),new as u16);
+        }
+    }
+    let module_names:Vec<_>=programs.keys().collect();
+    let module_ids:BTreeMap<_,_>=module_names.iter().enumerate()
+        .map(|(index,module)|(module.as_str(),(index+1) as u16)).collect();
     let mut imports=BTreeMap::<Key,Key>::new();
+    let mut requests=BTreeMap::<&String,Vec<(Key,Vec<u8>)>>::new();
+    // The native linker can consume all selected modules in a single
+    // bounded frame, sharing the export table instead of copying it per
+    // importer. Keep the checked per-module path for larger requests.
+    let mut whole_bound=false;
+    if let Some(bind)=bind_modules {
+        let mut tables=Vec::new();
+        let mut rows=Vec::new();
+        let mut fits=programs.len()<=128 && materials.len()==programs.len();
+        if fits {
+            for name in &module_names {
+                let table=symbols.get(*name).ok_or("missing shared export table")?;
+                let Ok(n)=u16::try_from(table.len()) else {fits=false;break;};
+                if tables.len()+4+table.len()>65_534 {fits=false;break;}
+                tables.extend_from_slice(&module_ids[name.as_str()].to_be_bytes());
+                tables.extend_from_slice(&n.to_be_bytes());
+                tables.extend_from_slice(table);
+            }
+        }
+        if fits {
+            for name in &module_names {
+                let raw=&materials[*name];
+                let mut deps=Vec::new();
+                for ((from,alias),target) in edges {
+                    if from!=*name {continue;}
+                    let n=u8::try_from(alias.len()).map_err(|_|"module alias too long")?;
+                    deps.push(n);
+                    deps.extend_from_slice(alias.as_bytes());
+                    deps.extend_from_slice(&module_ids[target.as_str()].to_be_bytes());
+                }
+                if raw.len()>65_534 || deps.len()>65_534 ||
+                    6+tables.len()+rows.len()+4+raw.len()+deps.len()>65_534 {fits=false;break;}
+                rows.extend_from_slice(&(raw.len() as u16).to_be_bytes());
+                rows.extend_from_slice(&(deps.len() as u16).to_be_bytes());
+                rows.extend_from_slice(raw);
+                rows.extend_from_slice(&deps);
+            }
+        }
+        let expected=1+18*programs.values().map(|p|p.0.imports.len()).sum::<usize>();
+        if fits && expected<=65_530 {
+            let mut frame=vec![255,255];
+            frame.extend_from_slice(&(tables.len() as u16).to_be_bytes());
+            frame.extend_from_slice(&(programs.len() as u16).to_be_bytes());
+            frame.extend_from_slice(&tables);
+            frame.extend_from_slice(&rows);
+            let reply=bind(&frame).map_err(|e|format!("native batch module bindings: {e}"))?;
+            if reply.first()!=Some(&9) || reply.len()!=expected {
+                return Err("invalid native batch module bindings".into());
+            }
+            let mut records=reply[1..].chunks_exact(18);
+            for (module,program) in programs {
+                for record in records.by_ref().take(program.0.imports.len()) {
+                    let from=u64::from_le_bytes(record[..8].try_into().unwrap());
+                    let import=program.0.imports.get(&binary_core::NodeId(from)).ok_or("unknown native batch import")?;
+                    let ordinal=u16::from_be_bytes(record[8..10].try_into().unwrap());
+                    let target=module_names.get(usize::from(ordinal).wrapping_sub(1)).ok_or("invalid native batch module")?;
+                    if edges.get(&(module.clone(),import.alias.clone()))!=Some(*target) {
+                        return Err("native batch binding disagrees with declared dependency".into());
+                    }
+                    let to=((**target).clone(),u64::from_le_bytes(record[10..18].try_into().unwrap()));
+                    if !ids.contains_key(&to) || imports.insert((module.clone(),from),to).is_some() {
+                        return Err("invalid native batch binding identity".into());
+                    }
+                }
+            }
+            whole_bound=true;
+        }
+    }
     for (module,program) in programs {
-        let records=if let Some(frame)=policy(22, &packages[module], &[1])? {
+        if whole_bound {break;}
+        let native_records=match materials.remove(module) {
+            Some(frame)=>Some(frame),
+            None=>policy(22,&packages[module],&[1])?,
+        };
+        if let (Some(bind),Some(raw))=(bind_modules,native_records.as_deref()) {
+            // Supply declarations and checked export tables, not resolved
+            // symbols. The independent native binder follows each alias
+            // and checks every requested signature itself.
+            let mut deps=Vec::new();
+            let mut used=std::collections::BTreeSet::new();
+            for ((from,alias),target) in edges {
+                if from!=module {continue;}
+                let n=u8::try_from(alias.len()).map_err(|_|"module alias too long")?;
+                let id=*module_ids.get(target.as_str()).ok_or("missing declared target module")?;
+                deps.push(n);
+                deps.extend_from_slice(alias.as_bytes());
+                deps.extend_from_slice(&id.to_be_bytes());
+                used.insert(id);
+            }
+            let mut tables=Vec::new();
+            let mut fits=true;
+            for id in used {
+                let name=module_names[usize::from(id)-1];
+                let table=symbols.get(name).ok_or("missing native binding export table")?;
+                let Ok(n)=u16::try_from(table.len()) else {fits=false;break;};
+                if tables.len()+4+table.len()>65_534 {fits=false;break;}
+                tables.extend_from_slice(&id.to_be_bytes());
+                tables.extend_from_slice(&n.to_be_bytes());
+                tables.extend_from_slice(table);
+            }
+            if fits && 4+raw.len()+deps.len()+tables.len()<=65_534 {
+                let mut frame=Vec::new();
+                frame.extend_from_slice(&(raw.len() as u16).to_be_bytes());
+                frame.extend_from_slice(&(deps.len() as u16).to_be_bytes());
+                frame.extend_from_slice(raw);
+                frame.extend_from_slice(&deps);
+                frame.extend_from_slice(&tables);
+                let reply=bind(&frame).map_err(|e|format!("{module}: native module bindings: {e}"))?;
+                if reply.first()!=Some(&9) || reply.len()!=1+18*program.0.imports.len() {
+                    return Err(format!("{module}: invalid native module bindings"));
+                }
+                for record in reply[1..].chunks_exact(18) {
+                    let from=u64::from_le_bytes(record[..8].try_into().unwrap());
+                    let import=program.0.imports.get(&binary_core::NodeId(from)).ok_or("unknown native binding import")?;
+                    let ordinal=u16::from_be_bytes(record[8..10].try_into().unwrap());
+                    let target=module_names.get(usize::from(ordinal).wrapping_sub(1)).ok_or("invalid native binding module")?;
+                    if edges.get(&(module.clone(),import.alias.clone()))!=Some(*target) {
+                        return Err("native binding disagrees with declared dependency".into());
+                    }
+                    let to=(**target).clone();
+                    let to=(to,u64::from_le_bytes(record[10..18].try_into().unwrap()));
+                    if !ids.contains_key(&to) || imports.insert((module.clone(),from),to).is_some() {
+                        return Err("invalid native binding identity".into());
+                    }
+                }
+                continue;
+            }
+        }
+        let records=if let Some(frame)=native_records {
             let raw=raw_import_records(&frame)?;
             if raw.len()!=program.0.imports.len() {return Err("raw import record count mismatch".into());}
             raw
@@ -476,75 +643,326 @@ pub(crate) fn link_encoded_unit(
         };
         for (id,alias,key) in records {
             let target=edges.get(&(module.clone(),alias)).ok_or("missing raw dependency")?;
-            let table=symbols.get(target).ok_or("missing raw symbol table")?;
-            let resolved=op(policy,10,table,&key)?;
-            if resolved.len()!=8 { return Err("native raw symbol resolution failed".into()); }
-            let to=(target.clone(),u64::from_le_bytes(resolved.try_into().unwrap()));
-            if !ids.contains_key(&to) {return Err("missing raw export function".into());}
-            imports.insert((module.clone(),id),to);
+            requests.entry(target).or_default().push(((module.clone(),id),key));
+        }
+    }
+    let batch = !requests.is_empty() && op(policy,10,&[],&[0])? == [1];
+    for (target, records) in requests {
+        let table=symbols.get(target).ok_or("missing raw symbol table")?;
+        // A name plus its signature is at most 163 bytes. Keep both inputs and replies bounded.
+        for chunk in records.chunks(256) {
+            let resolved=if batch {
+                let mut keys=vec![0];
+                for (_,key) in chunk {
+                    keys.push(u8::try_from(key.len()).map_err(|_|"raw symbol key too long")?);
+                    keys.extend_from_slice(key);
+                }
+                let result=op(policy,10,table,&keys)?;
+                if result.first()!=Some(&1) || result.len()!=1+8*chunk.len() {
+                    return Err("native raw batch symbol resolution failed".into());
+                }
+                result[1..].to_vec()
+            }else{
+                let mut out=Vec::with_capacity(8*chunk.len());
+                for (_,key) in chunk {
+                    let result=op(policy,10,table,key)?;
+                    if result.len()!=8 {return Err("native raw symbol resolution failed".into());}
+                    out.extend(result);
+                }
+                out
+            };
+            for ((from,_),id) in chunk.iter().zip(resolved.chunks_exact(8)) {
+                let to=(target.clone(),u64::from_le_bytes(id.try_into().unwrap()));
+                if !ids.contains_key(&to) {return Err("missing raw export function".into());}
+                imports.insert(from.clone(),to);
+            }
         }
     }
     let table=symbols.get(root).ok_or("missing raw root symbol table")?;
     let root_id=encoded_entry_from_linker(table, entry, policy, require_native_entry)?;
     let root_key=(root.to_owned(),root_id);
     if !ids.contains_key(&root_key) {return Err("missing raw entry function".into());}
-    let mut graph=Vec::new();
-    let mut calls=BTreeMap::<Key,Vec<(u64,Key)>>::new();
-    for (key,(_,body)) in &functions {
-        let frame=op(policy,20,body,&[])?;
-        if frame.first()!=Some(&1) || (frame.len()-1)%8!=0 {return Err("invalid raw call graph".into());}
-        let mut targets=BTreeMap::new();
-        for raw in frame[1..].chunks_exact(8) {
-            let id=u64::from_le_bytes(raw.try_into().unwrap());
-            let local=(key.0.clone(),id);
-            let to=imports.get(&local).cloned().unwrap_or(local);
-            let target=ids.get(&to).ok_or("missing raw call target")?;
-            if targets.insert(id,to).is_none() {
-                graph.extend_from_slice(&ids[key].to_be_bytes());
-                graph.extend_from_slice(&target.to_be_bytes());
-            }
+    let mut calls=Vec::<Vec<(u64,u16)>>::with_capacity(functions.len());
+    let native_calls=op(policy,20,&[],&[0])?==[2];
+    let mut module_targets=BTreeMap::<&str,(u16,Vec<u8>)>::new();
+    if native_calls {
+        for (key,id) in &ids {
+            if imports.contains_key(key) {continue;}
+            let (count,table)=module_targets.entry(&key.0).or_default();
+            *count+=1;
+            table.extend_from_slice(&key.1.to_le_bytes());
+            table.extend_from_slice(&id.to_be_bytes());
         }
-        calls.insert(key.clone(),targets.into_iter().collect());
+        for (from,to) in &imports {
+            let (_,table)=module_targets.entry(&from.0).or_default();
+            table.extend_from_slice(&from.1.to_le_bytes());
+            table.extend_from_slice(&ids[to].to_be_bytes());
+        }
+        if let Some(plan)=plan_targets {
+            let mut frame=vec![255,254];
+            let mut pending=Vec::new();
+            let flush=|frame:&mut Vec<u8>, pending:&mut Vec<&mut Vec<u8>>| -> R<()> {
+                if pending.is_empty() {return Ok(());}
+                let expected=1+pending.iter().map(|table|table.len()).sum::<usize>();
+                let result=plan(frame).map_err(|e|format!("native link target batch: {e}"))?;
+                if result.first()!=Some(&3) || result.len()!=expected {
+                    return Err("native link target planner rejected a module batch".into());
+                }
+                let mut rest=&result[1..];
+                for table in pending.drain(..) {
+                    let (rows,next)=rest.split_at(table.len());
+                    table.copy_from_slice(rows);
+                    rest=next;
+                }
+                frame.truncate(2);
+                Ok(())
+            };
+            for (count,table) in module_targets.values_mut() {
+                // Preserve legacy support beyond the helper's per-module window.
+                if table.len()>2540 {continue;}
+                if frame.len()+4+table.len()>65_534 {
+                    flush(&mut frame,&mut pending)?;
+                }
+                frame.extend_from_slice(&((table.len()+2) as u16).to_be_bytes());
+                frame.extend_from_slice(&count.to_be_bytes());
+                frame.extend_from_slice(table);
+                pending.push(table);
+            }
+            flush(&mut frame,&mut pending)?;
+        }
+    }
+    for (key,(_,body)) in &functions {
+        let table=module_targets.get(key.0.as_str()).map(|(_,table)|table).filter(|t|t.len()<=65535);
+        if let Some(table)=table {
+            let frame=op(policy,20,body,table)?;
+            if frame.first()!=Some(&2) || (frame.len()-1)%10!=0 {return Err("invalid native bound call graph".into());}
+            let mut targets=Vec::new();
+            for record in frame[1..].chunks_exact(10) {
+                let old=u64::from_le_bytes(record[..8].try_into().unwrap());
+                let id=u16::from_be_bytes(record[8..].try_into().unwrap());
+                if id==0 || usize::from(id)>functions.len() {return Err("missing native bound call target".into());}
+                targets.push((old,id));
+            }
+            targets.sort_unstable_by_key(|(id,_)|*id);
+            calls.push(targets);
+        }else{
+            let frame=op(policy,20,body,&[])?;
+            if frame.first()!=Some(&1) || (frame.len()-1)%8!=0 {return Err("invalid raw call graph".into());}
+            let mut targets=BTreeMap::new();
+            for raw in frame[1..].chunks_exact(8) {
+                let id=u64::from_le_bytes(raw.try_into().unwrap());
+                let local=(key.0.clone(),id);
+                let to=imports.get(&local).unwrap_or(&local);
+                let &target=ids.get(to).ok_or("missing raw call target")?;
+                targets.insert(id,target);
+            }
+            calls.push(targets.into_iter().collect());
+        }
     }
     let request=[(functions.len() as u16).to_be_bytes(),ids[&root_key].to_be_bytes()].concat();
-    let flags=op(policy,9,&graph,&request)?;
-    if flags.len()!=functions.len() || flags[ids[&root_key] as usize-1]!=1 || flags.iter().any(|&f|f>1) {
-        return Err("invalid raw reachability".into());
+    let native_renumber=native_calls && op(policy,20,&[],&[0,0])?==[3];
+    // Give the ordinary native linker all functions and bound call records.
+    // It owns graph construction, closure, numbering, relocation and
+    // package assembly as a single job, including discarding unreachable rows.
+    let whole_len=7+entry.len()+functions.values().zip(&calls).map(|(&(row,body),targets)|
+        6+row.len()-8+body.len()+10*targets.len()).sum::<usize>();
+    let edges_len=4*calls.iter().map(Vec::len).sum::<usize>();
+    if let Some(plan)=whole_link.filter(|_| native_renumber
+        && whole_len+functions.len()+64<=65_534 && edges_len<=65_526
+        && (1..=128).contains(&entry.len())) {
+        let mut frame=vec![255,248];
+        frame.extend_from_slice(&request);
+        frame.push(entry.len() as u8);
+        frame.extend_from_slice(entry.as_bytes());
+        for ((row,body),targets) in functions.values().zip(&calls) {
+            let tail=&row[8..];
+            frame.extend_from_slice(&(tail.len() as u16).to_be_bytes());
+            frame.extend_from_slice(&(body.len() as u16).to_be_bytes());
+            frame.extend_from_slice(&((10*targets.len()) as u16).to_be_bytes());
+            frame.extend_from_slice(tail);
+            frame.extend_from_slice(body);
+            for (old,to) in targets {
+                frame.extend_from_slice(&old.to_le_bytes());
+                frame.extend_from_slice(&to.to_be_bytes());
+            }
+        }
+        let reply=plan(&frame).map_err(|e|format!("independent whole native link job: {e}"))?;
+        if reply.first()!=Some(&7) || reply.len()>65_534 {
+            return Err("independent native linker rejected whole link job".into());
+        }
+        let out=reply[1..].to_vec();
+        load_compiled_package(&out)?.require_linked()?;
+        return Ok(out);
     }
-    let reachable:Vec<_>=functions.keys().filter(|k|flags[ids[*k] as usize-1]==1).collect();
-    if reachable.len()>254 {return Err("raw executable function budget".into());}
-    let input:Vec<u8>=reachable.iter().flat_map(|k|u64::from(ids[*k]).to_le_bytes()).collect();
-    let allocated=op(policy,8,&input,&1u32.to_le_bytes())?;
-    if allocated.len()!=16*reachable.len() {return Err("invalid native raw identity allocation length".into());}
-    let mut selected=BTreeMap::new();
-    for (i,(key,record)) in reachable.into_iter().zip(allocated.chunks_exact(16)).enumerate() {
-        let old=u64::from_le_bytes(record[..8].try_into().unwrap());
-        let new=u64::from_le_bytes(record[8..].try_into().unwrap());
-        if old!=u64::from(ids[key]) || new!=i as u64+1 || selected.insert(key.clone(),new).is_some() {
-            return Err("invalid native raw identity allocation".into());
+    let mut graph=Vec::with_capacity(edges_len);
+    for (key,targets) in functions.keys().zip(&calls) {
+        for (_,id) in targets {
+            graph.extend_from_slice(&ids[key].to_be_bytes());
+            graph.extend_from_slice(&id.to_be_bytes());
         }
     }
-    let mut bodies=Vec::new();
-    for key in selected.keys() {
-        let (_,body)=functions[key];
+    let (reachable,final_ids)=if let Some(plan)=plan_targets.filter(|_| graph.len()<=65_528) {
+        let frame=[&[255,255][..],&request,&graph].concat();
+        let reply=plan(&frame).map_err(|e|format!("native dense link plan: {e}"))?;
+        if reply.first()!=Some(&4) || reply.len()!=1+functions.len() {
+            return Err("invalid independent dense link plan".into());
+        }
+        let map=&reply[1..];
+        let mut next=1u16;
+        for &id in map {
+            if id==0 {continue;}
+            if u16::from(id)!=next || id>254 {return Err("invalid independent dense ordinal".into());}
+            next+=1;
+        }
+        if map[usize::from(ids[&root_key])-1]==0 {
+            return Err("independent link plan omitted entry".into());
+        }
+        for edge in graph.chunks_exact(4) {
+            let from=usize::from(u16::from_be_bytes([edge[0],edge[1]]))-1;
+            let to=usize::from(u16::from_be_bytes([edge[2],edge[3]]))-1;
+            if map[from]!=0 && map[to]==0 {return Err("independent link plan omitted called function".into());}
+        }
+        (usize::from(next-1),map.to_vec())
+    }else{
+        let flags=op(policy,9,&graph,&request)?;
+        if flags.len()!=functions.len() || flags[ids[&root_key] as usize-1]!=1 || flags.iter().any(|&f|f>1) {
+            return Err("invalid raw reachability".into());
+        }
+        let reachable=flags.iter().filter(|&&flag|flag==1).count();
+        if reachable>254 {return Err("raw executable function budget".into());}
+        // Both allocation protocols produce one array indexed by the original
+        // function ordinal. The native call records already use that ordinal.
+        let final_ids=if native_renumber && op(policy,20,&[],&[0,0,0])?==[4] {
+            let frame=op(policy,20,&flags,&[0,0,0])?;
+            if frame.len()!=flags.len()+1 || frame[0]!=4 {
+                return Err("invalid native dense function table".into());
+            }
+            let map=&frame[1..];
+            let mut ordinal=0;
+            for (&flag,&id) in flags.iter().zip(map) {
+                ordinal+=flag;
+                if id!=if flag==0 {0}else{ordinal} {
+                    return Err("invalid native dense function ordinal".into());
+                }
+            }
+            map.to_vec()
+        }else{
+            let indices=||flags.iter().enumerate().filter(|(_,flag)|**flag==1).map(|(i,_)|i);
+            let input:Vec<u8>=indices().flat_map(|i|(i as u64+1).to_le_bytes()).collect();
+            let allocated=op(policy,8,&input,&1u32.to_le_bytes())?;
+            if allocated.len()!=16*reachable {return Err("invalid native raw identity allocation length".into());}
+            let mut map=vec![0u8;ids.len()];
+            for (i,(index,record)) in indices().zip(allocated.chunks_exact(16)).enumerate() {
+                let old=u64::from_le_bytes(record[..8].try_into().unwrap());
+                let new=u64::from_le_bytes(record[8..].try_into().unwrap());
+                if old!=index as u64+1 || new!=i as u64+1 {
+                    return Err("invalid native raw identity allocation".into());
+                }
+                map[index]=new as u8;
+            }
+            map
+        };
+        (reachable,final_ids)
+    };
+    let jobs:Vec<_>=functions.values().zip(&calls).zip(&final_ids)
+        .filter_map(|((&(_,body),targets),&id)|(id!=0).then_some((body,targets)))
+        .collect();
+    let build_map=|targets:&[(u64,u16)]| -> R<Vec<u8>> {
         let mut map=Vec::new();
-        for (old,to) in &calls[key] {
-            let new=selected.get(to).ok_or("raw closure incomplete")?;
-            map.extend_from_slice(&old.to_le_bytes());
-            map.extend_from_slice(&new.to_le_bytes());
+        if native_renumber && targets.len()<=4096 {
+            map.push(183);
+            map.extend_from_slice(&((10*targets.len()) as u16).to_be_bytes());
+            for (old,to) in targets {
+                map.extend_from_slice(&old.to_le_bytes());
+                map.extend_from_slice(&to.to_be_bytes());
+            }
+            map.extend_from_slice(&final_ids);
+            // Legacy relocation pairs are always a multiple of sixteen bytes.
+            // Pad the dense table by one unused slot if the new frame would collide.
+            if map.len()%16==0 {map.push(0);}
+        }else{
+            for (old,to) in targets {
+                let new=u64::from(final_ids[usize::from(*to)-1]);
+                if new==0 {return Err("raw closure incomplete".into());}
+                map.extend_from_slice(&old.to_le_bytes());
+                map.extend_from_slice(&new.to_le_bytes());
+            }
         }
-        let relocated=op(policy,7,body,&map)?;
+        Ok(map)
+    };
+    let entry_id=final_ids[usize::from(ids[&root_key])-1];
+    let rows=functions.values().zip(&final_ids).filter_map(|(&(row,_),&id)|
+        (id!=0).then_some((u64::from(id),&row[8..])));
+    let tails_len=rows.clone().map(|(_,tail)|tail.len()).sum::<usize>();
+    let framing_len=38+entry.len()+8*reachable+tails_len;
+    let body_len=jobs.iter().map(|(body,_)|body.len()).sum::<usize>();
+    let expected=framing_len+body_len;
+    let job_len=9+entry.len()+tails_len+final_ids.len()
+        +jobs.iter().map(|(body,targets)|4+body.len()+10*targets.len()).sum::<usize>();
+    let header=|mode:u8| {
+        let mut frame=vec![255,mode,reachable as u8,entry_id,entry.len() as u8];
+        frame.extend_from_slice(&(tails_len as u16).to_be_bytes());
+        frame.extend_from_slice(entry.as_bytes());
+        for (_,tail) in rows.clone() {frame.extend_from_slice(tail);}
+        frame
+    };
+    if let Some(plan)=plan_targets.filter(|_| native_renumber && expected<65_534
+        && job_len<=65_534 && (1..=128).contains(&entry.len())) {
+        let mut frame=header(249);
+        frame.extend_from_slice(&(final_ids.len() as u16).to_be_bytes());
+        frame.extend_from_slice(&final_ids);
+        for (body,targets) in &jobs {
+            frame.extend_from_slice(&(body.len() as u16).to_be_bytes());
+            frame.extend_from_slice(&((10*targets.len()) as u16).to_be_bytes());
+            frame.extend_from_slice(body);
+            for (old,to) in *targets {
+                frame.extend_from_slice(&old.to_le_bytes());
+                frame.extend_from_slice(&to.to_be_bytes());
+            }
+        }
+        let reply=plan(&frame).map_err(|e|format!("independent native link job: {e}"))?;
+        if reply.first()!=Some(&7) || reply.len()!=expected+1 {
+            return Err("independent native linker rejected link job".into());
+        }
+        let out=reply[1..].to_vec();
+        load_compiled_package(&out)?.require_linked()?;
+        return Ok(out);
+    }
+    let mut bodies=Vec::with_capacity(body_len);
+    for (body,targets) in jobs {
+        let map=build_map(targets)?;
+        let relocated=if let Some(plan)=plan_targets.filter(|_| body.len()+map.len()<=65_530) {
+            let frame=[&[255,253][..],&(body.len() as u16).to_be_bytes(),body,&map].concat();
+            let reply=plan(&frame).map_err(|e|format!("independent function relocation: {e}"))?;
+            if reply.first()!=Some(&6) || reply.len()!=body.len()+1 {
+                return Err("independent native linker rejected function relocation".into());
+            }
+            reply.into_iter().skip(1).collect()
+        }else{
+            op(policy,7,body,&map)?
+        };
         if relocated.len()!=body.len() {return Err("raw body relocation failed".into());}
         bodies.extend(relocated);
     }
-    let out=compiled::write_raw_native_link(
-        selected.len(),
-        selected.iter().map(|(key,id)| (*id,&functions[key].0[8..])),
-        entry,
-        selected[&root_key],
-        &bodies,
-        policy,
-    )?;
+    let out=if let Some(plan)=plan_targets.filter(|_| framing_len<65_534 && (1..=128).contains(&entry.len())) {
+        let parts=expected>=65_534;
+        let mut frame=header(if parts {251}else{252});
+        if !parts {frame.extend_from_slice(&bodies);}
+        let reply=plan(&frame).map_err(|e|format!("independent linked package assembly: {e}"))?;
+        let marker=if parts {8}else{7};
+        let output_len=if parts {framing_len}else{expected};
+        if reply.first()!=Some(&marker) || reply.len()!=output_len+1 {
+            return Err("independent native linker rejected package assembly".into());
+        }
+        if parts {
+            let split=reply.len()-9;
+            [&reply[1..split],&bodies[..],&reply[split..]].concat()
+        }else{
+            reply.into_iter().skip(1).collect()
+        }
+    }else{
+        compiled::write_raw_native_link(reachable,rows,entry,u64::from(entry_id),&bodies,policy)?
+    };
     load_compiled_package(&out)?.require_linked()?;
     Ok(out)
 }
@@ -860,6 +1278,167 @@ pub(crate) fn arm64_export_profile(program: &Program, name: &str, general: bool)
     Ok((id,signature,program.0.functions.len()))
 }
 
+/// Serialize a checked package as a single native-emission request. For
+/// oversized IR, the host indexes the original bodies once, then the
+/// emitter owns the scan/lower/emit loop over the bounded stream.
+fn native_body_windows(
+    package: &[u8], start: usize, expected: usize, scan: &dyn Fn(&[u8]) -> R<Vec<u8>>,
+) -> R<Vec<std::ops::Range<usize>>> {
+    let mut cursor=start;
+    let mut ranges=Vec::with_capacity(expected);
+    while cursor<package.len() {
+        let mut end=cursor.saturating_add(16_384).min(package.len());
+        let limit=cursor.saturating_add(65_533).min(package.len());
+        let mut out=scan(&package[cursor..end])?;
+        if out==[2] && end<limit {
+            end=limit;
+            out=scan(&package[cursor..end])?;
+        }
+        if out.first()!=Some(&2) || out.len()<3 || out.len()%2!=1 {
+            return Err("native body scan made no progress".into());
+        }
+        let mut last=cursor;
+        for offset in out[1..].chunks_exact(2) {
+            let next=cursor+usize::from(u16::from_be_bytes(offset.try_into().unwrap()));
+            if next<=last || next>end || ranges.len()==expected {
+                return Err("invalid native body range".into());
+            }
+            ranges.push(last..next);
+            last=next;
+        }
+        cursor=last;
+    }
+    if ranges.len()!=expected {return Err("native body range count mismatch".into());}
+    Ok(ranges)
+}
+
+pub(crate) struct Arm64EmissionFrame<'a> {
+    header: [u8; 8],
+    name: &'a str,
+    package: &'a [u8],
+    header_end: usize,
+    root: std::ops::Range<usize>,
+    bodies: Vec<std::ops::Range<usize>>,
+}
+
+impl Arm64EmissionFrame<'_> {
+    pub(crate) fn write_to(&self, pipe: impl std::io::Write) -> std::io::Result<()> {
+        self.write_request(pipe, 0)
+    }
+
+    pub(crate) fn write_disk_request(&self, abi: u8, pipe: impl std::io::Write) -> std::io::Result<()> {
+        self.write_request(pipe, abi)
+    }
+
+    fn write_request(&self, mut pipe: impl std::io::Write, disk_abi: u8) -> std::io::Result<()> {
+        let disk = disk_abi >= 13;
+        if disk && self.bodies.is_empty() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "no disk body windows"));
+        }
+        pipe.write_all(&self.header)?;
+        pipe.write_all(self.name.as_bytes())?;
+        if disk_abi >= 14 {
+            pipe.write_all(&(self.header_end as u32).to_le_bytes())?;
+        } else {
+            pipe.write_all(&self.package[..self.header_end])?;
+        }
+        if disk_abi >= 15 {
+            pipe.write_all(&(self.root.start as u32).to_le_bytes())?;
+        } else {
+            pipe.write_all(&self.package[self.root.clone()])?;
+        }
+        if disk_abi == 13 {
+            pipe.write_all(&(self.header_end as u32).to_le_bytes())?;
+        }
+        for body in &self.bodies {
+            pipe.write_all(&(body.len() as u32).to_le_bytes())?;
+            if !disk { pipe.write_all(&self.package[body.clone()])?; }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn arm64_emission_frame<'a>(
+    package: &'a [u8], name: &'a str, arena: bool,
+    scanner: Option<&dyn Fn(&[u8],u8,&[u8]) -> R<Vec<u8>>>,
+) -> R<Arm64EmissionFrame<'a>> {
+    if name.is_empty() || name.len() > 128 { return Err("invalid native export name".into()); }
+    let mut header=[0;8];
+    header[4]=name.len() as u8;
+    header[5]=u8::from(arena);
+    if package.len() <= 65_534 {
+        header[..4].copy_from_slice(&(package.len() as u32).to_le_bytes());
+        Ok(Arm64EmissionFrame { header, name, package, header_end: package.len(),
+            root: 0..0, bodies: Vec::new() })
+    } else {
+        let (count,ranges,returns)=if let Some(scan)=scanner {
+            let profile=scan(&package[..65_534],3,&[])?;
+            let (program,start)=if profile.is_empty() {
+                compiled::decode_with_body_start(package)?
+            }else{
+                if profile.len()!=3 || profile[0]!=3 {return Err("invalid native package header response".into());}
+                let start=usize::from(u16::from_be_bytes([profile[1],profile[2]]));
+                if !(20..65_534).contains(&start) {return Err("invalid native package header boundary".into());}
+                (compiled::decode(package)?,start)
+            };
+            let returns: Vec<_>=program.functions.values().map(|f| compiled::ty(f.body.ty())).collect();
+            let (_,_,count)=arm64_export_profile(&Program(program),name,true)?;
+            (count,native_body_windows(package,start,count+1,&|window|scan(window,2,&[]))?,returns)
+        }else{
+            let (program,ranges)=compiled::decode_with_body_ranges(package)?;
+            let (_,_,count)=arm64_export_profile(&Program(program),name,true)?;
+            (count,ranges,Vec::new())
+        };
+        let main = ranges.last().ok_or("missing ARM64 root body")?.clone();
+        let header_end = ranges[0].start;
+        let root_len = header_end + main.len();
+        if count == 0 || count > 254 || ranges.len() != count + 1 ||
+            root_len > 65_534 || ranges[..count].iter().any(|r| r.is_empty() || r.len() > 65_533)
+        {
+            return Err("ARM64 body window exceeds its input budget".into());
+        }
+        if let Some(scan)=scanner {
+            // [2] means a scope exceeded the bounded native diagnostic; Rust's
+            // full lexical validation above continues to own those cases.
+            let checked=scan(&package[main.clone()],8,&[])?;
+            if checked!=[1] && checked!=[2] {
+                return Err("native emitter rejected top-level variable scope".into());
+            }
+            for (range,tag) in ranges[..count].iter().zip(returns) {
+                let checked=scan(&package[range.clone()],13,&[tag])?;
+                if checked!=[1] && checked!=[2] {
+                    return Err("native emitter rejected function return type".into());
+                }
+            }
+            let seeds=scan(&package[..header_end],10,&[])?;
+            if !seeds.is_empty() {
+                let (stride,scope_mode)=match seeds[0] {
+                    10 => (8,9),
+                    11 => (9,12),
+                    _ => return Err("invalid native parameter table".into()),
+                };
+                let mut left=&seeds[1..];
+                for range in &ranges[..count] {
+                    let (&arity,ids)=left.split_first().ok_or("missing native parameters")?;
+                    let n=usize::from(arity)*stride;
+                    let row=ids.get(..n).ok_or("truncated native parameter table")?;
+                    let checked=scan(&package[range.clone()],scope_mode,row)?;
+                    if checked!=[1] && checked!=[2] {
+                        return Err("native emitter rejected function variable scope".into());
+                    }
+                    left=&ids[n..];
+                }
+                if !left.is_empty() {return Err("trailing native parameter table".into());}
+            }
+        }
+        header[..4].copy_from_slice(&(root_len as u32).to_le_bytes());
+        header[6..].copy_from_slice(&(count as u16).to_le_bytes());
+        let mut bodies=ranges;
+        bodies.pop();
+        Ok(Arm64EmissionFrame { header, name, package, header_end, root: main, bodies })
+    }
+}
+
 pub(crate) fn emit_arm64_export_dispatch(package:&[u8],name:&str,general:bool,compiler_arena:bool,invoke:&mut dyn FnMut(&str,&[Val])->R<Val>)->R<Vec<u8>> {
     let (profile, windows, input) = if package.len() > 65_534 {
         let (program, ranges) = compiled::decode_with_body_ranges(package)?;
@@ -946,10 +1525,101 @@ pub(crate) fn emit_arm64_export_dispatch(package:&[u8],name:&str,general:bool,co
             output.extend(fragments);
             Ok(output)
         }
+        Val::Bytes(code)=>Err(format!("unsupported ARM64 export prefix: prefix={}, fragments={}, limit={MAX_NATIVE_UNIT}",code.as_slice().len(),fragments.len())),
         _=>Err("unsupported ARM64 export or invalid emitter output".into())
     }
 }
 
 pub fn load_compiled_package(bytes: &[u8]) -> R<Program> {
     Ok(Program(compiled::decode(bytes)?))
+}
+
+#[cfg(test)]
+#[test]
+fn oversized_native_frame_requires_return_check_for_every_function() {
+    use std::cell::Cell;
+    let mut program=check_source(
+        "pub fn first()->Bytes{bytes(0xab)} pub fn second()->Bytes{bytes(0xab)} fn main()->Int{0}"
+    ).unwrap();
+    // Keep the same typed functions while constructing payloads over the
+    // frame threshold without hitting the unrelated source text budget.
+    for function in program.0.functions.values_mut() {
+        function.body=ir::Expr::Lit(Val::Bytes(Bytes::new(&vec![0xab;33_000]).unwrap()));
+    }
+    let package=compile_package(&program).unwrap();
+    assert!(package.len() > 65_534);
+    let (_, bodies) = compiled::decode_with_body_ranges(&package).unwrap();
+    for reject_second in [false,true] {
+        let seen=Cell::new(0);
+        let scan=|window:&[u8],mode:u8,extra:&[u8]| -> R<Vec<u8>> {
+            match mode {
+                3|10 => Ok(Vec::new()),
+                8 => Ok(vec![1]),
+                2 => {
+                    let start=window.as_ptr() as usize-package.as_ptr() as usize;
+                    let end=start+window.len();
+                    let mut out=vec![2];
+                    for body in bodies.iter().filter(|body| body.end>start && body.end<=end) {
+                        out.extend_from_slice(&((body.end-start) as u16).to_be_bytes());
+                    }
+                    Ok(out)
+                }
+                13 => {
+                    assert_eq!(extra,[2]);
+                    seen.set(seen.get()+1);
+                    Ok(if reject_second && seen.get()==2 {Vec::new()} else {vec![2]})
+                }
+                _ => panic!("unexpected native scan mode {mode}"),
+            }
+        };
+        let frame=arm64_emission_frame(&package,"first",true,Some(&scan));
+        assert_eq!(seen.get(),2);
+        if reject_second {
+            assert_eq!(frame.err().as_deref(),Some("native emitter rejected function return type"));
+        }else{
+            let mut streamed=Vec::new();
+            let frame=frame.unwrap();
+            frame.write_to(&mut streamed).unwrap();
+            let root=bodies.last().unwrap().clone();
+            let header_end=bodies[0].start;
+            let mut legacy=((header_end+root.len()) as u32).to_le_bytes().to_vec();
+            legacy.extend_from_slice(&[5,1,2,0]);
+            legacy.extend_from_slice(b"first");
+            legacy.extend_from_slice(&package[..header_end]);
+            legacy.extend_from_slice(&package[root]);
+            for body in &bodies[..2] {
+                legacy.extend_from_slice(&(body.len() as u32).to_le_bytes());
+                legacy.extend_from_slice(&package[body.clone()]);
+            }
+            assert_eq!(streamed,legacy);
+            for abi in [13,14,15] {
+                let mut disk=Vec::new();
+                frame.write_disk_request(abi,&mut disk).unwrap();
+                let mut expected=legacy[..13].to_vec();
+                if abi>=14 {expected.extend_from_slice(&(header_end as u32).to_le_bytes());}
+                else {expected.extend_from_slice(&package[..header_end]);}
+                if abi==15 {expected.extend_from_slice(&(frame.root.start as u32).to_le_bytes());}
+                else {expected.extend_from_slice(&package[frame.root.clone()]);}
+                if abi==13 {expected.extend_from_slice(&(header_end as u32).to_le_bytes());}
+                for body in &bodies[..2] {
+                    expected.extend_from_slice(&(body.len() as u32).to_le_bytes());
+                }
+                assert_eq!(disk,expected);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn ordinary_native_frame_preserves_wire_bytes() {
+    let package=compile_package(&check_source("pub fn go()->Int{0} fn main()->Int{0}").unwrap()).unwrap();
+    let frame=arm64_emission_frame(&package,"go",false,None).unwrap();
+    let mut actual=Vec::new();
+    frame.write_to(&mut actual).unwrap();
+    let mut expected=(package.len() as u32).to_le_bytes().to_vec();
+    expected.extend_from_slice(&[2,0,0,0]);
+    expected.extend_from_slice(b"go");
+    expected.extend(package);
+    assert_eq!(actual,expected);
 }

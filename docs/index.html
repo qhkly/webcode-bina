@@ -37,7 +37,7 @@ target/debug/bina build demo-store demo
 }</code></pre><p>运行 examples/binary-programming/variables.bina，输出 42。同名变量在不同词法作用域有不同节点身份。</p><h2>运行前与运行时安全</h2><pre><code>fn main() -&gt; Int { true + 1 }</code></pre><p>类型检查和打包拒绝此程序。整数溢出在解释运行和生成的可执行文件中均会失败。</p>
 <h2 id="persistence">原生持久化：编程语言即数据平台</h2>
 <p>Bina 的目标是让类、属性、实例、关系和业务逻辑统一存在于二元网络，不再需要传统 ORM 或独立维护关系表。程序变化时，数据通过兼容性检查、版本化迁移及事务保护共同演化。</p>
-<div class="grid"><article><h3>一个引擎，两种存储部署</h3><p>嵌入式持久化，也可将同一存储引擎作为 Docker 数据库服务运行。</p></article><article><h3>两种程序发布</h3><p>运行时加载程序网络，或编译成独立原生二进制；两者均保留数据持久化能力。</p></article><article><h3>真实业务验收</h3><p>订单 → 完整商城，验证索引、事务、并发、迁移、恢复和性能，再逐步实现自举。</p></article></div>
+<div class="grid"><article><h3>一个引擎，两种存储部署</h3><p>嵌入式持久化，也可将同一存储引擎作为 Docker 数据库服务运行。</p></article><article><h3>两种程序发布</h3><p>运行时加载程序网络，或编译成独立原生二进制；两者均保留数据持久化能力。</p></article><article><h3>真实业务验收</h3><p>订单 → 完整商城，验证索引、事务、并发、迁移、恢复和性能。Rust 可长期承担通用底层实现，自举按实际收益选择。</p></article></div>
 <p class="note">以上为研发目标。当前 alpha 仅验证了程序图持久化及执行/编译，尚未提供完整对象数据库、Docker 服务或生产事务保证。</p>
 <p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/PERSISTENCE.md">完整原生持久化设计</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">GitHub 路线图</a></p>
 <section id="vision" aria-labelledby="vision-title">

@@ -1,6 +1,8 @@
 # Bina: progressive self-hosting / 渐进自举
 
-Status: Rust-hosted compiler, experimental. The graph is authoritative after import. The Rust host is a starting point, not a required implementation language forever.
+**Direction updated 2026-12-24:** preserve this document as evidence and a reference for optional compiler research. Rust is a supported long-term host. Do not treat the historical next steps or Stage 3 as mandatory milestones. Maintain tested components, compare behavior and pursue further migration only for concrete capability or measurable benefit. The authoritative graph and deterministic semantics remain requirements; Rust-free multi-generation rebuilding does not. See [compiler boundary decision](decision/compiler-boundary.md).
+
+Historical status at the start of this experiment: Rust-hosted compiler, experimental. The graph is authoritative after import.
 
 ## Stage 0 — Rust host
 Build a usable and precisely specified language first. The shared compiler API separates surface syntax -> WML graph -> checked IR -> execution or native backend. The CLI owns filesystem and rustc process access. The graph kernel and persistent storage may remain in Rust as trusted primitives.

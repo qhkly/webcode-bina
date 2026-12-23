@@ -38,6 +38,6 @@ AS99 is a manager/editor, not the language runtime. It uses open graph SDK and M
 3. AS99 real project integration using the same public interface. Keep old Memory UI intact. Test two projects, switching, authorization, unload, edit/validate/execute.
 4. Complete order-to-mall acceptance (MALL-ACCEPTANCE.md): typed data, errors/state machine, durable transactions, composition, real local web app with synthetic payments, tests.
 5. Both release modes, cross-platform fresh installs and benchmark evidence. No AS99 or private Memory dependency.
-6. In parallel with the above, move compiler passes to Bina as described in BOOTSTRAP.md. Verify that the self-built compiler can rebuild itself and compile the mall without the Rust compiler.
+6. Maintain a reliable Rust-hosted toolchain and preserve checked Bina compiler components. Further migration is optional, justified by concrete use or measured benefit; no Rust-free rebuild gate for the mall. See [compiler boundary](decision/compiler-boundary.md) and [bootstrap evidence](BOOTSTRAP.md).
 
 Current preview is local stdio MCP, one explicitly supplied trusted directory and independent snapshots. It reloads a graph per command; not yet a managed in-memory cache or a production multi-user service. Edits limited to integer literal facts, no general arbitrary graph patches or cross-network composition yet. Node is only the MCP transport adapter, not required to execute Bina programs. Do not enable untrusted users or concurrent external directory modifications; no production sandbox claim.

@@ -85,7 +85,7 @@ Verified locally on macOS ARM64: six compiler integration tests and six bootstra
 
 ## What is not ready
 
-General functions, closures, classes, mutable state, package manager, HTTP, FFI, MCP, LSP, graph editing, incremental compilation and complete self-hosting are roadmap items. This alpha is not a production sandbox, Rust-equivalent safety guarantee or performance claim. Do not compile untrusted graphs or use it for production or sensitive data.
+General functions, closures, classes, mutable state, package manager, HTTP, FFI, MCP, LSP, graph editing and incremental compilation are roadmap items. Complete self-hosting is optional research, not a release gate; Rust is a supported long-term host. This alpha is not a production sandbox, Rust-equivalent safety guarantee or performance claim. Do not compile untrusted graphs or use it for production or sensitive data.
 
 ## Vision: a programming language with native persistence
 

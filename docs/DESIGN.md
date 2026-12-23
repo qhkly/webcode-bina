@@ -25,7 +25,7 @@ Graph storage is the authoritative definition after import, not the per-instruct
 - Evolution without silent breakage: versioned type contracts, deterministic binding and dependency invalidation.
 - Cost: graph expansion, indexing, validation and compilation are not free. Benchmark against conventional implementations; do not claim graph-native execution is automatically faster.
 - Safety: reject malformed or ambiguous structures. External effects, packages, FFI and MCP must cross explicit capability and approval boundaries. The current prototype is not a security sandbox.
-- Self-hosting: a finite self-interpreter is evidence for expressibility, not a self-hosted compiler. Independent stage comparisons and reproducible builds are needed.
+- Compiler implementation: preserve a single semantic model while allowing Rust as a long-term host. Self-hosting is optional research; a finite self-interpreter is not evidence of complete self-hosting. Evaluate further migrations by demonstrated utility and reproducible tests.
 - Human and AI interfaces: readable text, graph browsing, diagnostics and stable machine interfaces must edit the same semantic representation. Round-trip editing is not yet implemented.
 
 ## Design principles

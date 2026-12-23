@@ -11,7 +11,7 @@ Milestones are goals, not delivery dates. Features become supported only after r
 | 0.3 | Standard library, versioned packages, HTTP, FFI, file and network capabilities | Typed interfaces, dependency locks, deny-by-default effects, explicit native trust boundary, local service tests. |
 | 0.4 | MCP, LSP, AI Studio integration | Search/inspect/propose/check through MCP, approval gates, graph visualizer, editor completion, diagnostics, run/build in real IDE. |
 | 0.5 | Incremental checks, cache, native and WASM builds, multi-platform packaging | Measured benchmarks against Node/Rust, dependency invalidation, reproducible installation and builds. |
-| 1.0 | Stable specification, usable mall-backed language and parallel compiler bootstrap work | Mall acceptance, security and compatibility gates, published specification, documentation and release artifacts. Compare independent bootstrap stages in parallel. |
+| 1.0 | Stable specification and usable mall-backed language | Mall acceptance, interpreter/native parity, security, compatibility, published specification, documentation and release artifacts. Full self-hosting is not a release condition. |
 
 Open language and tooling; separate closed-source AI Studio. No proprietary account required for the open CLI. Roadmap is open to discussion. The current alpha is not a complete general-purpose language.
 
@@ -27,12 +27,12 @@ Open language and tooling; separate closed-source AI Studio. No proprietary acco
 | P3 | Indexed queries, atomic inventory reservation, concurrent updates, idempotency, crash recovery, backup/restore. |
 | P4 | Order-to-mall demo, composed project networks, simulated payments, storefront and administration. |
 | P5 | Runtime-loaded graph and standalone native deployment, each with native application-data persistence; Docker service and benchmark verification. |
-| P6 | Progressive Bina compiler self-hosting alongside P1–P5. Use each verified compiler stage on the storefront. |
+| P6 (optional) | Evaluate Bina compiler components against the supported Rust-hosted toolchain; adopt only when they deliver concrete capability or measured engineering benefits. Preserve existing regressions. |
 
 [Full design and acceptance criteria](docs/PERSISTENCE.md). These are planned capabilities, not claims about the current alpha.
-## Bootstrap implementation strategy
+## Compiler implementation strategy
 
-See [progressive self-hosting](docs/BOOTSTRAP.md). Rust hosts the first compiler; replace independently testable components with Bina gradually, rather than requiring self-hosting from day one.
+See [compiler boundary decision](docs/decision/compiler-boundary.md) and [historical bootstrap evidence](docs/BOOTSTRAP.md). Rust is a supported long-term implementation for the compiler and runtime. Preserve existing tested Bina components and select future migrations by demonstrated utility, not by a requirement to eliminate Rust.
 
 ## Human and AI co-development
 
@@ -40,7 +40,7 @@ See [product plan and acceptance gates](docs/PRODUCT-PLAN.md). Deliver an early 
 
 ## First usable release — mall acceptance
 
-[Order-to-mall acceptance](docs/MALL-ACCEPTANCE.md) is the primary application-driven development target. In parallel, implement compiler passes in Bina and use the storefront as a regression case. Track where Rust is still required.
+[Order-to-mall acceptance](docs/MALL-ACCEPTANCE.md) is the primary application-driven development target. Prioritize the language and native-persistence capabilities needed by the storefront. Use it to compare independently implemented compiler paths where worthwhile; track implementation boundaries without requiring Rust elimination.
 
 ## Open architecture and MCP
 

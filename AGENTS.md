@@ -4,6 +4,10 @@ Read and apply the [Bina North Star](docs/NORTH-STAR.md) ([中文](docs/NORTH-ST
 
 Use [the roadmap](ROADMAP.md), [design rationale](docs/DESIGN.md), [bootstrap evidence](docs/BOOTSTRAP.md) and [mall acceptance](docs/MALL-ACCEPTANCE.md) for current priorities and evidence. Distinguish implemented behavior from future design targets. Validate changes against real scenarios and existing regression tests. Avoid unnecessary duplicate representations or migrations that provide no correctness or measurable engineering benefit.
 
+## Compiler implementation boundary (2026-12-24)
+
+Rust is a supported long-term host, not a dependency to eliminate for its own sake. Protect the unified object/class/property semantics and authoritative graph; compiler implementation language is independent of that model. Prefer the existing tested implementation. Preserve useful Bina compiler components and regressions, but pursue further self-hosting only for demonstrated language capability, simplicity, maintainability or end-to-end cost benefits. Rust-free rebuilding is an optional research gate, not a release blocker. Follow [the compiler boundary decision](docs/decision/compiler-boundary.md).
+
 ## Required implementation gate
 
 Apply **simple, correct, easy to use, economical** to each engineering decision. Reuse sufficient existing mechanisms; preserve correctness as a hard constraint; prefer bounded intent-level operations; compare end-to-end AI and runtime costs. For nontrivial changes, record the problem, simpler alternative, rationale, tests and limitations in the relevant implementation document. Use existing decisions for routine fixes.

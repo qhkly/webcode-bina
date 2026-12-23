@@ -45,6 +45,8 @@ Before introducing syntax, a subsystem, or an optimization, ask:
 - Are lifetime, mutation authority, concurrency and persistence consistent across execution modes?
 - Does the added complexity produce a measurable benefit?
 
-Use concrete mall scenarios and multi-generation bootstrap tests as evidence. Keep implementation limitations visible. Where a prototype still relies on Rust, intermediate IR, or native memory, explain the boundary and migrate only when doing so improves the target semantics or removes a genuine dependency. Do not replace a working optimization merely because it is not physically a graph.
+Use concrete mall scenarios, semantic parity, persistence/evolution and bounded AI workflows as primary evidence. Multi-generation bootstrap tests remain valuable evidence for the optional self-hosting experiment, not a release gate. Keep implementation limitations visible. Where a prototype still relies on Rust, intermediate IR, or native memory, explain the boundary and migrate only when doing so improves the target semantics or removes a genuine dependency. Do not replace a working optimization merely because it is not physically a graph.
+
+**Compiler implementation boundary (2026-12-24):** Rust is a viable long-term implementation for the generic compiler, runtime and storage. Bina's class, property and instance semantics must share the authoritative binary network; no independent semantic model in Rust may silently override it. Replace compiler components only when a concrete capability or measurable total-cost improvement justifies the change; complete self-hosting is optional. See [decision](decision/compiler-boundary.md).
 
 Surface syntax, mutation authority and root retention remain design decisions to validate. Resource release is the requirement, not a traditional GC. Follow the [lifetime decision](LIFETIME.md) and introduce more complex reclamation only when simpler mechanisms demonstrably fail to meet requirements.

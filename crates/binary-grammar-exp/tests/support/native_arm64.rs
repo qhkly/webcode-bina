@@ -685,26 +685,35 @@ pub fn verify_native_compiler_exports(
     let forged=compile("pub fn f(a:Ref,n:Int)->Int{n} fn main()->Int{0}")?;
     let bad=Entry{arity:2,types:[3,0,0,0,0,0,0,0],result:3,code:compiler::emit_arm64_export(policy,&forged,"f")?};
     std::fs::write(&image_path,native_image::encode(&[good,bad])?).map_err(|e|e.to_string())?;
-    for (words,expected) in [
-        (vec![0,u64::MAX,42,1],Some(u64::MAX)),
-        (vec![0,u64::MAX,42,0],Some(42)),
-        (vec![0,0,42,1],None),
-        (vec![1,42,43],None),
-    ] {
-        let mut child=std::process::Command::new(env!("CARGO_BIN_EXE_bina-native-runner"))
-            .arg("--trusted-image").arg(&image_path).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e|e.to_string())?;
-        {
-            let mut input=child.stdin.take().ok_or("runner stdin unavailable")?;
-            for word in words {input.write_all(&word.to_le_bytes()).map_err(|e|e.to_string())?;}
+    if cfg!(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))) {
+        for (words,expected) in [
+            (vec![0,u64::MAX,42,1],Some(u64::MAX)),
+            (vec![0,u64::MAX,42,0],Some(42)),
+            (vec![0,0,42,1],None),
+            (vec![1,42,43],None),
+        ] {
+            let mut child=std::process::Command::new(env!("CARGO_BIN_EXE_bina-native-runner"))
+                .arg("--trusted-image").arg(&image_path).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e|e.to_string())?;
+            {
+                let mut input=child.stdin.take().ok_or("runner stdin unavailable")?;
+                for word in words {input.write_all(&word.to_le_bytes()).map_err(|e|e.to_string())?;}
+            }
+            let result=child.wait_with_output().map_err(|e|e.to_string())?;
+            if let Some(value)=expected {
+                assert!(result.status.success(),"{:?}",result.stderr);
+                assert_eq!(result.stdout,[0u64.to_le_bytes(),value.to_le_bytes()].concat());
+            }else {
+                assert!(!result.status.success());
+                assert!(result.stdout.is_empty(),"invalid reference returned");
+            }
         }
-        let result=child.wait_with_output().map_err(|e|e.to_string())?;
-        if let Some(value)=expected {
-            assert!(result.status.success(),"{:?}",result.stderr);
-            assert_eq!(result.stdout,[0u64.to_le_bytes(),value.to_le_bytes()].concat());
-        }else {
-            assert!(!result.status.success());
-            assert!(result.stdout.is_empty(),"invalid reference returned");
-        }
+    } else {
+        // Non-ARM64 hosts can validate the image but must reject native execution.
+        let result=std::process::Command::new(env!("CARGO_BIN_EXE_bina-native-runner"))
+            .arg("--trusted-image").arg(&image_path).env_clear()
+            .stdin(Stdio::null()).output().map_err(|e|e.to_string())?;
+        assert!(!result.status.success(),"unsupported host executed ARM64 code");
+        assert!(result.stdout.is_empty(),"unsupported host returned native data");
     }
     std::fs::remove_file(image_path).map_err(|e|e.to_string())?;
     let too_wide=compile("pub fn f(a:Int,b:Int,c:Int,d:Int,e:Int,f:Int,g:Int,h:Int,i:Int)->Int{a+i} fn main()->Int{0}")?;

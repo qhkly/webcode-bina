@@ -568,6 +568,36 @@ fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
     assert!(batch(&[(&source_path, &first_package), (&source_path, &second_package)]).status.success());
     assert_eq!(fs::read(&first_package).unwrap(), result.stdout);
     assert_eq!(fs::read(&second_package).unwrap(), result.stdout);
+    use std::os::unix::ffi::OsStrExt;
+    let plan_file=root.join("native-source-batch.plan");
+    let plan_a=root.join("plan-first.bpk");
+    let plan_b=root.join("plan-second.bpk");
+    let pack_plan=|jobs:&[(&Path,&Path)]|{
+        let mut plan=vec![jobs.len() as u8];
+        for (source,dest) in jobs {
+            for path in [source,dest] {plan.extend_from_slice(path.as_os_str().as_bytes());plan.push(0);}
+        }
+        plan
+    };
+    let run_plan=|path:&Path| Command::new(&compiler).arg("load-compiler-plan").arg(&next_compiler).arg(path)
+        .env_clear().current_dir(&third).stdin(Stdio::null()).output().unwrap();
+    fs::write(&plan_file,pack_plan(&[(&source_path,&plan_a),(&source_path,&plan_b)])).unwrap();
+    assert!(run_plan(&plan_file).status.success(),"native file-driven compiler batch");
+    assert_eq!(fs::read(&plan_a).unwrap(),result.stdout);
+    assert_eq!(fs::read(&plan_b).unwrap(),result.stdout);
+    let rejected=root.join("plan-rejected.bpk");
+    let mut malformed=pack_plan(&[(&source_path,&rejected)]);
+    malformed.push(1);
+    fs::write(&plan_file,&malformed).unwrap();
+    assert_eq!(run_plan(&plan_file).status.code(),Some(125));
+    assert!(!rejected.exists(),"validate entire plan before spawning children");
+    malformed.truncate(malformed.len()-2);
+    fs::write(&plan_file,&malformed).unwrap();
+    assert_eq!(run_plan(&plan_file).status.code(),Some(125));
+    assert!(!rejected.exists());
+    fs::write(&plan_file,pack_plan(&[(&source_path,&plan_a)])).unwrap();
+    assert_eq!(run_plan(&plan_file).status.code(),Some(125));
+    assert_eq!(fs::read(&plan_a).unwrap(),result.stdout);
     let before_error = root.join("batch-before-error.bpk");
     let failed = root.join("batch-failed.bpk");
     let after_error = root.join("batch-after-error.bpk");

@@ -946,7 +946,7 @@ pub(crate) fn standalone_output_abi(path: &Path) -> R<u8> {
     use std::io::{Seek, SeekFrom};
     if !standalone_supports_source_path(path)? { return Ok(0); }
     let mut executable = fs::File::open(path).map_err(|e| e.to_string())?;
-    for (offset, expected, abi) in [(2020, b"BINAWR05", 5), (1944, b"BINAWR04", 4), (1996, b"BINAWR04", 4), (1944, b"BINAWR03", 3), (1784, b"BINAWR02", 2), (1720, b"BINAWR01", 1)] {
+    for (offset, expected, abi) in [(2300, b"BINAWR06", 6), (2020, b"BINAWR05", 5), (1944, b"BINAWR04", 4), (1996, b"BINAWR04", 4), (1944, b"BINAWR03", 3), (1784, b"BINAWR02", 2), (1720, b"BINAWR01", 1)] {
         executable.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
         let mut marker = [0; 8];
         match executable.read_exact(&mut marker) {
@@ -1027,6 +1027,7 @@ pub(crate) fn compile_standalone_batch(
     const MAX_BATCH: usize = 64;
     const MAX_PACKAGE: u64 = 65536;
     let staging = Scratch::new(&scratch.0)?;
+    let file_batch=standalone_output_abi(compiler)? >= 6;
     let mut packages = Vec::with_capacity(sources.len());
     for (batch, inputs) in sources.chunks(MAX_BATCH).enumerate() {
         let inputs: Vec<_> = inputs.iter().map(std::path::absolute)
@@ -1035,9 +1036,26 @@ pub(crate) fn compile_standalone_batch(
             .map(|i| staging.0.join(format!("{batch}-{i}.bpk")))
             .map(std::path::absolute)
             .collect::<std::io::Result<_>>().map_err(|e| e.to_string())?;
-        let mut args: Vec<&OsStr> = vec![OsStr::new("run-compiler"), compiler.as_os_str()];
-        for (source, dest) in inputs.iter().zip(&outputs) {
-            args.extend([source.as_os_str(), dest.as_os_str()]);
+        use std::os::unix::ffi::OsStrExt;
+        let mut plan=vec![inputs.len() as u8];
+        for (source,dest) in inputs.iter().zip(&outputs){
+            for path in [source,dest] {
+                let bytes=path.as_os_str().as_bytes();
+                if bytes.contains(&0) {return Err("native source plan contains NUL".into());}
+                plan.extend_from_slice(bytes);
+                plan.push(0);
+            }
+        }
+        let plan_path=std::path::absolute(staging.0.join(format!("batch-{batch}.plan"))).map_err(|e|e.to_string())?;
+        let mut args: Vec<&OsStr>;
+        if file_batch && plan.len()<=65_536 {
+            crate::packages::write_new(&plan_path,&plan).map_err(|e|e.to_string())?;
+            args=vec![OsStr::new("load-compiler-plan"),compiler.as_os_str(),plan_path.as_os_str()];
+        }else{
+            args=vec![OsStr::new("run-compiler"),compiler.as_os_str()];
+            for (source,dest) in inputs.iter().zip(&outputs) {
+                args.extend([source.as_os_str(),dest.as_os_str()]);
+            }
         }
         let stdout = call_standalone_with_input(compiler, scratch, Stdio::null(), None, &args)
             .map_err(|e| {

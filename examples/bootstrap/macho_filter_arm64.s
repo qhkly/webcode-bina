@@ -134,6 +134,10 @@ Ldispatch:
   adr x10, Lrun_flag
   mov w13, #4
   b.eq Lflag
+  cmp w11, #108
+  adr x10, Lfile_batch_flag
+  mov w13, #8
+  b.eq Lflag
   adr x10, Lhandoff_flag
   mov w13, #0
 Lflag:
@@ -142,6 +146,7 @@ Lflag:
   cmp w11, w12
   b.ne Lfail
   cbnz w12, Lflag
+  tbnz w13, #3, Lfile_batch
   tbnz w13, #2, Lspawn
   cmp w14, #4
   b.ne Lfail
@@ -155,6 +160,69 @@ Lflag:
   mov x16, #59
   svc #0x80
   b Lfail
+Lfile_batch:
+  cmp w14, #4
+  b.ne Lfail
+  ldr x20, [x1, #16]
+  ldr x0, [x1, #24]
+  mov x1, #260
+  mov x2, #0
+  mov x16, #5
+  svc #0x80
+  b.cs Lfail
+  mov x27, x0
+  sub sp, sp, #160
+  mov x1, sp
+  mov x16, #339
+  svc #0x80
+  b.cs Lfail
+  ldrh w9, [sp, #4]
+  add sp, sp, #160
+  and w9, w9, #0xf000
+  cmp w9, #8, lsl #12
+  b.ne Lfail
+  sub sp, sp, #16, lsl #12
+  sub sp, sp, #1040
+  mov x19, sp
+  mov x22, #1
+  movk x22, #1, lsl #16
+  bl Lread_bounded
+  mov x0, x27
+  mov x16, #6
+  svc #0x80
+  b.cs Lfail
+  cmp x21, #3
+  b.lo Lfail
+  add x24, x19, x21
+  ldrb w23, [x19]
+  cbz w23, Lfail
+  cmp w23, #64
+  b.hi Lfail
+  lsl w21, w23, #1
+  add x9, x19, #1
+  add x19, sp, #16, lsl #12
+  add x19, x19, #16
+  mov x11, #0
+Lfile_batch_path:
+  cmp x9, x24
+  b.hs Lfail
+  ldrb w12, [x9]
+  cmp w12, #47
+  b.ne Lfail
+  str x9, [x19, x11, lsl #3]
+Lfile_batch_scan:
+  cmp x9, x24
+  b.hs Lfail
+  ldrb w12, [x9], #1
+  cbnz w12, Lfile_batch_scan
+  add x11, x11, #1
+  cmp x11, x21
+  b.lo Lfile_batch_path
+  cmp x9, x24
+  b.ne Lfail
+  sub sp, sp, #64
+  str xzr, [sp, #16]
+  b Lspawn_one
 Lspawn:
   // One source in stdout mode, or up to 64 source/output pairs.
   sub w21, w14, #3
@@ -278,7 +346,10 @@ Lpublish_flag:
 Lrun_flag:
   .asciz "run-compiler"
   .p2align 2
+Lfile_batch_flag:
+  .asciz "load-compiler-plan"
+  .p2align 2
 Lpackage_magic:
   .ascii "BINAIR01"
-  .ascii "BINAWR05"
+  .ascii "BINAWR06"
 Lbody:

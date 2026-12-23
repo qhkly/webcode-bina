@@ -313,7 +313,7 @@ fn from_image_with_policy(
         Val::Bytes(bytes)
             if bytes.as_slice().len() == ENTRY_OFFSET + stub_len
                 || (prefix_export == "executable_filter_prefix"
-                    && matches!(bytes.as_slice().len().checked_sub(ENTRY_OFFSET), Some(324 | 412 | 528 | 704 | 768 | 928 | 980 | 1004)))
+                    && matches!(bytes.as_slice().len().checked_sub(ENTRY_OFFSET), Some(324 | 412 | 528 | 704 | 768 | 928 | 980 | 1004 | 1284)))
                 || (prefix_export == "executable_stage_prefix" && matches!(bytes.as_slice().len().checked_sub(ENTRY_OFFSET), Some(320 | 472 | 912 | 1024 | 1968 | 2720 | 3232 | 3528 | 3824 | 3888 | 4400 | 4496 | 4592 | 4672 | 4712 | 4760))) =>
         {
             bytes.as_slice().to_vec()

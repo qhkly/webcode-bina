@@ -23,6 +23,12 @@
 
 `3a980a6` 保留新版词法模块的真实依赖，在实际函数内注入故障，验证原生异常传播和拒绝后续调用。`898d3af` 同步修正独立原生命令行重建测试的旧模块数量。公共三代重建专项已通过：16 个模块逐字节一致、5 个原生发射器入口保持一致、20 个编译包与参考结果一致、错误与故障拒绝通过。
 
+## 仍未通过的独立研究验收
+
+本轮实际执行了 `bootstrap_pipeline` 的三个用例，普通独立管线两代重建通过；完整独立编译器/发射器配对重建和超大独立发射器窗口测试分别失败于 `unsupported ARM64 export prefix: prefix=1380, fragments=523180, limit=524288` 和 `ARM64 machine code budget`。这两个用例仅属于单独的自举发射器研究，保留完整断言，标记为显式研究测试，不纳入默认产品回归。未改变 512 KiB 安全上限，也未宣称这些实验成功。实际商城、MCP、宿主内三代重建、原生 CLI 及普通独立管线回归继续保留。
+
+运行两个研究用例（当前预期失败）：`cargo test --locked -p binary-grammar-exp --test bootstrap_pipeline -- --ignored --nocapture`。完全禁止 Rust 的实验使用 `BINA_VERIFY_RUST_FREE=1` 运行同一命令；标准仍是正常及超大样例均连续三代、字节一致、拒绝 Rust worker 请求。
+
 ## 下一阶段
 
 按 [商城验收](../MALL-ACCEPTANCE.md) 和 [内存计划](../MEMORY-PLAN.md) 推进实际应用、同一二元关系机制下的类/属性/个体身份、持久化演化及 AI Studio/MCP 闭环。任何实现迁移须以可观察的能力或工程收益为依据。

@@ -2415,7 +2415,7 @@ On macOS ARM64, run:
 
 ```sh
 BINA_VERIFY_RUST_FREE=1 cargo test --locked -p binary-grammar-exp \
-  --test bootstrap_pipeline -- --skip standalone_pipeline_rebuilds_two_generations
+  --test bootstrap_pipeline -- --ignored --nocapture
 ```
 
 This opt-in check prepares the ordinary and unchanged oversized seed pairs,
@@ -2424,7 +2424,14 @@ that records and refuses every phase request instead of running Rust. Each
 fixture must produce three generations of byte-identical compiler/emitter
 pairs. Failure reports the first rejected phase; the gate must pass before
 claiming Rust-free self-hosting. The default regression suite still exercises
-the compatible Rust-backed path.
+the compatible Rust-backed path. The standalone compiler/emitter pair and
+oversized emitter fixtures are separate opt-in research checks. As of
+2026-12-24, both fail the bounded 512 KiB ARM64 machine-code unit limit
+(BEMIT17). Run them without the environment variable to diagnose the
+Rust-backed standalone build; run the command above for the strict Rust-free
+gate. Neither failure is waived or counted as a pass. Do not raise the limit
+without coordinating image validation, native transport, Mach-O layout and
+signature bounds. See [the current compiler boundary](decision/compiler-boundary.md).
 
 
 `link_target_plan.bina` is an independently compiled and executed prototype

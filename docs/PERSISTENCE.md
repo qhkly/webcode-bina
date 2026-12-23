@@ -13,7 +13,7 @@ Bina 的目标是成为一门自带数据库能力的编程语言，而不是另
 - Storage reliability: indexing, query planning, concurrency control, durable transactions, crash recovery, backup/restore and reproducible performance benchmarks. Performance is a measurable goal, not a current claim.
 - Two execution modes: distribute a checked program graph for runtime loading and authorized evolution (like Node.js), or compile a native executable without requiring the original program graph. Both modes retain native application-data persistence. Program revisions and live business state have separate write permissions and lifecycles.
 - Embedded storage first; the same engine may also run as a standalone Docker database service with a versioned network API, authentication and transaction semantics. This is another deployment mode of Bina, not a separate database implementation.
-- Open language specification, storage kernel, runtime, compiler, SDK, MCP, CLI, persistence/service protocol and baseline developer interfaces. AS99 remains a separate proprietary IDE and may provide advanced visualization, orchestration and intelligent graph composition.
+- Open language specification, storage kernel, runtime, compiler, SDK, MCP, CLI, persistence/service protocol and baseline developer interfaces. AI Studio remains a separate proprietary IDE and may provide advanced visualization, orchestration and intelligent graph composition.
 
 ## Acceptance / 验收标准
 

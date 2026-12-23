@@ -1,3 +1,6 @@
+# Historical hourly research handoffs
+
+These records preserve the original evidence and historical next steps. For current priorities, follow [compiler boundary](compiler-boundary.md) and [roadmap](../../ROADMAP.md); full self-hosting is optional.
 
 ## 2026-12-14 — bounded lexer checkpoint
 Base f70bb57; branch chatgpt/c3972483; local main dbc8b43. Existing uncommitted byte construction and scanner changes recovered, not rewritten. Gate: exact token stream vs frozen Rust reference, invalid transitions rejected, byte bounds and workspace regression all pass. Rust Reference (rust-lang, stable rolling edition, accessed 2026-12-14), https://doc.rust-lang.org/stable/reference/tokens.html: lexical tokens are regular productions; separate token boundaries from later syntax. Adopt separation only, not Rust token grammar. Existing Bina scanner returns bounded span transitions; Rust still assembles strings and drives iteration. No external implementation copied or benchmark reproduced.

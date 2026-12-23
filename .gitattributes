@@ -1,0 +1,4 @@
+# Bina text inputs must be byte-stable across platforms.
+*.bina text eol=lf
+*.plan text eol=lf
+*.s text eol=lf

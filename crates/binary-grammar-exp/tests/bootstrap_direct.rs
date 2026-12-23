@@ -944,8 +944,13 @@ fn direct_compiler_three_generations() -> Result<(),String> {
                 // Replace the exact locked lexer package with a compatible
                 // signature that traps natively. The native path must fail,
                 // kill that runner and refuse a second invocation.
-                let bad_source="pub fn scan(data:Bytes,offset:Int,continued:Bool)->Int{byte_at(bytes(0x),0)} fn main()->Int{0}";
-                let bad=compiler::compile_source_direct(&current,bad_source)?;
+                // Keep the split lexer's imports reachable; inject the trap
+                // inside the real function rather than replacing the module.
+                let lexer_source=include_str!("../../../examples/bootstrap/lexer_tokens.bina");
+                let bad_source=lexer_source.replace("pub fn scan(data: Bytes, offset: Int, continued: Bool) -> Int {",
+                    "pub fn scan(data: Bytes, offset: Int, continued: Bool) -> Int { let trap:Int=byte_at(bytes(0x),0);");
+                assert_ne!(bad_source,lexer_source);
+                let bad=compiler::compile_source_direct(&current,&bad_source)?;
                 let bad_path=root.join("trapping-lexer.bpk");
                 std::fs::write(&bad_path,&bad).map_err(|e|e.to_string())?;
                 let digest=store.publish(&bad_path)?;

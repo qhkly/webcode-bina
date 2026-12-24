@@ -140,7 +140,7 @@ fn bina_postfix_drives_real_graph_emission() {
         source("1+2+3+4+5+6+7+8+9"),
         source("9223372036854775807+1"), source("1+-2"),
         source("1+"), source("1 2"), source("()"), source("(1+2"),
-        source("true+2"), source("1/2"),
+        source("true+2"), source("1^2"),
         "fn main() -> Int { let x: Int = 1+2*3; x+4 }".into(),
         "fn main() -> Int { if 1+2==3 { 4*5 } else { 6-1 } }".into(),
         "fn f(x: Int) -> Int { x } fn main() -> Int { f(2+3*4) }".into(),
@@ -154,6 +154,11 @@ fn bina_postfix_drives_real_graph_emission() {
         }
     }
     for parser in [&program, &restored] {
+        for expr in ["7/2", "7%2"] {
+            let text = source(expr);
+            assert!(check_source(&text).is_ok());
+            assert!(source_to_graph_with_bina_arithmetic(&text, &scanner, parser).is_err());
+        }
         for text in &cases {
             assert_eq!(source_to_graph(text), source_to_graph_with_bina_arithmetic(text, &scanner, parser), "{text}");
             match (check_source(text), check_source_with_bina_arithmetic(text, &scanner, parser)) {
@@ -195,7 +200,7 @@ fn bina_expression_production_handles_typed_atoms_and_all_binary_operators() {
         source("9223372036854775808"), source("1--2"), source("-2*-3"),
         source("(-2+3)*4"), source("-0"), source("-(1+2)"), source("--2"),
         source("1+"), source("1 2"), source("1+(2)(3)"), source("()"),
-        source("1+missing"), source("1+true"), source("1/2"),
+        source("1+missing"), source("1+true"), source("1^2"),
         "fn main() -> Bool { true||false&&false }".into(),
         "fn main() -> Bool { 1+2*3==7 && 2<=3 || false }".into(),
         "fn main() -> Bool { 1<2 && 3>2 && 3>=3 }".into(),
@@ -214,6 +219,11 @@ fn bina_expression_production_handles_typed_atoms_and_all_binary_operators() {
         }
     }
     for p in [&parser, &restored] {
+        for expr in ["7/2", "7%2"] {
+            let text = source(expr);
+            assert!(check_source(&text).is_ok());
+            assert!(source_to_graph_with_bina_expression(&text, &scanner, p).is_err());
+        }
         for text in &cases {
             assert_eq!(source_to_graph(text), source_to_graph_with_bina_expression(text, &scanner, p), "{text}");
             match (check_source(text), check_source_with_bina_expression(text, &scanner, p)) {

@@ -68,6 +68,7 @@ fn main()->Int {
 Run `bina check hello.bina` then `bina run hello.bina`. Type mismatches
 fail the check; overflow can fail at runtime. A nonzero exit and a
 diagnostic on stderr are a failure, not a successful return value.
+For IDE-friendly source locations, use [`bina check-json`](SOURCE-DIAGNOSTICS.md); the original check command is unchanged.
 If the check says `OK local: …; N unresolved imports`, it only proves
 local typing. Linking/host execution has not been accepted.
 

@@ -18,7 +18,7 @@ while (args.length) {
     options.set(argument, resolve(args.shift()));
 }
 const bundleFiles = ['LICENSE', 'docs/AGENT-QUICKSTART.md', 'docs/agent-profile.json',
-    'examples/agent-tasks/tasks.json', 'tools/agent-check.mjs'];
+    'docs/SOURCE-DIAGNOSTICS.md', 'docs/NATIVE-MALL.md', 'examples/agent-tasks/tasks.json', 'tools/agent-check.mjs'];
 if (options.has('--bundle')) {
     if (options.size !== 1) throw Error('--bundle must be used alone');
     const target = options.get('--bundle');

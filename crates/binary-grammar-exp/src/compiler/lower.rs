@@ -23,6 +23,7 @@ pub(super) struct Lower<'a> {
     type_policy: Option<&'a super::Program>,
     pub(super) type_checks: usize,
     pub(super) result_types: usize,
+    pub(super) error_nodes: Vec<NodeId>,
     fields: BTreeMap<(NodeId, NodeId), Vec<Option<NodeId>>>,
     active: BTreeSet<NodeId>,
     bindings: BTreeMap<NodeId, Ty>,
@@ -61,6 +62,7 @@ impl<'a> Lower<'a> {
             type_policy: None,
             type_checks: 0,
             result_types: 0,
+            error_nodes: Vec::new(),
             fields,
             active: BTreeSet::new(),
             bindings: BTreeMap::new(),
@@ -146,6 +148,9 @@ impl<'a> Lower<'a> {
             .inner(n, depth)
             .map(|v| TypedExpr { expr: Expr::Located(n, Box::new(v.expr)), ty: v.ty });
         self.active.remove(&n);
+        if result.is_err() {
+            self.error_nodes.push(n);
+        }
         result
     }
     fn list(&self, mut n: NodeId) -> R<Vec<NodeId>> {
@@ -203,6 +208,7 @@ impl<'a> Lower<'a> {
         self.bindings.clear();
         let body = body?;
         if !self.type_rule(0, &[body.ty()], &[ret], || body.ty() == ret)? {
+            self.error_nodes.push(self.get(id, "body")?);
             return Err("type error: function return type".into());
         }
         Ok(Function { params, body: body.expr })
@@ -267,6 +273,7 @@ impl<'a> Lower<'a> {
                 };
                 let init = self.sub(n, "init", depth)?;
                 if !self.type_rule(0, &[init.ty()], &[ty], || init.ty() == ty)? {
+                    self.error_nodes.push(self.get(n, "init")?);
                     return Err("type error: variable initializer".into());
                 }
                 if self.bindings.contains_key(&id) {
@@ -290,6 +297,7 @@ impl<'a> Lower<'a> {
                 };
                 let init = self.sub(n, "init", depth)?;
                 if !self.type_rule(0, &[init.ty()], &[ty], || init.ty() == ty)? {
+                    self.error_nodes.push(self.get(n, "init")?);
                     return Err("type error: variable initializer".into());
                 }
                 if self.bindings.contains_key(&id) {

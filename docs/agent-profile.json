@@ -165,5 +165,12 @@
       "check_stdout": "OK local: Ref; 2 unresolved imports",
       "run_fails": true
     }
-  ]
+  ],
+  "diagnostic_cli": {
+    "command": "bina check-json <source.bina|source.bpl>",
+    "stdout": "one JSON object with ok,file,diagnostics; success adds result_type,unresolved_imports",
+    "exit": "0 on locally checked source; 1 on read/check failure",
+    "coordinates": "zero-based half-open UTF-8 bytes; one-based Unicode scalar line/column; absent verified range is null",
+    "document": "SOURCE-DIAGNOSTICS.md"
+  }
 }

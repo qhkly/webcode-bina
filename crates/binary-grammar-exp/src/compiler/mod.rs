@@ -1,6 +1,8 @@
 //! Compiler API shared by the CLI and future IDE/MCP integrations.
 //! All functions are pure with respect to files, subprocesses and network.
 mod bootstrap_lexer;
+mod diagnostic;
+pub use diagnostic::{check_source_diagnostic, SourceDiagnostic, SourceSpan};
 mod compiled;
 mod direct;
 #[cfg(all(target_arch="aarch64",any(target_os="macos",target_os="linux")))]

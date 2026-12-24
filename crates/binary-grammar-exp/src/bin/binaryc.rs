@@ -17,7 +17,11 @@ fn main() -> std::process::ExitCode {
 fn cli() -> R<()> {
     let a: Vec<_> = env::args().skip(1).collect();
     if a.len() < 2 {
-        return Err("usage: bina check|run|graph|build <file.bina|file.wml|file.bnet|store-dir> [output]; bina store <file.bina|file.wml> <new-dir>; bina store-file <program> <new.bnet>; bina inspect <store-dir|file.bnet>; bina propose-int <store-dir> <statement-id> <expected-object-id> <value> <new-dir>".into());
+        return Err("usage: bina check|run|graph|build <file.bina|file.wml|file.bnet|store-dir> [output]; bina store <file.bina|file.wml> <new-dir>; bina store-file <program> <new.bnet>; bina inspect <store-dir|file.bnet>; bina propose-int <store-dir> <statement-id> <expected-object-id> <value> <new-dir>; bina check-json <source.bina|source.bpl>".into());
+    }
+    if a[0] == "check-json" {
+        if a.len() != 2 {return Err("usage: bina check-json <source.bina|source.bpl>".into());}
+        return check_json(&a[1]);
     }
     if a[0] == "network-diff" {
         if a.len()!=7 {return Err("usage: bina network-diff <before.bnet> <after.bnet> <before-sha|-> <after-sha|-> <offset> <limit>".into());}
@@ -1316,4 +1320,58 @@ fn build_native(expr: &compiler::Program, out: &Path) -> R<()> {
     }
     println!("built {}", out.display());
     Ok(())
+}
+
+// Keep the small source-check protocol dependency-free. JSON controls and
+// user-supplied paths/messages are escaped, not inserted as raw strings.
+fn json_string(s: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::from("\"");
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c <= '\u{1f}' => { let _ = write!(out, "\\u{:04x}", c as u32); }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn check_json(file: &str) -> R<()> {
+    let path = Path::new(file);
+    let checked = (|| {
+        if !matches!(path.extension().and_then(|e|e.to_str()), Some("bina" | "bpl")) {
+            return Err(compiler::SourceDiagnostic {
+                phase: "io", message: "check-json requires a Bina source file".into(), span: None
+            });
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(path).and_then(|f| f.take(65537).read_to_end(&mut bytes))
+            .map_err(|e| compiler::SourceDiagnostic { phase: "io", message: e.to_string(), span: None })?;
+        if bytes.len() > 65536 {
+            return Err(compiler::SourceDiagnostic { phase: "lexical", message: "source too large".into(), span: None });
+        }
+        let source = std::str::from_utf8(&bytes)
+            .map_err(|e| compiler::SourceDiagnostic { phase: "io", message: e.to_string(), span: None })?;
+        compiler::check_source_diagnostic(source)
+    })();
+    let file = json_string(file);
+    match checked {
+        Ok(program) => {
+            println!("{{\"ok\":true,\"file\":{},\"result_type\":{},\"unresolved_imports\":{},\"diagnostics\":[]}}",
+                file,json_string(&format!("{:?}", program.ty())),program.imports().len());
+            Ok(())
+        }
+        Err(error) => {
+            let span = error.span.map(|s|format!(
+                "{{\"start_byte\":{},\"end_byte\":{},\"start_line\":{},\"start_column\":{},\"end_line\":{},\"end_column\":{}}}",
+                s.start_byte,s.end_byte,s.start_line,s.start_column,s.end_line,s.end_column
+            )).unwrap_or_else(||"null".into());
+            println!("{{\"ok\":false,\"file\":{},\"diagnostics\":[{{\"severity\":\"error\",\"message\":{},\"phase\":{},\"span\":{}}}]}}",
+                file,json_string(&error.message),json_string(error.phase),span);
+            Err(error.message)
+        }
+    }
 }

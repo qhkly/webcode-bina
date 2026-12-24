@@ -1,7 +1,14 @@
 //! Small human-facing syntax; emits WML facts, never executable Rust text.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use super::diagnostic::{SourceDiagnostic, SourceSpan};
 type R<T> = Result<T, String>;
+#[derive(Default)]
+struct ParseTrace {
+    nodes: BTreeMap<String, (usize, usize)>,
+    error: Option<(usize, usize)>,
+}
 struct Parser<'a> {
+    trace: Option<&'a mut ParseTrace>,
     operators: Option<&'a super::Program>,
     arithmetic: Option<(&'a super::Program, bool)>,
     tokens: Vec<String>,
@@ -120,8 +127,21 @@ impl Parser<'_> {
     fn peek(&self) -> &str {
         self.tokens.get(self.pos).map(String::as_str).unwrap_or("")
     }
+    fn mark_error(&mut self, start: usize, end: usize) {
+        if let Some(trace) = self.trace.as_deref_mut() {
+            if trace.error.is_none() {
+                trace.error = Some((start, end));
+            }
+        }
+    }
+    fn mark_last_token(&mut self) {
+        self.mark_error(self.pos.saturating_sub(1), self.pos);
+    }
     fn take(&mut self) -> R<String> {
-        let t = self.tokens.get(self.pos).cloned().ok_or("unexpected EOF")?;
+        let Some(t) = self.tokens.get(self.pos).cloned() else {
+            self.mark_error(self.pos, self.pos);
+            return Err("unexpected EOF".into());
+        };
         self.pos += 1;
         Ok(t)
     }
@@ -130,6 +150,7 @@ impl Parser<'_> {
         if v == w {
             Ok(())
         } else {
+            self.mark_last_token();
             Err(format!("expected {w}, got {v}"))
         }
     }
@@ -161,6 +182,7 @@ impl Parser<'_> {
             ]
             .contains(&n.as_str())
         {
+            self.mark_last_token();
             return Err("invalid identifier".into());
         }
         Ok(n)
@@ -171,7 +193,7 @@ impl Parser<'_> {
             "Bool" => Ok("type_bool".into()),
             "Bytes" => Ok("type_bytes".into()),
             "Ref" => Ok("type_ref".into()),
-            _ => Err("unknown type".into()),
+            _ => { self.mark_last_token(); Err("unknown type".into()) },
         }
     }
     fn list(&mut self, items: Vec<String>) -> String {
@@ -436,8 +458,17 @@ impl Parser<'_> {
             return Err("syntax depth exceeded".into());
         }
         self.depth += 1;
+        let start = self.pos;
         let result = self.inner(min);
         self.depth -= 1;
+        if let Ok(node) = &result {
+            if let Some(trace) = self.trace.as_deref_mut() {
+                // Keep the first (innermost) expression range for this node.
+                trace.nodes.entry(node.clone()).or_insert((start, self.pos));
+            }
+        } else {
+            self.mark_error(start, self.pos);
+        }
         result
     }
     // A narrow optional production. The host selects a bounded token window
@@ -589,7 +620,7 @@ impl Parser<'_> {
                 let name = self.tokens[self.pos + i + 1].clone();
                 let ty = match self.tokens[self.pos + i + 3].as_str() {
                     "Int" => "type_int", "Bool" => "type_bool", "Bytes" => "type_bytes", "Ref" => "type_ref",
-                    _ => return Err("unknown variable type".into()),
+                    _ => { self.mark_last_token(); return Err("unknown variable type".into()); },
                 };
                 let init = stack.pop().ok_or("missing let AST initializer")?;
                 let binding = format!("binding{}", self.nodes.len());
@@ -770,6 +801,7 @@ impl Parser<'_> {
             self.decline_reason = "reference precedence recursion".into();
         }
         self.reference_fallback("expression")?;
+        let start = self.pos;
         let t = self.take()?;
         let mut a = match t.as_str() {
             "(" => {
@@ -786,6 +818,7 @@ impl Parser<'_> {
                     ]
                     .contains(&name.as_str())
                 {
+                    self.mark_last_token();
                     return Err("invalid variable name".into());
                 }
                 self.expect(":")?;
@@ -793,7 +826,7 @@ impl Parser<'_> {
                     "Int" => "type_int",
                     "Bool" => "type_bool",
                     "Bytes" => "type_bytes", "Ref" => "type_ref",
-                    _ => return Err("unknown variable type".into()),
+                    _ => { self.mark_last_token(); return Err("unknown variable type".into()); },
                 };
                 self.expect("=")?;
                 let init = self.expr(0)?;
@@ -823,6 +856,7 @@ impl Parser<'_> {
                     ]
                     .contains(&name.as_str())
                 {
+                    self.mark_last_token();
                     return Err("invalid variable name".into());
                 }
                 self.expect(":")?;
@@ -830,7 +864,7 @@ impl Parser<'_> {
                     "Int" => "type_int",
                     "Bool" => "type_bool",
                     "Bytes" => "type_bytes", "Ref" => "type_ref",
-                    _ => return Err("unknown variable type".into()),
+                    _ => { self.mark_last_token(); return Err("unknown variable type".into()); },
                 };
                 self.expect("=")?;
                 let init = self.expr(0)?;
@@ -945,12 +979,17 @@ impl Parser<'_> {
                 if let Ok(parsed) = t.parse::<i64>() {
                     self.literal(&parsed.to_string(), "int")
                 } else {
-                    let binding = self.resolve_local(&t)?
-                        .ok_or_else(|| format!("unknown variable {t}"))?;
+                    let Some(binding) = self.resolve_local(&t)? else {
+                        self.mark_last_token();
+                        return Err(format!("unknown variable {t}"));
+                    };
                     self.node("refop", &[("binding_role", binding)])
                 }
             }
         };
+        if let Some(trace) = self.trace.as_deref_mut() {
+            trace.nodes.entry(a.clone()).or_insert((start, self.pos));
+        }
         loop {
             let Some((prec, op)) = self.operator()? else {
                 break;
@@ -961,24 +1000,29 @@ impl Parser<'_> {
             self.take()?;
             let b = self.expr(prec + 1)?;
             a = self.node(op, &[("left", a), ("right", b)]);
+            if let Some(trace) = self.trace.as_deref_mut() {
+                trace.nodes.entry(a.clone()).or_insert((start, self.pos));
+            }
         }
         Ok(a)
     }
 }
-pub fn graph(source: &str) -> R<String> {
-    graph_with_predicates_impl(source, true, |name, a, b| {
-        Ok(match name {
-            "word" => a.is_ascii_alphanumeric() || a == '_',
-            "whitespace" => a.is_whitespace(),
-            "single" => "(){}+-*:=;,<>.".contains(a),
-            "pair" => b.is_some_and(|b| {
-                (matches!(a, '=' | '!' | '<' | '>') && b == '=')
-                    || (a == '-' && b == '>')
-                    || (matches!(a, '&' | '|') && a == b)
-            }),
-            _ => return Err("unknown lexer predicate".into()),
-        })
+fn reference_predicate(name: &str, a: char, b: Option<char>) -> R<bool> {
+    Ok(match name {
+        "word" => a.is_ascii_alphanumeric() || a == '_',
+        "whitespace" => a.is_whitespace(),
+        "single" => "(){}+-*:=;,<>.".contains(a),
+        "pair" => b.is_some_and(|b| {
+            (matches!(a, '=' | '!' | '<' | '>') && b == '=')
+                || (a == '-' && b == '>')
+                || (matches!(a, '&' | '|') && a == b)
+        }),
+        _ => return Err("unknown lexer predicate".into()),
     })
+}
+
+pub fn graph(source: &str) -> R<String> {
+    graph_with_predicates_impl(source, true, reference_predicate)
 }
 
 pub(super) fn graph_with_predicates(
@@ -991,57 +1035,100 @@ pub(super) fn graph_with_predicates(
 fn graph_with_predicates_impl(
     source: &str,
     allow_text: bool,
-    mut predicate: impl FnMut(&str, char, Option<char>) -> R<bool>,
+    predicate: impl FnMut(&str, char, Option<char>) -> R<bool>,
 ) -> R<String> {
+    let (tokens, _) = source_tokens(source, allow_text, false, predicate).map_err(|e| e.message)?;
+    graph_from_tokens(tokens)
+}
+
+type TokenSpan = (usize, usize);
+fn source_tokens(
+    source: &str,
+    allow_text: bool,
+    capture_spans: bool,
+    mut predicate: impl FnMut(&str, char, Option<char>) -> R<bool>,
+) -> Result<(Vec<String>, Vec<TokenSpan>), SourceDiagnostic> {
+    let diagnostic = |message: String, start, end| SourceDiagnostic::new(
+        "lexical", message, SourceSpan::from_bytes(source, start, end)
+    );
     if source.len() > 65536 {
-        return Err("source too large".into());
+        return Err(SourceDiagnostic::new("lexical", "source too large", None));
     }
     let mut tokens = Vec::new();
-    let mut it = source.chars().peekable();
-    while let Some(c) = it.next() {
-        if predicate("whitespace", c, None)? {
+    let mut spans = Vec::new();
+    let mut it = source.char_indices().peekable();
+    while let Some((start, c)) = it.next() {
+        let char_end = start + c.len_utf8();
+        if predicate("whitespace", c, None).map_err(|e| diagnostic(e, start, char_end))? {
             continue;
         }
+        let token_start = tokens.len();
         if allow_text && c == '"' {
-            // Quoted UTF-8 is lexical sugar for the existing immutable Bytes
-            // literal. Keep the same graph literal size bound, no String type.
+            // Quoted UTF-8 remains lexical sugar for the same immutable Bytes.
             let mut value = String::new();
             loop {
                 match it.next() {
-                    Some('"') => break,
-                    Some(x) if !x.is_control() && x != '\\' => {
+                    Some((_, '"')) => break,
+                    Some((at, x)) if !x.is_control() && x != '\\' => {
                         value.push(x);
-                        if value.len() > 28 { return Err("quoted literal exceeds 28 UTF-8 bytes".into()); }
+                        if value.len() > 28 {
+                            return Err(diagnostic("quoted literal exceeds 28 UTF-8 bytes".into(), start, at + x.len_utf8()));
+                        }
                     }
-                    _ => return Err("unterminated or unsupported quoted literal".into()),
+                    Some((at, x)) => return Err(diagnostic("unterminated or unsupported quoted literal".into(), at, at + x.len_utf8())),
+                    None => return Err(diagnostic("unterminated or unsupported quoted literal".into(), start, source.len())),
                 }
             }
             let hex = value.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>();
             tokens.extend(["bytes".into(), "(".into(), format!("0x{hex}"), ")".into()]);
-        } else if predicate("word", c, None)? {
+        } else if predicate("word", c, None).map_err(|e| diagnostic(e, start, char_end))? {
             let mut t = String::from(c);
-            while let Some(&x) = it.peek() {
-                if !predicate("word", x, None)? {
+            while let Some(&(at, x)) = it.peek() {
+                if !predicate("word", x, None).map_err(|e| diagnostic(e, at, at + x.len_utf8()))? {
                     break;
                 }
-                t.push(it.next().unwrap());
+                t.push(it.next().unwrap().1);
             }
             tokens.push(t);
         } else if match it.peek() {
-            Some(&x) => predicate("pair", c, Some(x))?,
+            Some(&(_, x)) => predicate("pair", c, Some(x)).map_err(|e| diagnostic(e, start, char_end))?,
             None => false,
         } {
-            tokens.push(format!("{c}{}", it.next().unwrap()));
-        } else if predicate("single", c, None)? {
-            tokens.push(c.to_string())
+            tokens.push(format!("{c}{}", it.next().unwrap().1));
+        } else if predicate("single", c, None).map_err(|e| diagnostic(e, start, char_end))? {
+            tokens.push(c.to_string());
         } else {
-            return Err(format!("invalid character {c}"));
+            return Err(diagnostic(format!("invalid character {c}"), start, char_end));
+        }
+        let end = it.peek().map(|&(at, _)| at).unwrap_or(source.len());
+        if capture_spans {
+            spans.extend((token_start..tokens.len()).map(|_| (start, end)));
         }
         if tokens.len() > 4096 {
-            return Err("token budget exceeded".into());
+            return Err(diagnostic("token budget exceeded".into(), start, end));
         }
     }
-    graph_from_tokens(tokens)
+    Ok((tokens, spans))
+}
+
+pub(super) fn graph_diagnostic(source: &str) -> Result<(String, BTreeMap<String, (usize, usize)>), SourceDiagnostic> {
+    let (tokens, spans) = source_tokens(source, true, true, reference_predicate)?;
+    let to_bytes = |(start, end): TokenSpan| {
+        if start > end || end > spans.len() { return None; }
+        if start == end {
+            let at = spans.get(start).map(|s|s.0).unwrap_or(source.len());
+            return Some((at, at));
+        }
+        Some((spans[start].0, spans[end-1].1))
+    };
+    let mut trace = ParseTrace::default();
+    let (graph, _) = graph_from_tokens_audited_impl(tokens, None, None, None, Some(&mut trace))
+        .map_err(|message| SourceDiagnostic::new("syntax", message,
+            trace.error.and_then(to_bytes).and_then(|(a,b)|SourceSpan::from_bytes(source,a,b))))?;
+    // Keep byte ranges until a diagnostic is emitted. Do not rescan the entire
+    // source to compute line/columns for every successful expression.
+    let locations = trace.nodes.into_iter().filter_map(|(id, range)| to_bytes(range).map(|span|(id,span))).collect();
+    Ok((graph, locations))
 }
 
 pub(super) fn graph_from_tokens(tokens: Vec<String>) -> R<String> {
@@ -1067,10 +1154,20 @@ pub(super) fn graph_from_tokens_audited(
     arithmetic: Option<(&super::Program, bool)>,
     audit: Option<bool>,
 ) -> R<(String, super::BootstrapFrontendReport)> {
+    graph_from_tokens_audited_impl(tokens, operators, arithmetic, audit, None)
+}
+fn graph_from_tokens_audited_impl<'a>(
+    tokens: Vec<String>,
+    operators: Option<&'a super::Program>,
+    arithmetic: Option<(&'a super::Program, bool)>,
+    audit: Option<bool>,
+    trace: Option<&'a mut ParseTrace>,
+) -> R<(String, super::BootstrapFrontendReport)> {
     if tokens.len() > 4096 {
         return Err("token budget exceeded".into());
     }
     let mut p = Parser {
+        trace,
         operators,
         arithmetic,
         tokens,
@@ -1088,14 +1185,24 @@ pub(super) fn graph_from_tokens_audited(
         decline_reason: String::new(),
     };
     while !p.peek().is_empty() {
-        p.function()?;
+        let start=p.pos;
+        if let Err(message)=p.function() {
+            p.mark_error(start,p.pos);
+            return Err(message);
+        }
     }
     if p.resolve_global("main")?.is_none() {
         return Err("missing main".into());
     }
     let mut targets = std::collections::BTreeMap::new();
     for name in p.calls.clone() {
-        let target = p.resolve_global(&name)?.ok_or_else(|| format!("unknown function {name}"))?;
+        let Some(target) = p.resolve_global(&name)? else {
+            if let Some(trace) = p.trace.as_deref_mut() {
+                trace.error = p.call_sites.iter().filter(|(_,_,called)| called == &name)
+                    .find_map(|(_,node,_)| trace.nodes.get(node).copied());
+            }
+            return Err(format!("unknown function {name}"));
+        };
         if target == "main" { return Err("main is not callable".into()); }
         targets.insert(name, Parser::target(&target));
     }

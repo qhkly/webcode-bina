@@ -618,3 +618,26 @@ Tests cover forward/reverse traversal, ungranted targets, read-only
 fields, overlapping grants, shared work limits, rollback after a staged
 write, reopen and repeat without a new commit. Runtime scanning remains
 linear in the bounded granted slots; no extra durable index is introduced.
+
+
+### Collection-scoped creation in the same transaction
+
+`run_typed_collection_creation` adds an explicit durable CreateGrant to the
+existing collection-scoped transaction. Its class and root must match a
+supplied collection grant. Constructor fields are obtained from that class;
+the host does not relist the collection members or fields. A read-only
+collection remains read-only for existing objects, even when explicitly
+authorized to create a new member. All fields must be initialized exactly once
+with allowed references of the declared types. Neither property updates nor
+the new object are published on failure.
+
+The fictional [native mall](NATIVE-MALL.md) reserves a single available
+StockUnit linked to Product and creates one Order linked to that same unit
+and a Request in one commit. An already accepted identical request returns
+the original logical decision without new allocation, a conflicting request
+or sold-out product leaves the checkpoint unchanged. Tests include failures
+after both the reservation and creation have been staged. This reuses the
+existing graph and transaction semantics rather than adding table mappings
+or query grammar. The pre-provisioned request and discrete stock identities,
+linear bounded queries and local cooperating host are sample constraints,
+not a production inventory/concurrency claim.

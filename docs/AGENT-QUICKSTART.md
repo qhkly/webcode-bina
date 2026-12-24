@@ -11,7 +11,7 @@ invent syntax from Rust, Python, JavaScript or SQL.
 From a trusted Bina checkout with a current stable Rust toolchain:
 
 ```sh
-cargo build --locked -p binary-grammar-exp --bin bina --example order_persistence --example order_relationships
+cargo build --locked -p binary-grammar-exp --bin bina --example order_persistence --example order_relationships --example native_mall
 target/debug/bina check examples/binary-programming/functions.bina
 target/debug/bina run examples/binary-programming/functions.bina
 ```
@@ -141,7 +141,9 @@ workflow counts 2 pending, settles 2, then counts 0. The second counts
 4 pending, processes 2 and leaves 2; repeating it leaves 2 and does not
 create another commit. The tests additionally verify actual identities,
 read-only/hidden targets, duplicate grants, late failure rollback and
-restart. The current host is local, bounded and trusted, with no general
+restart. The fictional mall example additionally reserves one stock-unit identity and
+constructs one order atomically; see [the versioned local CLI contract](NATIVE-MALL.md).
+The current host is local, bounded and trusted, with no general
 query optimizer, index or production concurrency claim.
 
 ## 4. Learn by checking, not by reading this file twice
@@ -163,7 +165,7 @@ node tools/agent-check.mjs --candidate /absolute/path/to/your-solutions
 
 The first command runs reference answers; the second evaluates trusted
 candidate files. It checks actual compiler outcomes (including deliberate
-failures), runs 15 input/output cases and exercises both local hosted demos
+failures), runs 15 input/output cases and exercises all three local hosted demos
 as independent processes. It reports a count of checks, not an AI ability
 score. These inputs are public, so do not use them alone to judge model
 generalization.

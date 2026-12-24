@@ -38,9 +38,9 @@ test('cold bundle exercises real compiler and hosts, accepts valid variants, rej
         assert.equal(result.status, 0, result.stderr + result.stdout);
         const summary = JSON.parse(result.stdout);
         assert.equal(summary.failed, 0);
-        assert.equal(summary.passed, 59);
+        assert.equal(summary.passed, 73);
         const detailed = JSON.parse(readFileSync(report, 'utf8'));
-        assert.equal(detailed.rows.length, 59);
+        assert.equal(detailed.rows.length, 73);
         assert.ok(detailed.rows.some(row => row.status !== 0 && row.pass && row.stderr));
         assert.ok(detailed.rows.every(row => Number.isFinite(row.durationMs)));
         writeFileSync(join(candidates, 'stock.bina'), 'fn solve(a:Int,b:Int)->Bool { true }');

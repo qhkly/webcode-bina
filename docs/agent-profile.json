@@ -68,6 +68,10 @@
     "field_values": "opaque graph references with an exact field value type; no raw node-ID or memory-address conversion",
     "imports": [
       {
+        "signature": "refs.input(index:Int)->Ref",
+        "semantics": "resolve a one-based explicit host input position; bounds checked"
+      },
+      {
         "signature": "refs.named(name:Bytes)->Ref",
         "semantics": "resolve an existing visible name, ambiguity/absence fails"
       },
@@ -90,10 +94,14 @@
       {
         "signature": "refs.select(field:Ref,value:Ref,ordinal:Int)->Ref",
         "semantics": "zero-based match in internal identity order, out-of-range fails"
+      },
+      {
+        "signature": "refs.create(field:Bytes,value:Ref,...) -> Ref",
+        "semantics": "typed field/value pairs for exactly every declared field; requires explicit constructor grant; one object per invocation"
       }
     ],
     "authority": "read/write permissions, budgets, class/field declarations and root memberships supplied by trusted host, refs values do not grant their target fields",
-    "transaction": "commit all staged effects on successful invocation; failed invocation publishes none",
+    "transaction": "commit all staged effects on successful invocation; failure publishes none. Explicit collection and creation grants can combine property updates and creation of one durable object in the same transaction.",
     "text": "quoted UTF-8 Bytes up to 28 bytes, no escapes; check/hosted interpreter only"
   },
   "feedback": [

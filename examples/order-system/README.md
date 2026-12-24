@@ -63,3 +63,12 @@ processed, not a count of new commits. The sample has one authorized VIP
 customer and one additional hidden VIP; it intentionally exercises
 scope and does not simulate a real payment. See
 `reference-vip-settle.bina`.
+
+
+## Reserve inventory and create an order together
+
+The [fictional native mall](../../docs/NATIVE-MALL.md) uses a StockUnit
+identity linked to Product and creates an Order with an explicit request
+identity in the same atomic graph transaction. It has a versioned local
+JSON CLI contract for IDE integration and fourteen restart-separated
+command checks in the agent harness. See `reference-mall-reserve.bina`.

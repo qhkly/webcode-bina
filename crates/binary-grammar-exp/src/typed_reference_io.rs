@@ -406,6 +406,52 @@ pub fn run_typed_collections_references(
     max_calls: usize,
     max_writes: usize,
 ) -> R<(Val, Option<CommitInfo>)> {
+    let result = run_typed_collection_impl(
+        program, store, revision, vocabulary, extra_handles, scopes, None,
+        max_edges, max_calls, max_writes,
+    )?;
+    Ok((result.value, result.commit))
+}
+
+/// Derive field authority from explicitly scoped collections and optionally create
+/// one durable object in the same atomic commit as property updates. The
+/// constructor has its own explicit grant and must target one of these scopes.
+/// Existing objects retain their scope's write flag; the creation grant permits
+/// initialization of all declared fields on the new object, not edits to other
+/// members. A failed invocation publishes neither the new object nor any writes.
+pub fn run_typed_collection_creation(
+    program: &Program,
+    store: &mut Store,
+    revision: u64,
+    vocabulary: Vocabulary,
+    extra_handles: &[NodeId],
+    scopes: &[CollectionGrant],
+    create: CreateGrant,
+    max_edges: usize,
+    max_calls: usize,
+    max_writes: usize,
+) -> R<ReferenceRun> {
+    if !scopes.iter().any(|scope| scope.root == create.root && scope.class == create.class) {
+        return Err("constructor target is outside the collection scope".into());
+    }
+    run_typed_collection_impl(
+        program, store, revision, vocabulary, extra_handles, scopes, Some(create),
+        max_edges, max_calls, max_writes,
+    )
+}
+
+fn run_typed_collection_impl(
+    program: &Program,
+    store: &mut Store,
+    revision: u64,
+    vocabulary: Vocabulary,
+    extra_handles: &[NodeId],
+    scopes: &[CollectionGrant],
+    create: Option<CreateGrant>,
+    max_edges: usize,
+    max_calls: usize,
+    max_writes: usize,
+) -> R<ReferenceRun> {
     if revision != store.commits()
         || extra_handles.len() > MAX_HANDLES
         || max_edges > MAX_EDGES
@@ -499,8 +545,9 @@ pub fn run_typed_collections_references(
         }
     }
     let remaining = reader.remaining;
-    run_typed_references(
-        program, store, revision, vocabulary, &handles, &grants, remaining, max_calls, max_writes,
+    run_typed_creation(
+        program, store, revision, vocabulary, &handles, &grants, create,
+        remaining, max_calls, max_writes,
     )
 }
 

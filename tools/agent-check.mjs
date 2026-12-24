@@ -95,11 +95,13 @@ try {
     }
     for (const task of manifest.host_tasks) {
         const id = safeId(task.id);
-        if (!['order_persistence', 'order_relationships'].includes(task.binary)) throw Error('invalid fixture executable');
+        if (!['order_persistence', 'order_relationships', 'native_mall'].includes(task.binary)) throw Error('invalid fixture executable');
         const store = join(scratch, id);
         for (const [index, step] of task.steps.entries()) {
             const path = join(examples, task.binary + suffix);
-            check('host/' + id + '/' + index + '/' + step.action, run(path, [store, step.action]), step.expected);
+            const extra = step.args ?? [];
+            if (!Array.isArray(extra) || extra.some(value => typeof value !== 'string')) throw Error('invalid host arguments');
+            check('host/' + id + '/' + index + '/' + step.action, run(path, [store, step.action, ...extra]), step.expected);
         }
     }
 } finally {

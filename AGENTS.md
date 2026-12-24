@@ -16,4 +16,4 @@ Follow [lifetime policy](docs/LIFETIME.md): explicit lifetime release first, dur
 
 ## First-contact agent guide
 
-For writing Bina source, start with [the executable agent quickstart](docs/AGENT-QUICKSTART.md) and [the versioned teaching profile](docs/agent-profile.json). Do not infer unimplemented syntax or production capabilities. Run `node tools/agent-check.mjs` after building the documented CLI and two hosted examples; use `node --test tools/tests/agent-check.test.mjs` to verify the portable cold-start harness. These are public tasks under MITNC-1.0, not evidence of model training or out-of-sample generalization.
+For writing Bina source, start with [the executable agent quickstart](docs/AGENT-QUICKSTART.md) and [the versioned teaching profile](docs/agent-profile.json). Do not infer unimplemented syntax or production capabilities. Run `node tools/agent-check.mjs` after building the documented CLI and three hosted examples; use `node --test tools/tests/agent-check.test.mjs` to verify the portable cold-start harness. These are public tasks under MITNC-1.0, not evidence of model training or out-of-sample generalization.

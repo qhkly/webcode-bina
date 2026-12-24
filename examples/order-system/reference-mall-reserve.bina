@@ -1,0 +1,33 @@
+import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+import refs.find(field:Ref,value:Ref)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+import refs.create(f1:Bytes,v1:Ref,f2:Bytes,v2:Ref,f3:Bytes,v3:Ref,f4:Bytes,v4:Ref)->Ref;
+
+fn main()->Int {
+    let product:Ref=refs.input(1);
+    let request:Ref=refs.input(2);
+    let request_field:Ref=refs.named("request");
+    if refs.count(request_field,request)>0 {
+        let previous:Ref=refs.find(request_field,request);
+        if refs.get(previous,"order-product")==product { 2 } else { 3 }
+    } else {
+        let field:Ref=refs.named("stock-product");
+        let available:Ref=refs.named("available");
+        let n:Int=refs.count(field,product);
+        let i:Int=while k:Int=0;if k<n {
+            refs.get(refs.select(field,product,k),"stock-status")!=available
+        } else { false } { k+1 };
+        if i==n { 0 } else {
+            let unit:Ref=refs.select(field,product,i);
+            let ok:Bool=refs.set(unit,"stock-status",refs.named("reserved"));
+            if ok {
+                let order:Ref=refs.create("order-product",product,"unit",unit,"request",request,"order-status",refs.named("open"));
+                1
+            } else { 0 }
+        }
+    }
+}

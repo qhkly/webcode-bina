@@ -194,6 +194,110 @@
           "expected": "2"
         }
       ]
+    },
+    {
+      "id": "native-mall",
+      "binary": "native_mall",
+      "steps": [
+        {
+          "action": "init",
+          "args": [],
+          "expected": "{\"result\":\"initialized\"}"
+        },
+        {
+          "action": "stock",
+          "args": [
+            "tea"
+          ],
+          "expected": "{\"stock\":2}"
+        },
+        {
+          "action": "stock",
+          "args": [
+            "cup"
+          ],
+          "expected": "{\"stock\":1}"
+        },
+        {
+          "action": "orders",
+          "args": [],
+          "expected": "{\"orders\":0}"
+        },
+        {
+          "action": "reserve",
+          "args": [
+            "tea",
+            "req-a"
+          ],
+          "expected": "{\"result\":\"created\"}"
+        },
+        {
+          "action": "stock",
+          "args": [
+            "tea"
+          ],
+          "expected": "{\"stock\":1}"
+        },
+        {
+          "action": "reserve",
+          "args": [
+            "tea",
+            "req-a"
+          ],
+          "expected": "{\"result\":\"already-created\"}"
+        },
+        {
+          "action": "reserve",
+          "args": [
+            "cup",
+            "req-a"
+          ],
+          "expected": "{\"result\":\"request-conflict\"}"
+        },
+        {
+          "action": "reserve",
+          "args": [
+            "tea",
+            "req-b"
+          ],
+          "expected": "{\"result\":\"created\"}"
+        },
+        {
+          "action": "reserve",
+          "args": [
+            "tea",
+            "req-c"
+          ],
+          "expected": "{\"result\":\"sold-out\"}"
+        },
+        {
+          "action": "stock",
+          "args": [
+            "tea"
+          ],
+          "expected": "{\"stock\":0}"
+        },
+        {
+          "action": "reserve",
+          "args": [
+            "cup",
+            "req-c"
+          ],
+          "expected": "{\"result\":\"created\"}"
+        },
+        {
+          "action": "stock",
+          "args": [
+            "cup"
+          ],
+          "expected": "{\"stock\":0}"
+        },
+        {
+          "action": "orders",
+          "args": [],
+          "expected": "{\"orders\":3}"
+        }
+      ]
     }
   ]
 }

@@ -114,6 +114,7 @@ pub(super) enum Op {
     BitXor,
     Shl,
     Shr,
+    Assert,
 }
 /// A suspended interpreter frame. Function and binding IDs belong to the
 /// checked graph snapshot, not to memory addresses or machine instructions.
@@ -370,7 +371,7 @@ impl Expr {
             Self::Bin(Op::ByteConcat | Op::BytePush, _, _) => Ty::Bytes,
 
             Self::Bin(
-                Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::And | Op::Or,
+                Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::And | Op::Or | Op::Assert,
                 _,
                 _,
             ) => Ty::Bool,
@@ -618,6 +619,12 @@ impl Expr {
                     _ => {}
                 }
                 let b = b.eval(env, functions, depth, fuel, debug, profile, host)?;
+                if matches!(op, Op::Assert) {
+                    let (Val::Bool(condition), Val::Bytes(message)) = (a,b) else {
+                        return Err("invalid assertion operand types".into());
+                    };
+                    return super::assertion::bina_check_assert(condition,message.as_slice()).map(Val::Bool);
+                }
                 if matches!(op, Op::Eq | Op::Ne) {
                     return Ok(Val::Bool(if matches!(op, Op::Eq) {
                         a == b
@@ -721,6 +728,7 @@ impl Expr {
             Self::Lit(Val::Bytes(b))=>format!("BinaBytes(vec!{:?})",b.as_slice()),
             Self::ByteLen(a)=>format!("(({}).0.len() as i64)",a.rust_for(native)),
             Self::ByteSlice(a,b,c)=>format!("{{let bytes={};let start={};let end={};BinaBytes(bytes.0.get(usize::try_from(start).expect(\"byte slice out of bounds\")..usize::try_from(end).expect(\"byte slice out of bounds\")).expect(\"byte slice out of bounds\").to_vec())}}",a.rust_for(native),b.rust_for(native),c.rust_for(native)),
+            Self::Bin(Op::Assert,a,b)=>format!("{{let condition={};let message={};bina_check_assert(condition,&message.0).unwrap_or_else(|err|panic!(\"{{}}\",err))}}",a.rust_for(native),b.rust_for(native)),
             Self::Bin(Op::ByteConcat,a,b)=>format!("bina_concat({}, {})",a.rust_for(native),b.rust_for(native)),
             Self::Bin(Op::BytePush,a,b)=>format!("bina_concat({}, BinaBytes(vec![u8::try_from({}).expect(\"byte value out of range\")]))",a.rust_for(native),b.rust_for(native)),
             Self::Bin(Op::ByteAt,a,b)=>format!("{{let bytes={};let index={}; *bytes.0.get(usize::try_from(index).expect(\"byte index out of bounds\")).expect(\"byte index out of bounds\") as i64}}",a.rust_for(native),b.rust_for(native)),
@@ -825,6 +833,17 @@ impl Executable {
         self.main.ty()
     }
     pub fn run(&self) -> R<Val> {
+        self.run_observer(&mut None)
+    }
+    pub(super) fn run_with_fault(&self)->(R<Val>,Option<DebugFault>){
+        let mut debug=Some(DebugContext{
+            hook:None,frames:vec![DebugFrame{function:None,bindings:BTreeMap::new()}],
+            sequence:0,entry:true,fault:None,hook_failed:false,
+        });
+        let result=self.run_observer(&mut debug);
+        (result,debug.and_then(|d|d.fault))
+    }
+    fn run_observer(&self,debug:&mut Option<DebugContext<'_>>) -> R<Val> {
         if !self.imports.is_empty() {
             return Err("program has unresolved package imports".into());
         }
@@ -834,7 +853,7 @@ impl Executable {
             &self.functions,
             0,
             &mut fuel,
-            &mut None,
+            debug,
             &mut None,
             &mut None,
         )
@@ -1001,6 +1020,19 @@ impl Executable {
         }
         uses(&self.main)||self.functions.values().any(|f|uses(&f.body))
     }
+    pub(super) fn contains_assertion(&self) -> bool {
+        fn uses(expr:&Expr)->bool {
+            match expr {
+                Expr::Bin(Op::Assert,_,_)=>true,
+                Expr::Located(_,a)|Expr::ByteLen(a)=>uses(a),
+                Expr::Let(_,a,b)|Expr::Bin(_,a,b)=>uses(a)||uses(b),
+                Expr::If(a,b,c)|Expr::While(_,a,b,c)|Expr::ByteSlice(a,b,c)|Expr::ArrayFold(_,a,b,c)=>uses(a)||uses(b)||uses(c),
+                Expr::Call(_,_,args)=>args.iter().any(uses),
+                Expr::Lit(_)|Expr::Ref(..)=>false,
+            }
+        }
+        uses(&self.main)||self.functions.values().any(|f|uses(&f.body))
+    }
     pub(super) fn contains_bitwise(&self) -> bool {
         fn uses(expr:&Expr)->bool {
             match expr {
@@ -1047,6 +1079,7 @@ impl Executable {
             }
         }
         let mut out = String::from("#![allow(unused_variables, unused_parens, dead_code)]\n");
+        if self.contains_assertion() { out.push_str(include_str!("assertion.rs")); }
         if self.contains_type(Ty::Bytes) {
             out.push_str(r#"#[derive(Clone, PartialEq, Eq)] struct BinaBytes(Vec<u8>);
 fn bina_concat(mut a:BinaBytes,b:BinaBytes)->BinaBytes{

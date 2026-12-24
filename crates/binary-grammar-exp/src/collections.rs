@@ -417,6 +417,11 @@ pub fn run_source_auto(source: &str, file: &str) -> R<Val> {
         // Reuse the opt-in executor (which retains the actual source map).
         // Only compilation is repeated; guest effects execute exactly once.
         run_source(source, file)
+    } else if program.imports().is_empty() && program.contains_assertion() {
+        // Preserve ordinary pure grants; retain source locations for
+        // explicit assertion faults. Compilation is repeated, not effects.
+        let located=compiler::check_host_source(source,file).map_err(|diag|diag.message)?;
+        located.run()
     } else {
         program.run()
     }

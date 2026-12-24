@@ -417,6 +417,16 @@ impl<'a> Lower<'a> {
                 let actual = [c.ty(), a.ty(), b.ty()];
                 self.typed(Expr::If(Box::new(c.expr), Box::new(a.expr), Box::new(b.expr)), 1, &actual, &[])
             }
+            "assert" => {
+                if self.type_policy.is_some() { return Err("strict Bina type policy does not support assert yet".into()); }
+                let a=self.sub(n,"left",depth)?;
+                let b=self.sub(n,"right",depth)?;
+                if a.ty()!=Ty::Bool || b.ty()!=Ty::Bytes {
+                    self.error_nodes.push(n);
+                    return Err("type error: assert requires Bool and Bytes".into());
+                }
+                Ok(TypedExpr{expr:Expr::Bin(Op::Assert,Box::new(a.expr),Box::new(b.expr)),ty:Ty::Bool})
+            }
             "add" | "sub" | "mul" | "div" | "rem" | "bit_and" | "bit_or" | "bit_xor" | "shl" | "shr" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "and" | "or"
             | "byte_at" | "byte_concat" | "byte_push" => {
                 let a = self.sub(n, "left", depth)?;
@@ -458,6 +468,7 @@ impl<'a> Lower<'a> {
                     Op::Lt => 10, Op::Le => 11, Op::Gt => 12, Op::Ge => 13,
                     Op::And => 14, Op::Or => 15, Op::ByteAt => 16, Op::ByteConcat => 17,
                     Op::BytePush => 18,
+                    Op::Assert => unreachable!("assert handled by its own typed rule"),
                 };
                 let valid = self.type_rule(rule, &[a.ty(), b.ty()], &[], || match k {
                     Op::Eq | Op::Ne => a.ty() == b.ty(),

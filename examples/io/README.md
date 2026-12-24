@@ -35,3 +35,17 @@ also builds three actual compiler generations, compiles the copy example
 with generation three, deletes the compiler cache and executes the file
 command on 49,169 binary bytes. It rejects output overwrite and checks
 that a failed over-budget invocation publishes no partial file.
+
+For the ordinary checked interpreter, prefer the assertion-based example
+`copy-checked.bina`. The strict self-hosted `copy.bina` fixture above is
+retained unchanged because the strict frontend/writer does not yet
+support the new assertion operation.
+
+    bina store-file examples/io/copy-checked.bina copy.bnet
+    bina package-compile-ir copy.bnet copy-checked.bpk
+    bina run-io copy-checked.bpk input.bin new-output.bin
+
+The checked example reports `USER_ASSERT: write made no progress`
+instead of simulating failure with an invalid byte access. Explicit
+stream permissions and the staged-output publication boundary are
+unchanged. See [checked errors](../../docs/ERRORS.md).

@@ -388,6 +388,7 @@ impl Parser<'_> {
         ) {
             return Err("reserved byte intrinsic name".into());
         }
+        if !imported && name=="assert" {return Err("reserved assertion intrinsic name".into());}
         if imported {
             self.expect(".")?;
             name.push('.');
@@ -716,6 +717,15 @@ impl Parser<'_> {
                 let name = self.tokens[self.pos + i].clone();
                 if name == "main" { return Err("main is not callable".into()); }
                 // Slices use the ordinary call grammar, but have a dedicated graph node.
+                if name=="assert" {
+                    if self.audit==Some(true) {return Err("strict Bina frontend does not support assert yet".into());}
+                    if stack.len()!=base+2 {return Err("assert requires exactly two arguments".into());}
+                    let mut args=stack.split_off(base);
+                    let message=args.pop().unwrap();
+                    let condition=args.pop().unwrap();
+                    stack.push(self.node("assert_op",&[("left",condition),("right",message)]));
+                    continue;
+                }
                 if name == "byte_slice" {
                     if stack.len() != base + 3 || arg_base != base + 2 {
                         return Err("invalid byte_slice AST arguments".into());
@@ -1099,6 +1109,15 @@ impl Parser<'_> {
                 self.expect(")")?;
                 self.literal(&format!("hex_{hex}"), "bytes_lit")
             }
+            "assert" if self.peek()=="(" => {
+                if self.audit==Some(true) {return Err("strict Bina frontend does not support assert yet".into());}
+                self.expect("(")?;
+                let condition=self.expr(0)?;
+                self.expect(",")?;
+                let message=self.expr(0)?;
+                self.expect(")")?;
+                self.node("assert_op",&[("left",condition),("right",message)])
+            }
             "byte_len" if self.peek() == "(" => {
                 self.expect("(")?;
                 let value = self.expr(0)?;
@@ -1443,6 +1462,7 @@ fn graph_from_tokens_audited_impl<'a>(
         ("type_ref", "RefType"),
         ("bytes_lit", "bytes"),
         ("byte_len_op", "byte_length"),
+        ("assert_op", "assert"),
         ("byte_at_op", "byte_at"),
         ("byte_concat_op", "byte_concat"),
         ("byte_push_op", "byte_push"),

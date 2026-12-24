@@ -49,6 +49,7 @@ fn op(o: Op) -> u8 {
         Op::BitXor => 18,
         Op::Shl => 19,
         Op::Shr => 20,
+        Op::Assert => 21,
 
     }
 }
@@ -57,7 +58,7 @@ fn op(o: Op) -> u8 {
 fn stable_compiled_operator_tags() {
     let tags = [Op::Add, Op::Sub, Op::Mul, Op::Eq, Op::Ne, Op::Lt, Op::Le,
         Op::Gt, Op::Ge, Op::And, Op::Or, Op::ByteAt, Op::ByteConcat,
-        Op::BytePush, Op::Div, Op::Rem, Op::BitAnd, Op::BitOr, Op::BitXor, Op::Shl, Op::Shr];
+        Op::BytePush, Op::Div, Op::Rem, Op::BitAnd, Op::BitOr, Op::BitXor, Op::Shl, Op::Shr, Op::Assert];
     for (expected, operator) in tags.into_iter().enumerate() {
         assert_eq!(op(operator), expected as u8);
     }
@@ -299,6 +300,7 @@ impl BinaWriter<'_, '_> {
                     Op::And => 14, Op::Or => 15, Op::ByteAt => 16, Op::ByteConcat => 17,
                     Op::BytePush => 18,
                     Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr => return Err("strict Bina record writer does not support bitwise operations yet".into()),
+                    Op::Assert => return Err("strict Bina record writer does not support assert yet".into()),
                     Op::Div | Op::Rem => return Err("strict Bina record writer does not support integer division/remainder yet".into()),
                 };
                 self.record(11,&[rule])?;
@@ -910,6 +912,7 @@ impl<'a> Reader<'a> {
                     18 => Op::BitXor,
                     19 => Op::Shl,
                     20 => Op::Shr,
+                    21 => Op::Assert,
 
 
                     _ => return Err("invalid IR operator".into()),
@@ -921,6 +924,7 @@ impl<'a> Reader<'a> {
                     Op::And | Op::Or => a.ty() == Ty::Bool && b.ty() == Ty::Bool,
                     Op::ByteAt | Op::BytePush => a.ty() == Ty::Bytes && b.ty() == Ty::Int,
                     Op::ByteConcat => a.ty() == Ty::Bytes && b.ty() == Ty::Bytes,
+                    Op::Assert => a.ty()==Ty::Bool && b.ty()==Ty::Bytes,
                     _ => a.ty() == Ty::Int && b.ty() == Ty::Int,
                 };
                 if !valid {
@@ -1138,6 +1142,19 @@ pub(super) fn relocate_expression(
 mod native_identity_tests {
     use super::*;
 
+    #[test]
+    fn checked_assertion_rejects_non_bool_or_non_bytes_operands() -> R<()> {
+        for (a,b) in [
+            (Val::Int(1),Val::Bytes(Bytes::new(b"message")?)),
+            (Val::Bool(true),Val::Int(1)),
+        ] {
+            let expr=Expr::Bin(Op::Assert,Box::new(Expr::Lit(a)),Box::new(Expr::Lit(b)));
+            let bytes=expression_bytes(&expr)?;
+            let mut reader=Reader{bytes:&bytes,pos:0,budget:MAX_EXPRS};
+            assert!(reader.expr(&mut BTreeMap::new(),&BTreeMap::new(),0).err().unwrap().contains("invalid IR operand types"));
+        }
+        Ok(())
+    }
     #[test]
     fn checked_array_fold_rejects_forged_import_and_unproven_source() -> R<()> {
         let src="fn main()->Int{let v=vec.new();let a=array.new(3,4);for x in a with sum:Int=0{next:sum+x}}";

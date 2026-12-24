@@ -1,0 +1,20 @@
+import io.read(n: Int) -> Bytes;
+import io.write(data: Bytes) -> Int;
+
+fn write_all(data: Bytes) -> Int {
+    while sent: Int = 0; sent < byte_len(data) {
+        let n: Int = io.write(byte_slice(data,sent,byte_len(data)));
+        let progressed: Bool = assert(n > 0, "write made no progress");
+        sent+n
+    }
+}
+
+fn main() -> Int {
+    let result: Int = while total: Int = 0; total >= 0 {
+        let data: Bytes = io.read(1024);
+        if byte_len(data) == 0 { 0-total-1 } else {
+            total+write_all(data)
+        }
+    };
+    0-result-1
+}

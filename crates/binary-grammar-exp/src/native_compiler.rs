@@ -70,18 +70,50 @@ fn installed_runner() -> R<PathBuf> {
     let parent = executable
         .parent()
         .ok_or("missing host executable directory")?;
-    let bin_dir = if parent.file_name().is_some_and(|name| name == "deps") {
-        parent.parent().ok_or("missing cargo binary directory")?
-    } else {
-        parent
-    };
-    let path = bin_dir.join("bina-native-runner");
+    let path = runner_directory(parent).join("bina-native-runner");
     if !path.is_file() {
         return Err(
             "native runner is missing; build/install bina and bina-native-runner together".into(),
         );
     }
     Ok(path)
+}
+
+// Cargo used deps/ for integration test executables, and newer Cargo may
+// place them under build/<crate>/<hash>/out/. Only recognize these layouts;
+// a normal installed executable still requires its sibling runner.
+fn runner_directory(parent: &Path) -> &Path {
+    if parent.file_name().is_some_and(|name| name == "deps") {
+        return parent.parent().unwrap_or(parent);
+    }
+    if parent.file_name().is_some_and(|name| name == "out") {
+        if let Some(hash) = parent.parent() {
+            if let Some(package) = hash.parent() {
+                if package.file_name().is_some_and(|name| name == "binary-grammar-exp") {
+                    if let Some(build) = package.parent() {
+                        if build.file_name().is_some_and(|name| name == "build") {
+                            return build.parent().unwrap_or(parent);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    parent
+}
+
+#[cfg(test)]
+#[test]
+fn runner_directory_matches_cargo_and_installed_layouts() {
+    for (actual, expected) in [
+        ("/install/bin", "/install/bin"),
+        ("/target/debug/deps", "/target/debug"),
+        ("/target/debug/build/binary-grammar-exp/abcd/out", "/target/debug"),
+        ("/install/out", "/install/out"),
+        ("/target/debug/build/other/abcd/out", "/target/debug/build/other/abcd/out"),
+    ] {
+        assert_eq!(runner_directory(Path::new(actual)), Path::new(expected));
+    }
 }
 
 fn ty_tag(t: Ty) -> u8 {

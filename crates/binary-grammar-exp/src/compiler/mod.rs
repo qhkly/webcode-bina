@@ -3,6 +3,7 @@
 mod bootstrap_lexer;
 mod diagnostic;
 pub use diagnostic::{check_source_diagnostic, SourceDiagnostic, SourceSpan};
+pub(crate) use diagnostic::check_host_source;
 mod compiled;
 mod direct;
 #[cfg(all(target_arch="aarch64",any(target_os="macos",target_os="linux")))]
@@ -22,7 +23,7 @@ type R<T> = Result<T, String>;
 
 /// Opaque checked program: only the validator can construct it.
 #[derive(Clone)]
-pub struct Program(ir::Executable);
+pub struct Program(ir::Executable, Option<std::sync::Arc<diagnostic::HostSource>>);
 impl Program {
     pub fn ty(&self) -> Ty {
         self.0.ty()
@@ -32,7 +33,12 @@ impl Program {
     }
     /// Execute with explicitly granted host imports. Ordinary run() remains pure.
     pub fn run_with_host(&self, capabilities: &mut dyn HostImports) -> R<Val> {
-        self.0.run_with_host(capabilities)
+        if let Some(source) = &self.1 {
+            let (result, fault) = self.0.run_with_host_fault(capabilities);
+            result.map_err(|message| source.format_runtime(&message, fault.as_ref()))
+        } else {
+            self.0.run_with_host(capabilities)
+        }
     }
     /// Measure the interpreter directly, without debugger snapshots or pauses.
     /// The instrumented run has its own one-million-expression budget.
@@ -271,13 +277,13 @@ pub fn check_source_with_bina_types_strict(
     let world = parse_graph(&graph)?;
     let mut lower = lower::Lower::new(&world)?;
     lower.use_type_policy(types)?;
-    let program = Program(lower.program()?);
+    let program = Program(lower.program()?, None);
     report.bina_result_types = lower.result_types;
     Ok((program, report, lower.type_checks))
 }
 
 pub fn check_world(world: &World) -> R<Program> {
-    Ok(Program(lower::Lower::new(world)?.program()?))
+    Ok(Program(lower::Lower::new(world)?.program()?, None))
 }
 pub fn check_source(source: &str) -> R<Program> {
     check_world(&parse_graph(&source_to_graph(source)?)?)
@@ -1086,7 +1092,7 @@ fn link_impl(
     let mut functions = BTreeMap::new();
     let mut main = None;
     let mut exports = BTreeMap::new();
-    for (instance, Program(mut p)) in programs {
+    for (instance, Program(mut p, _)) in programs {
         if leaves.contains(&instance){continue;}
         let mut map = ids.remove(&instance).ok_or("missing instance mapping")?;
         let local = map.clone();
@@ -1114,7 +1120,7 @@ fn link_impl(
         functions,
         exports,
         imports: native_imports,
-    }))
+    }, None))
 }
 
 /// Construct a closed checked unit containing only the functions reachable
@@ -1384,11 +1390,11 @@ pub(crate) fn arm64_emission_frame<'a>(
                 (compiled::decode(package)?,start)
             };
             let returns: Vec<_>=program.functions.values().map(|f| compiled::ty(f.body.ty())).collect();
-            let (_,_,count)=arm64_export_profile(&Program(program),name,true)?;
+            let (_,_,count)=arm64_export_profile(&Program(program, None),name,true)?;
             (count,native_body_windows(package,start,count+1,&|window|scan(window,2,&[]))?,returns)
         }else{
             let (program,ranges)=compiled::decode_with_body_ranges(package)?;
-            let (_,_,count)=arm64_export_profile(&Program(program),name,true)?;
+            let (_,_,count)=arm64_export_profile(&Program(program, None),name,true)?;
             (count,ranges,Vec::new())
         };
         let main = ranges.last().ok_or("missing ARM64 root body")?.clone();
@@ -1444,7 +1450,7 @@ pub(crate) fn arm64_emission_frame<'a>(
 pub(crate) fn emit_arm64_export_dispatch(package:&[u8],name:&str,general:bool,compiler_arena:bool,invoke:&mut dyn FnMut(&str,&[Val])->R<Val>)->R<Vec<u8>> {
     let (profile, windows, input) = if package.len() > 65_534 {
         let (program, ranges) = compiled::decode_with_body_ranges(package)?;
-        let profile = arm64_export_profile(&Program(program), name, general)?;
+        let profile = arm64_export_profile(&Program(program, None), name, general)?;
         let main = ranges.last().ok_or("missing ARM64 root body")?.clone();
         let header_end = ranges[0].start;
         let mut root = package[..header_end].to_vec();
@@ -1533,7 +1539,7 @@ pub(crate) fn emit_arm64_export_dispatch(package:&[u8],name:&str,general:bool,co
 }
 
 pub fn load_compiled_package(bytes: &[u8]) -> R<Program> {
-    Ok(Program(compiled::decode(bytes)?))
+    Ok(Program(compiled::decode(bytes)?, None))
 }
 
 #[cfg(test)]

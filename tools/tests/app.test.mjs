@@ -222,3 +222,49 @@ test('unmapped integer outcome remains an explicit success after a durable write
         ok(invoke('stock','tea'),{stock:1});
     } finally {rmSync(dir,{recursive:true,force:true});}
 });
+
+test('app runtime first-fault location and real call chain, with atomic rollback',()=>{
+    const dir=mkdtempSync(join(tmpdir(),'bina-app-fault-location-'));
+    try {
+        for (const f of files) writeFileSync(join(dir,f),readFileSync(join(fixture,f)));
+        const decl=join(dir,'mall.bapp'),store=join(dir,'data');
+        const sourcePath=join(dir,files[3]),original=readFileSync(sourcePath,'utf8');
+        const invoke=(...args)=>run('app',decl,store,...args);
+        ok(invoke('init'),{result:'initialized'});
+        const before=digest(store);
+        const faultExpression='refs.select(field,p,i)';
+        const late=original.replace('                1\n','                let missing:Ref=through(field,product,n);\n                1\n')+
+            '\nfn through(field:Ref,p:Ref,i:Int)->Ref { late(field,p,i) }\n'+
+            'fn late(field:Ref,p:Ref,i:Int)->Ref { let label:Bytes="茶😀"; '+faultExpression+' }\n';
+        assert.notEqual(late,original);
+        writeFileSync(sourcePath,late);
+        const checked=run('check-json',sourcePath);
+        assert.equal(checked.status,0,checked.stderr);
+        assert.equal(JSON.parse(checked.stdout).unresolved_imports,8);
+        const offset=late.indexOf(faultExpression),beforeFault=late.slice(0,offset).split('\n');
+        const line=beforeFault.length,col=Array.from(beforeFault.at(-1)).length+1;
+        const end=col+Array.from(faultExpression).length;
+        const failed=invoke('reserve','tea','req-a');
+        fails(failed,/query ordinal out of range/);
+        assert(failed.stderr.includes(`reference-mall-reserve.bina:${line}:${col}: runtime: query ordinal out of range`),failed.stderr);
+        assert(failed.stderr.includes(`call chain: main -> through -> late; span ${line}:${col}-${line}:${end}`),failed.stderr);
+        assert.equal(digest(store),before);
+        ok(invoke('stock','tea'),{stock:2});
+        ok(invoke('orders'),{orders:0});
+        // Compile-time location and ungranted import are distinct failure modes.
+        writeFileSync(sourcePath,'fn main()->Int {\n    let n:Int=true;\n    n\n}\n');
+        const invalid=invoke('reserve','tea','req-a');
+        fails(invalid,/reference-mall-reserve\.bina:2:15: type: type error: variable initializer/);
+        assert(!invalid.stderr.includes('call chain:'),invalid.stderr);
+        writeFileSync(sourcePath,'import nope.value()->Int;\nfn main()->Int {nope.value()}\n');
+        const denied=invoke('reserve','tea','req-a');
+        fails(denied,/ungranted host import nope\.value/);
+        assert(denied.stderr.includes('source span unavailable'),denied.stderr);
+        assert(!/reference-mall-reserve\.bina:\d+:\d+/.test(denied.stderr),denied.stderr);
+        assert.equal(digest(store),before);
+        writeFileSync(sourcePath,original);
+        ok(invoke('reserve','tea','req-a'),{result:'created'});
+        ok(invoke('stock','tea'),{stock:1});
+        ok(invoke('orders'),{orders:1});
+    } finally {rmSync(dir,{recursive:true,force:true});}
+});

@@ -140,7 +140,7 @@ authorization, declaration binding, exact persisted relationships and
 a second unrelated tiny graph schema. This is one concrete example, not
 a general productivity ranking.
 
-The new generic adapter itself is approximately 452 nonblank/non-comment
+At the declaration milestone f2290c2, the new generic adapter itself was approximately 452 nonblank/non-comment
 Rust lines plus the CLI/module registration, counted as **one-time reusable
 host/runtime implementation**, not omitted as if no Rust exists. Engines
 and adapter implementation cost are distinct from the 71 per-example lines.
@@ -151,3 +151,7 @@ measurements have been made.
 Next assess this entry in AI Studio's normal IDE path before widening the
 declaration syntax; use the same checks, a fresh local store and explicit
 reverification of authorization.
+
+For a failing Bina operation, the [runtime source diagnostic](SOURCE-DIAGNOSTICS.md#runtime-diagnostics-for-a-declared-local-app)
+now locates the actual failing expression and call chain on stderr when
+available. Normal JSON results, explicit grants, and rollback remain the same.

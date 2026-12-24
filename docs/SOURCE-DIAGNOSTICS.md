@@ -83,3 +83,55 @@ unknown call, unexpected EOF, type error in an initializer or nested
 expression, and unknown/no location. The Node test exercises the actual
 CLI help, old check/run, valid/invalid JSON, Unicode file path and hosted
 local check. No change to the persisted program or storage format is needed.
+
+## Runtime diagnostics for a declared local app
+
+The pure interpreter's existing [debugger](DEBUGGER.md) can suspend real
+frames and locate graph nodes, but cannot execute a declared app's unresolved
+host imports. A valid `check-json` result does not validate an operation's
+runtime inputs or grant decisions. The local `bina app` entry now reports
+its first actual failing source expression and call chain when available,
+using the same checked graph node identities and the interpreter's original
+fault observer. For example, a test-only mall program stages both reserve
+and create, then calls a helper whose selection exceeds the actual collection:
+
+```text
+bina: app reserve: /path/reference-mall-reserve.bina:36:39: runtime: query ordinal out of range [call chain: main -> late; span 36:39-36:61]
+```
+
+Here the half-open span identifies exactly `refs.select(field,p,i)` in
+the helper's actual source (1-based Unicode scalar lines and columns,
+as with `check-json`). The call chain contains real entered function
+frames before unwinding, from main to the failing function. It does not
+include variable values or speculative steps. A compile failure reports
+a source location when available, as in `check-json`; a rejected host
+import can fail before any expression is evaluated and explicitly reports
+`source span unavailable`. Declaration, input, scope preparation, IO or
+commit failures that do not correspond to an executed expression do not
+invent source locations. A missing expression map similarly remains unknown.
+
+The app's successful stdout remains its existing JSON result; failures
+retain nonzero exit and diagnostic stderr without success JSON. The runtime
+location format is currently **human-readable stderr**, not a new
+machine-readable diagnostic protocol; `check-json` is unchanged. There is
+no interactive hosted debugger or replay. A fault-only observer records
+function identities, not lexical-binding snapshots. Both ordinary and
+fault-traced host invocation share the identical import authorization,
+fuel and evaluator path; the staged transaction is never executed a second
+time for diagnosis, and its original error rollback is preserved. The
+source map is transient for the source actually checked; it is not saved
+into program packages, graph state or executable formats.
+
+```sh
+cargo build --locked -p binary-grammar-exp --bin bina --example native_mall
+node --test tools/tests/app.test.mjs tools/tests/source-diagnostic.test.mjs examples/mall-comparison/compare.test.mjs
+cargo test --locked -p binary-grammar-exp --test binaryc_cli
+```
+
+Tests inject a real failure after both stock and order creation were staged,
+verify the exact helper expression span with Unicode text and nested
+caller frames, assert that the store's complete file digest is unchanged,
+then restore the program and confirm a successful reservation. They also
+check a located type failure, a pre-invocation ungranted import without a
+fabricated location, existing read-only/write-budget behavior, the original
+14-step mall workflow, and the existing interactive debugger protocol.

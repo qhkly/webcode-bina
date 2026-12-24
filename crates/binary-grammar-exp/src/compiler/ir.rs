@@ -127,10 +127,12 @@ pub struct DebugFault {
     pub function: Option<NodeId>,
     pub depth: usize,
     pub message: String,
+    /// Function identities from the entry frame to the first failing expression.
+    pub stack: Vec<Option<NodeId>>,
 }
 pub type DebugHook<'a> = dyn for<'e> FnMut(DebugEvent<'e>) -> R<()> + 'a;
 struct DebugContext<'a> {
-    hook: &'a mut DebugHook<'a>,
+    hook: Option<&'a mut DebugHook<'a>>,
     frames: Vec<DebugFrame>,
     sequence: u64,
     entry: bool,
@@ -156,6 +158,7 @@ impl DebugContext<'_> {
         node: Option<NodeId>,
         fuel: usize,
     ) -> R<()> {
+        if self.hook.is_none() { return Ok(()); }
         if self.sequence >= 100_000 {
             return Err("debug expression budget exceeded".into());
         }
@@ -166,7 +169,7 @@ impl DebugContext<'_> {
             .bindings
             .clone_from(env);
         let entry = std::mem::take(&mut self.entry);
-        let result = (self.hook)(DebugEvent {
+        let result = (self.hook.as_mut().expect("interactive hook"))(DebugEvent {
             sequence: self.sequence,
             entry,
             expression,
@@ -336,6 +339,7 @@ impl Expr {
                         function: observer.frames.last().and_then(|f| f.function),
                         depth: observer.frames.len(),
                         message: message.clone(),
+                        stack: observer.frames.iter().map(|frame| frame.function).collect(),
                     });
                 }
             }
@@ -400,12 +404,9 @@ impl Expr {
                 if let Some(observer) = debug {
                     // Capture the caller after argument evaluation (which may
                     // have entered nested calls), before suspending it.
-                    observer
-                        .frames
-                        .last_mut()
-                        .ok_or("missing caller frame")?
-                        .bindings
-                        .clone_from(env);
+                    if observer.hook.is_some() {
+                        observer.frames.last_mut().ok_or("missing caller frame")?.bindings.clone_from(env);
+                    }
                     observer.enter(*id);
                 }
                 if let Some(stats) = profile {
@@ -696,14 +697,35 @@ impl Executable {
         )
     }
     pub fn run_with_host(&self, capabilities: &mut dyn HostImports) -> R<Val> {
+        self.run_with_host_observer(capabilities, &mut None)
+    }
+    fn run_with_host_observer(
+        &self, capabilities: &mut dyn HostImports, debug: &mut Option<DebugContext<'_>>,
+    ) -> R<Val> {
         for import in self.imports.values() {
             if !capabilities.supports(import) {
                 return Err(format!("ungranted host import {}.{}", import.alias, import.name));
             }
         }
         let mut fuel = MAX_CALLS;
-        self.main.eval(&mut BTreeMap::new(), &self.functions, 0, &mut fuel,
-            &mut None, &mut None, &mut Some(HostContext { imports: &self.imports, capabilities }))
+        self.main.eval(
+            &mut BTreeMap::new(), &self.functions, 0, &mut fuel,
+            debug, &mut None,
+            &mut Some(HostContext { imports: &self.imports, capabilities }),
+        )
+    }
+    /// Same checked host invocation; only the first fault and stack are kept.
+    /// No variable snapshots, pauses, replay or extra evaluation are performed.
+    pub(super) fn run_with_host_fault(
+        &self, capabilities: &mut dyn HostImports,
+    ) -> (R<Val>, Option<DebugFault>) {
+        let mut debug = Some(DebugContext {
+            hook: None,
+            frames: vec![DebugFrame { function: None, bindings: BTreeMap::new() }],
+            sequence: 0, entry: true, fault: None, hook_failed: false,
+        });
+        let result = self.run_with_host_observer(capabilities, &mut debug);
+        (result, debug.and_then(|d| d.fault))
     }
     pub fn profile_run(&self) -> (R<Val>, ExecutionStats) {
         if !self.imports.is_empty() {
@@ -737,7 +759,7 @@ impl Executable {
         }
         let mut fuel = MAX_CALLS;
         let mut debug = Some(DebugContext {
-            hook,
+            hook: Some(hook),
             frames: vec![DebugFrame {
                 function: None,
                 bindings: BTreeMap::new(),

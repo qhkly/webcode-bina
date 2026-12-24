@@ -63,18 +63,108 @@ impl SourceDiagnostic {
 /// source tokens to the actual file-local WML identities. The compiler and its
 /// checked graph are unchanged; no alternate type checker or persisted format.
 pub fn check_source_diagnostic(source: &str) -> Result<Program, SourceDiagnostic> {
+    check_located(source, None)
+}
+
+/// App-only source context: the graph still owns executable identity and the
+/// map is discarded on package serialization/linking.
+pub(crate) fn check_host_source(source: &str, file: &str) -> Result<Program, SourceDiagnostic> {
+    check_located(source, Some(file))
+}
+
+#[derive(Clone)]
+pub(super) struct HostSource {
+    file: String,
+    source: String,
+    locations: std::collections::BTreeMap<binary_core::NodeId, (usize, usize)>,
+    names: std::collections::BTreeMap<binary_core::NodeId, String>,
+}
+impl HostSource {
+    pub(super) fn format_runtime(
+        &self,
+        message: &str,
+        fault: Option<&super::DebugFault>,
+    ) -> String {
+        let Some(fault) = fault else {
+            return format!(
+                "{}: host invocation: {message} (source span unavailable)",
+                self.file
+            );
+        };
+        let chain = fault
+            .stack
+            .iter()
+            .map(|frame| match frame {
+                None => "main".to_string(),
+                Some(id) => self
+                    .names
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| format!("<function #{}>", id.0)),
+            })
+            .collect::<Vec<_>>()
+            .join(" -> ");
+        let span = self
+            .locations
+            .get(&fault.node)
+            .and_then(|&(start, end)| SourceSpan::from_bytes(&self.source, start, end));
+        match span {
+            Some(span) => format!(
+                "{}:{}:{}: runtime: {message} [call chain: {chain}; span {}:{}-{}:{}]",
+                self.file,
+                span.start_line,
+                span.start_column,
+                span.start_line,
+                span.start_column,
+                span.end_line,
+                span.end_column
+            ),
+            None => format!(
+                "{}: runtime: {message} [call chain: {chain}; source span unavailable]",
+                self.file
+            ),
+        }
+    }
+}
+
+fn check_located(source: &str, file: Option<&str>) -> Result<Program, SourceDiagnostic> {
     let (graph, locations) = surface::graph_diagnostic(source)?;
     let compiled = crate::wml::compile(&graph)
         .map_err(|e| SourceDiagnostic::new("graph", format!("{e:?}"), None))?;
     let mut lower = Lower::new(&compiled.world)
         .map_err(|message| SourceDiagnostic::new("graph", message, None))?;
+    let source_map = || -> std::collections::BTreeMap<_, _> {
+        locations
+            .into_iter()
+            .filter_map(|(id, range)| compiled.node(&id).map(|node| (node, range)))
+            .collect()
+    };
     match lower.program() {
-        Ok(program) => Ok(Program(program)),
+        Ok(program) => {
+            let context = file.map(|file| {
+                let names = program
+                    .debug_functions()
+                    .into_iter()
+                    .filter_map(|id| {
+                        compiled
+                            .world
+                            .symbols
+                            .label_of(id)
+                            .and_then(|label| label.strip_prefix("function:"))
+                            .map(|name| (id, name.to_string()))
+                    })
+                    .collect();
+                std::sync::Arc::new(HostSource {
+                    file: file.to_string(),
+                    source: source.to_string(),
+                    locations: source_map(),
+                    names,
+                })
+            });
+            Ok(Program(program, context))
+        }
         Err(message) => {
-            let by_node: std::collections::BTreeMap<_, _> = locations
-                .into_iter()
-                .filter_map(|(id, range)| compiled.node(&id).map(|node| (node, range)))
-                .collect();
+            let by_node = source_map();
             let span = lower.error_nodes.iter().find_map(|node| {
                 let &(start, end) = by_node.get(node)?;
                 SourceSpan::from_bytes(source, start, end)

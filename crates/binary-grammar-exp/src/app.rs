@@ -402,7 +402,18 @@ impl App {
             return Err("app source outside declaration directory".into());
         }
         let source = read_bounded(&file, compiler::MAX_SOURCE_BYTES)?;
-        let program = compiler::check_source(&source)?;
+        let file_label = file.to_string_lossy();
+        let program =
+            compiler::check_host_source(&source, &file_label).map_err(|diag| match diag.span {
+                Some(span) => format!(
+                    "{file_label}:{}:{}: {}: {}",
+                    span.start_line, span.start_column, diag.phase, diag.message
+                ),
+                None => format!(
+                    "{file_label}: {}: {} (source span unavailable)",
+                    diag.phase, diag.message
+                ),
+            })?;
         if program.ty() != Ty::Int {
             return Err("app operation must return Int".into());
         }
@@ -415,12 +426,14 @@ impl App {
             run_typed_collection_creation(
                 &program, store, revision, vocabulary, &extra, &scopes, create, 16384, 4096,
                 op.writes,
-            )?
+            )
+            .map_err(|message| format!("app {operation}: {message}"))?
             .value
         } else {
             run_typed_collections_references(
                 &program, store, revision, vocabulary, &extra, &scopes, 16384, 4096, op.writes,
-            )?
+            )
+            .map_err(|message| format!("app {operation}: {message}"))?
             .0
         };
         let Val::Int(n) = value else {

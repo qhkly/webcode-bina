@@ -72,7 +72,7 @@ fn complete_graphs_and_diagnostics_match_with_bina_predicates() {
         "fn main() -> Bool { 1 <= 2 && 3 != 4 || false }",
         "fn main() -> Int { 42 } extra",
         "fn main() -> Int { @ }",
-        "fn main() -> Int { ^ }",
+        "fn main() -> Int { @ }",
         "fn main() -> Int { 42",
         "fn main() -> Int { 未 }",
         "fn main() -> Int {\u{3000}42 }",

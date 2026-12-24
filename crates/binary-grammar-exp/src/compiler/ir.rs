@@ -109,6 +109,11 @@ pub(super) enum Op {
     BytePush,
     Div,
     Rem,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
 }
 /// A suspended interpreter frame. Function and binding IDs belong to the
 /// checked graph snapshot, not to memory addresses or machine instructions.
@@ -653,7 +658,10 @@ impl Expr {
                     return Err("expected Int".into());
                 };
                 if matches!(op,Op::Div | Op::Rem) && b==0 {return Err("integer division by zero".into());}
+                if matches!(op, Op::Shl | Op::Shr) && !(0..64).contains(&b) {return Err("invalid shift count".into());}
                 let n = match op {
+                    Op::BitAnd => Some(a & b), Op::BitOr => Some(a | b), Op::BitXor => Some(a ^ b),
+                    Op::Shl => Some(a.wrapping_shl(b as u32)), Op::Shr => Some(a.wrapping_shr(b as u32)),
                     Op::Div => a.checked_div(b),
                     Op::Rem => a.checked_rem(b),
                     Op::Add => a.checked_add(b),
@@ -738,6 +746,8 @@ impl Expr {
                 };
                 format!("({} {symbol} {})", a.rust_for(native), b.rust_for(native))
             }
+            Self::Bin(op @ (Op::BitAnd | Op::BitOr | Op::BitXor), a, b) => format!("({} {} {})", a.rust_for(native), match op {Op::BitAnd=>"&",Op::BitOr=>"|",_=>"^"},b.rust_for(native)),
+            Self::Bin(op @ (Op::Shl | Op::Shr), a, b) => format!("{{let left={};let right={};if !(0..64).contains(&right){{panic!(\"invalid shift count\");}}left.{}(right as u32)}}",a.rust_for(native),b.rust_for(native),if matches!(op,Op::Shl){"wrapping_shl"}else{"wrapping_shr"}),
             Self::Bin(op @ (Op::Div | Op::Rem), a, b) => format!(
                 "{{let left={};let right={};if right==0{{panic!(\"integer division by zero\");}}left.{}(right).expect(\"integer overflow\")}}",
                 a.rust_for(native),b.rust_for(native),
@@ -976,6 +986,19 @@ impl Executable {
         fn uses(expr:&Expr)->bool {
             match expr {
                 Expr::Bin(Op::Div|Op::Rem,_,_) => true,
+                Expr::Located(_,a)|Expr::ByteLen(a)=>uses(a),
+                Expr::Let(_,a,b)|Expr::Bin(_,a,b)=>uses(a)||uses(b),
+                Expr::If(a,b,c)|Expr::While(_,a,b,c)|Expr::ByteSlice(a,b,c)|Expr::ArrayFold(_,a,b,c)=>uses(a)||uses(b)||uses(c),
+                Expr::Call(_,_,args)=>args.iter().any(uses),
+                Expr::Lit(_)|Expr::Ref(..)=>false,
+            }
+        }
+        uses(&self.main)||self.functions.values().any(|f|uses(&f.body))
+    }
+    pub(super) fn contains_bitwise(&self) -> bool {
+        fn uses(expr:&Expr)->bool {
+            match expr {
+                Expr::Bin(Op::BitAnd|Op::BitOr|Op::BitXor|Op::Shl|Op::Shr,_,_) => true,
                 Expr::Located(_,a)|Expr::ByteLen(a)=>uses(a),
                 Expr::Let(_,a,b)|Expr::Bin(_,a,b)=>uses(a)||uses(b),
                 Expr::If(a,b,c)|Expr::While(_,a,b,c)|Expr::ByteSlice(a,b,c)|Expr::ArrayFold(_,a,b,c)=>uses(a)||uses(b)||uses(c),

@@ -44,6 +44,12 @@ fn op(o: Op) -> u8 {
         Op::BytePush => 13,
         Op::Div => 14,
         Op::Rem => 15,
+        Op::BitAnd => 16,
+        Op::BitOr => 17,
+        Op::BitXor => 18,
+        Op::Shl => 19,
+        Op::Shr => 20,
+
     }
 }
 #[cfg(test)]
@@ -51,7 +57,7 @@ fn op(o: Op) -> u8 {
 fn stable_compiled_operator_tags() {
     let tags = [Op::Add, Op::Sub, Op::Mul, Op::Eq, Op::Ne, Op::Lt, Op::Le,
         Op::Gt, Op::Ge, Op::And, Op::Or, Op::ByteAt, Op::ByteConcat,
-        Op::BytePush, Op::Div, Op::Rem];
+        Op::BytePush, Op::Div, Op::Rem, Op::BitAnd, Op::BitOr, Op::BitXor, Op::Shl, Op::Shr];
     for (expected, operator) in tags.into_iter().enumerate() {
         assert_eq!(op(operator), expected as u8);
     }
@@ -292,6 +298,7 @@ impl BinaWriter<'_, '_> {
                     Op::Lt => 10, Op::Le => 11, Op::Gt => 12, Op::Ge => 13,
                     Op::And => 14, Op::Or => 15, Op::ByteAt => 16, Op::ByteConcat => 17,
                     Op::BytePush => 18,
+                    Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr => return Err("strict Bina record writer does not support bitwise operations yet".into()),
                     Op::Div | Op::Rem => return Err("strict Bina record writer does not support integer division/remainder yet".into()),
                 };
                 self.record(11,&[rule])?;
@@ -898,6 +905,12 @@ impl<'a> Reader<'a> {
                     13 => Op::BytePush,
                     14 => Op::Div,
                     15 => Op::Rem,
+                    16 => Op::BitAnd,
+                    17 => Op::BitOr,
+                    18 => Op::BitXor,
+                    19 => Op::Shl,
+                    20 => Op::Shr,
+
 
                     _ => return Err("invalid IR operator".into()),
                 };

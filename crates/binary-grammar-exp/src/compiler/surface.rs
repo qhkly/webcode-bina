@@ -112,17 +112,23 @@ impl Parser<'_> {
         Ok(Some(match token {
             "||" => (1, "or"),
             "&&" => (2, "and"),
-            "==" => (3, "eq"),
-            "!=" => (3, "ne"),
-            "<" => (4, "lt"),
-            "<=" => (4, "le"),
-            ">" => (4, "gt"),
-            ">=" => (4, "ge"),
-            "+" => (5, "add"),
-            "-" => (5, "sub"),
-            "*" => (6, "mul"),
-            "/" => (6, "div"),
-            "%" => (6, "rem"),
+            "==" => (6, "eq"),
+            "!=" => (6, "ne"),
+            "<" => (7, "lt"),
+            "<=" => (7, "le"),
+            ">" => (7, "gt"),
+            ">=" => (7, "ge"),
+            "+" => (9, "add"),
+            "-" => (9, "sub"),
+            "*" => (10, "mul"),
+            "/" => (10, "div"),
+            "%" => (10, "rem"),
+            "&" => (5, "bit_and"),
+            "|" => (3, "bit_or"),
+            "^" => (4, "bit_xor"),
+            "<<" => (8, "shl"),
+            ">>" => (8, "shr"),
+
             _ => return Ok(None),
         }))
     }
@@ -1048,17 +1054,22 @@ impl Parser<'_> {
                 let parsed = v.parse::<i64>().map_err(|_| "expected signed i64")?;
                 self.literal(&parsed.to_string(), "int")
             }
-            "-" | "!" if matches!(self.peek(), "" | ")" | "}" | ";" | ",") => {
+            "-" | "!" | "~" if matches!(self.peek(), "" | ")" | "}" | ";" | ",") => {
                 self.mark_last_token();
                 return Err(format!("expected operand after {t}"));
             }
             "-" => {
                 let zero = self.literal("0", "int");
-                let operand = self.expr(7)?;
+                let operand = self.expr(11)?;
                 self.node("sub", &[("left", zero), ("right", operand)])
             }
+            "~" => {
+                let operand = self.expr(11)?;
+                let all = self.literal("-1", "int");
+                self.node("bit_xor", &[("left", operand), ("right", all)])
+            }
             "!" => {
-                let operand = self.expr(7)?;
+                let operand = self.expr(11)?;
                 let no = self.literal("false", "bool");
                 self.node("eq", &[("left", operand), ("right", no)])
             }
@@ -1159,9 +1170,10 @@ fn reference_predicate(name: &str, a: char, b: Option<char>) -> R<bool> {
     Ok(match name {
         "word" => a.is_ascii_alphanumeric() || a == '_',
         "whitespace" => a.is_whitespace(),
-        "single" => "(){}+-*/%!:=;,<>.".contains(a),
+        "single" => "(){}+-*/%!:=;,<>.&|^~".contains(a),
         "pair" => b.is_some_and(|b| {
             (matches!(a, '=' | '!' | '<' | '>') && b == '=')
+                || (matches!(a, '<' | '>') && a == b)
                 || (a == '-' && b == '>')
                 || (matches!(a, '&' | '|') && a == b)
         }),
@@ -1419,6 +1431,12 @@ fn graph_from_tokens_audited_impl<'a>(
         ("byte_push_op", "byte_push"),
         ("div", "div"),
         ("rem", "rem"),
+        ("bit_and", "bit_and"),
+        ("bit_or", "bit_or"),
+        ("bit_xor", "bit_xor"),
+        ("shl", "shl"),
+        ("shr", "shr"),
+
     ] {
         if p.facts.iter().any(|f| f.ends_with(&format!(" {id}"))) {
             out.push_str(&format!("node {id} label \"{label}\"\n"));

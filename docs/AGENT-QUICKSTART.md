@@ -222,3 +222,5 @@ machine-readable docs and reproducible original examples may help
 permitted users and agents discover the language; no index, crawler or
 training inclusion is promised. This package does not submit any source
 or dataset to an external service.
+
+For measured local independent coding results and their limitations, see [agent evaluation](AGENT-EVALUATION.md).

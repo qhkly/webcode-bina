@@ -111,3 +111,5 @@ authentication credentials. No runtime performance or fewer-token claim
 is measured. A comparable SQL/ORM solution must satisfy the identical
 request, read/write, atomic rollback and restart semantics before
 comparison.
+
+For a conventional implementation of the same contract and a full code-cost comparison, see [Mall comparison](MALL-COMPARISON.md).

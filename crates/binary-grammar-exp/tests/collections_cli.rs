@@ -720,3 +720,40 @@ fn local_text_prelude_and_checked_package_equivalence() {
     assert!(check_source("fn main()->Int{utf8.read_file()}").is_err());
     assert!(check_source("fn main()->Int{int.parse(2)}").is_err());
 }
+
+#[test]
+fn typed_bytes_containers_source_and_checked_package() {
+    let t=Temp::new();
+    let compile=|name:&str,code:&str| {
+        let src=t.0.join(format!("{name}.bina"));
+        let net=t.0.join(format!("{name}.bnet"));
+        let pkg=t.0.join(format!("{name}.bpk"));
+        fs::write(&src,code).unwrap();
+        for args in [["store-file",src.to_str().unwrap(),net.to_str().unwrap()],
+          ["package-compile-ir",net.to_str().unwrap(),pkg.to_str().unwrap()]] {
+            let out=cli(&args);assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));
+        }
+        (src,pkg)
+    };
+    let (s,p)=compile("words",include_str!("../../../examples/collections/bytes_containers.bina"));
+    ok(cli(&["run",s.to_str().unwrap()]),"true");
+    ok(cli(&["run",p.to_str().unwrap()]),"true");
+    let pkg=fs::read(&p).unwrap();
+    for _ in 0..2 {assert_eq!(binary_grammar_exp::collections::run_compiled(&pkg,false).unwrap(),Val::Bool(true));}
+    let exe=t.0.join("not-native-bytes-container");
+    assert!(!cli(&["build",s.to_str().unwrap(),exe.to_str().unwrap()]).status.success()&&!exe.exists());
+    for (n,code,expected) in [
+        ("empty-pop","fn main()->Bytes{vec_bytes.pop(vec_bytes.new())}","pop from empty Bytes vector"),
+        ("missing-key","fn main()->Int{hashmap_bytes_int.get(hashmap_bytes_int.new(),\"x\")}","map key not found"),
+        ("index","fn main()->Bytes{vec_bytes.get(vec_bytes.new(),-1)}","Bytes vector index out of bounds"),
+        ("wrong-kind","fn main()->Int{vec.len(vec_bytes.new())}","local container handle type mismatch"),
+        ("mixed","import io.read(n:Int)->Bytes;fn main()->Int{vec_bytes.len(vec_bytes.new())}","unresolved package imports"),
+        ("wrong-signature","import vec_bytes.push(v:Ref,x:Int)->Bool;fn main()->Bool{vec_bytes.push(vec_bytes.new(),1)}","unresolved package imports"),
+        ("ref-escape","fn main()->Ref{hashmap_bytes_int.new()}","handles cannot escape"),
+        ("retained","fn expand(b:Bytes,n:Int)->Bytes{if n==0{b}else{expand(byte_concat(b,b),n-1)}} fn main()->Bool{let v=vec_bytes.new();let b:Bytes=expand(\"a\",16);let n:Int=while i:Int=0;i<64{let ok:Bool=vec_bytes.push(v,b);i+1};hashmap_bytes_int.set(hashmap_bytes_int.new(),\"b\",n)}","local retained Bytes limit exceeded"),
+    ]{
+        let (s,p)=compile(n,code);
+        err(cli(&["run",s.to_str().unwrap()]),expected);err(cli(&["run",p.to_str().unwrap()]),expected);
+    }
+    assert!(check_source("fn main()->Bool{vec_bytes.push(vec_bytes.new(),1)}").is_err());
+}

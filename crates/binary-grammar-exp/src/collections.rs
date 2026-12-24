@@ -5,6 +5,7 @@ use binary_core::NodeId;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 mod text;
+mod typed_bytes;
 
 const MAX_CONTAINERS: usize = 64;
 const MAX_ELEMENTS: usize = 65_536; // combined live entries, one per collection item
@@ -13,6 +14,8 @@ type R<T> = Result<T, String>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Vec,
+    VecBytes,
+    HashMapBytesInt,
     Array,
     HashMap,
     TreeMap,
@@ -25,6 +28,8 @@ impl Kind {
     fn alias(a: &str) -> Option<Self> {
         Some(match a {
             "vec" => Self::Vec,
+            "vec_bytes" => Self::VecBytes,
+            "hashmap_bytes_int" => Self::HashMapBytesInt,
             "array" => Self::Array,
             "hashmap" => Self::HashMap,
             "treemap" => Self::TreeMap,
@@ -61,6 +66,8 @@ impl Kind {
         Ok(match self {
             Self::Array => return Err("invalid array constructor".into()),
             Self::Vec => Container::Vec(Vec::new()),
+            Self::VecBytes => Container::VecBytes(Vec::new()),
+            Self::HashMapBytesInt => Container::HashMapBytesInt(typed_bytes::Map::default()),
             Self::HashMap => Container::HashMap(HashMap::new()),
             Self::TreeMap => Container::TreeMap(BTreeMap::new()),
             Self::HashSet => Container::HashSet(HashSet::new()),
@@ -79,6 +86,13 @@ impl Kind {
             (_, "new") => (&[][..], Ref),
             (Self::Array | Self::Vec, "get") => (&[Ref, Int][..], Int),
             (Self::Array | Self::Vec, "set") => (&[Ref, Int, Int][..], Bool),
+            (Self::VecBytes, "get") => (&[Ref, Int][..], Ty::Bytes),
+            (Self::VecBytes, "set") => (&[Ref, Int, Ty::Bytes][..], Bool),
+            (Self::VecBytes, "push") => (&[Ref, Ty::Bytes][..], Bool),
+            (Self::VecBytes, "pop") => (&[Ref][..], Ty::Bytes),
+            (Self::HashMapBytesInt, "contains" | "remove") => (&[Ref, Ty::Bytes][..], Bool),
+            (Self::HashMapBytesInt, "get") => (&[Ref, Ty::Bytes][..], Int),
+            (Self::HashMapBytesInt, "set") => (&[Ref, Ty::Bytes, Int][..], Bool),
             (Self::Vec, "push") => (&[Ref, Int][..], Bool),
             (Self::Vec, "pop") => (&[Ref][..], Int),
             (Self::HashMap | Self::TreeMap, "contains" | "remove") => (&[Ref, Int][..], Bool),
@@ -130,6 +144,8 @@ pub(crate) fn standard_import(qualified: &str) -> Option<Import> {
 
 enum Container {
     Vec(Vec<i64>),
+    VecBytes(Vec<crate::compiler::Bytes>),
+    HashMapBytesInt(typed_bytes::Map),
     Array(Box<[i64]>),
     HashMap(HashMap<i64, i64>),
     TreeMap(BTreeMap<i64, i64>),
@@ -142,6 +158,8 @@ impl Container {
     fn kind(&self) -> Kind {
         match self {
             Self::Vec(_) => Kind::Vec,
+            Self::VecBytes(_) => Kind::VecBytes,
+            Self::HashMapBytesInt(_) => Kind::HashMapBytesInt,
             Self::Array(_) => Kind::Array,
             Self::HashMap(_) => Kind::HashMap,
             Self::TreeMap(_) => Kind::TreeMap,
@@ -154,6 +172,8 @@ impl Container {
     fn len(&self) -> usize {
         match self {
             Self::Vec(v) => v.len(),
+            Self::VecBytes(v) => v.len(),
+            Self::HashMapBytesInt(v) => v.len(),
             Self::Array(v) => v.len(),
             Self::HashMap(v) => v.len(),
             Self::TreeMap(v) => v.len(),
@@ -230,6 +250,7 @@ impl Container {
                 }
                 _ => Err("invalid array operation".into()),
             },
+            Self::VecBytes(_) | Self::HashMapBytesInt(_) => Err("Bytes containers require local budget".into()),
             Self::Vec(v) => match (name, args) {
                 ("get", [Val::Int(n)]) => v
                     .get(Self::position(*n)?)
@@ -312,6 +333,7 @@ impl Container {
 
 #[derive(Default)]
 pub(crate) struct Arena {
+    byte_budget: typed_bytes::Budget,
     text: text::TextWork,
     containers: Vec<Container>,
     elements: usize,
@@ -375,7 +397,12 @@ impl HostImports for Arena {
             return Err("cannot resize Vec during iteration".into());
         }
         let before = c.len();
-        let result = c.invoke(&import.name, rest, self.elements < MAX_ELEMENTS)?;
+        let available=self.elements < MAX_ELEMENTS;
+        let result=match c {
+            Container::VecBytes(v)=>typed_bytes::vec_invoke(v,&import.name,rest,available,&mut self.byte_budget),
+            Container::HashMapBytesInt(v)=>v.invoke(&import.name,rest,available,&mut self.byte_budget),
+            _=>c.invoke(&import.name,rest,available),
+        }?;
         self.elements = self.elements - before + c.len();
         Ok(result)
     }

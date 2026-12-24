@@ -472,3 +472,78 @@ these ordered operations.
 
 See `examples/collections/guards.bina`, which runs the same on source and
 checked IR packages.
+
+### Typed Bytes collections
+
+These two explicit aliases complement, rather than change, the existing
+Int collection APIs. They use the same ordinary frontend prelude and
+exact typed imports. They are not generic type syntax or a String type.
+
+| Alias | Exact operations |
+|---|---|
+| vec_bytes | new()->Ref; len(v:Ref)->Int; get(v:Ref,index:Int)->Bytes; set(v:Ref,index:Int,value:Bytes)->Bool; push(v:Ref,value:Bytes)->Bool; pop(v:Ref)->Bytes |
+| hashmap_bytes_int | new()->Ref; len(m:Ref)->Int; contains(m:Ref,key:Bytes)->Bool; get(m:Ref,key:Bytes)->Int; set(m:Ref,key:Bytes,value:Int)->Bool; remove(m:Ref,key:Bytes)->Bool |
+
+Example: `examples/collections/bytes_containers.bina` builds a list of
+Chinese words, an emoji, empty Bytes and non-UTF8 bytes; counts occurrences,
+including equal contents from different allocations; and checks updates,
+lookup and removal. Run it as ordinary source or through
+store-file -> package-compile-ir -> run, both return true. For example:
+
+```bina
+fn main()->Int {
+    let words=vec_bytes.new();
+    let counts=hashmap_bytes_int.new();
+    let p:Bool=vec_bytes.push(words,"中文");
+    let q:Bool=hashmap_bytes_int.set(counts,vec_bytes.get(words,0),1);
+    hashmap_bytes_int.get(counts,byte_concat("中","文"))
+}
+```
+
+A Bytes value is immutable Arc-backed storage. Cloning it is O(1) sharing,
+not copying content. Indexed get/set/len and pop are O(1); push is
+amortized O(1). Map keys compare and hash exact bytes (including invalid
+UTF-8 and embedded zeros), not allocation identity; no implicit
+normalization or case-folding, so composed and decomposed characters
+can be different keys. Check UTF-8 explicitly if the application needs
+it. Map lookup/insert/remove cost O(k) hashing for a k-byte key plus
+expected constant probes; pathological collision behavior may cost O(N*k).
+Growth can also rehash stored keys. No key ordering is exposed. Missing
+key, empty pop, invalid index/signature, and wrong handle kind fail
+explicitly. Replacement of an existing key changes only its Int value;
+no implicit zero for missing keys.
+
+Both kinds share the existing 64-container/65,536-live-entry limit.
+There is an additional 4 MiB **logical retained Bytes payload** cap:
+one charge per stored vector slot or distinct map key equal to its
+byte length, even if slots share an Arc. Integer map values contribute
+one existing entry, not additional Bytes. Replacing a vector slot
+checks the net delta before mutation; popping/removing releases the
+logical charge. Duplicate map keys do not increase it. Failed capacity
+checks do not change stored values. This is not a physical heap cap,
+nor is it a guarantee that Bytes returned from a pop are deallocated:
+other references may share the payload. Each invocation discards its
+entire local arena. The independent per-invocation hash work budget is
+16 MiB (four times the retained-byte cap): charge query key bytes+1
+per requested hash, and reserve all existing key bytes and entries
+before known hash-table growth. It bounds requested key/rehash work,
+not exact CPU or adversarial collision comparisons. Failed operations
+may consume already reserved work, but cannot mutate data on a rejected
+budget check. The existing per-value 64 KiB and evaluator fuel bounds
+remain unchanged.
+
+Typed handle kinds are distinct from the Int counterparts; Bytes
+results are allowed, Ref results/external handles remain forbidden.
+Just like Int collections, checked package imports are validated in
+their entirety. Explicit stdio execution can combine the same arena
+with the already-authorized io imports; ordinary run still rejects
+IO, graph and unknown imports. Native builds, strict self-hosted
+prelude, Bytes foreach/fold, generic types and ordered Bytes maps
+are not claimed. No new IR/ABI or dependency is introduced.
+
+The CLI tests exercise text/binary keys, source/checked package parity,
+different Arc content equality, capacity failure, unauthorized/mixed
+imports and native rejection. Unit tests measure logical cap charging,
+replacement/pop/remove release and no mutation on exhausted hash
+work. The explicit stdio pipe test echoes Chinese/emoji through the
+Bytes vector and map and returns a count; ordinary run rejects it.

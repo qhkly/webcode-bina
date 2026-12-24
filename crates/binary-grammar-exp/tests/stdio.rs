@@ -172,3 +172,25 @@ fn staged_output_is_discarded_on_failure_and_publication_may_be_partial(){
     assert!(run_stdio(&checked(src),None,&mut output).unwrap_err().contains("output may be partial"));
     assert_eq!(output.0,b"a");
 }
+
+#[test]
+fn typed_bytes_collections_do_not_grant_implicit_io() {
+    let t=Temp::new();
+    let source=t.0.join("pipe-words.bina");let net=t.0.join("pipe-words.bnet");let pkg=t.0.join("pipe-words.bpk");
+    let code=r#"import io.read(n:Int)->Bytes;import io.write(b:Bytes)->Int;
+fn main()->Int{
+  let words=vec_bytes.new(); let counts=hashmap_bytes_int.new();
+  let input:Bytes=io.read(16);let p:Bool=vec_bytes.push(words,input);
+  let w:Bytes=vec_bytes.get(words,0);
+  let inserted:Bool=hashmap_bytes_int.set(counts,w,1);
+  io.write(byte_concat(vec_bytes.pop(words),int.format(hashmap_bytes_int.get(counts,input))))
+}"#;
+    fs::write(&source,code).unwrap();
+    assert!(cli(&["store-file",source.to_str().unwrap(),net.to_str().unwrap()]).status.success());
+    assert!(cli(&["package-compile-ir",net.to_str().unwrap(),pkg.to_str().unwrap()]).status.success());
+    let file=pkg.to_str().unwrap();
+    failed(cli(&["run",file]),"unresolved package imports");
+    let output=pipe(&["run-stdio",file],"中文🙂".as_bytes());
+    assert!(output.status.success(),"{output:?}");
+    assert_eq!(output.stdout,"中文🙂1".as_bytes());
+}

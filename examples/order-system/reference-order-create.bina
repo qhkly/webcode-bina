@@ -1,0 +1,9 @@
+import refs.named(name:Bytes)->Ref;
+import refs.create(field:Bytes,value:Ref)->Ref;
+import refs.retain(owner:Ref)->Bool;
+
+fn main()->Ref {
+    let order:Ref=refs.create("status",refs.named("pending"));
+    let saved:Bool=refs.retain(order);
+    order
+}

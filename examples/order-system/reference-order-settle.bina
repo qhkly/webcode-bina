@@ -1,0 +1,15 @@
+import refs.named(name:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+import refs.set(owner:Ref,field:Ref,value:Ref)->Bool;
+
+fn main()->Int {
+    let field:Ref=refs.named("status");
+    let pending:Ref=refs.named("pending");
+    let paid:Ref=refs.named("paid");
+    while changed:Int=0;refs.count(field,pending)>0 {
+        let order:Ref=refs.select(field,pending,0);
+        let ok:Bool=refs.set(order,field,paid);
+        if ok {changed+1} else {changed}
+    }
+}

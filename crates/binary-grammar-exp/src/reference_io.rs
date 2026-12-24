@@ -369,7 +369,9 @@ impl HostImports for ReferenceEffects<'_> {
                         .all(|pair| matches!(pair[0], Ty::Bytes | Ty::Ref) && pair[1] == Ty::Ref)
             }),
             ("retain", [Ty::Int | Ty::Ref], Ty::Bool) => self.allow_retain,
-            ("find", [Ty::Ref | Ty::Bytes, Ty::Ref], Ty::Ref) => true,
+            ("find", [Ty::Ref | Ty::Bytes, Ty::Ref], Ty::Ref)
+            | ("count", [Ty::Ref | Ty::Bytes, Ty::Ref], Ty::Int)
+            | ("select", [Ty::Ref | Ty::Bytes, Ty::Ref, Ty::Int], Ty::Ref) => true,
             ("get", [Ty::Int, Ty::Int], Ty::Int)
             | ("get", [Ty::Ref, Ty::Ref | Ty::Bytes], Ty::Ref) => true,
             ("set", [Ty::Int, Ty::Int, Ty::Int], Ty::Bool)
@@ -395,9 +397,14 @@ impl HostImports for ReferenceEffects<'_> {
             };
             return Ok(Val::Ref(self.named(name.as_slice(), None)?));
         }
-        if import.name == "find" {
-            let [selector, Val::Ref(value)] = args else {
-                return Err("invalid reference query".into());
+        if matches!(import.name.as_str(), "find" | "count" | "select") {
+            let (selector, value, ordinal) = match args {
+                [selector, Val::Ref(value)] => (selector, value, None),
+                [selector, Val::Ref(value), Val::Int(ordinal)] => (
+                    selector, value,
+                    Some(usize::try_from(*ordinal).map_err(|_| "invalid query ordinal")?),
+                ),
+                _ => return Err("invalid reference query".into()),
             };
             self.reference_index(*value)?;
             // Charge bounded work against the same invocation budget. Only
@@ -420,6 +427,14 @@ impl HostImports for ReferenceEffects<'_> {
             let mut matches = self.slots.iter().filter_map(|((owner, key), slot)| {
                 (*key == field && slot.current == *value).then_some(*owner)
             });
+            if import.name == "count" {
+                return Ok(Val::Int(matches.count() as i64));
+            }
+            if let Some(ordinal) = ordinal {
+                let owner = matches.nth(ordinal).ok_or("query ordinal out of range")?;
+                self.reference_index(owner)?;
+                return Ok(Val::Ref(owner));
+            }
             let owner = matches
                 .next()
                 .ok_or("no matching object in granted scope")?;
@@ -631,7 +646,8 @@ pub(crate) fn run_prepared_with_constructor(
     let names = if program.imports().iter().any(|i| {
         i.alias == "refs"
             && (i.name == "named"
-                || (i.name == "find" && i.parameters.first() == Some(&Ty::Bytes))
+                || (matches!(i.name.as_str(), "find" | "count" | "select")
+                    && i.parameters.first() == Some(&Ty::Bytes))
                 || (i.name == "create"
                     && i.parameters.len() > 1
                     && i.parameters.contains(&Ty::Bytes))

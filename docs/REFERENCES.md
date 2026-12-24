@@ -567,3 +567,23 @@ The underlying typed reference transaction remains authoritative.
 This demonstrates object querying without SQL or a second ORM mapping.
 It is an explicit bounded collection capability in the hosted runtime,
 not yet automatic global class enumeration or a public query service.
+
+### Bounded multi-object queries and transactions
+
+`refs.count(field:Ref,value:Ref)->Int` returns the number of matching
+authorized objects (including staged changes); zero is valid. With a
+`CollectionGrant`, a declared field is available even for an empty
+collection. The field may also be a Bytes name if at least one granted
+slot resolves it. `refs.select(field:Ref,value:Ref,ordinal:Int)->Ref`
+returns an opaque reference to the zero-based match, in internal object
+identity order. The Bytes field form works as above. An invalid or
+out-of-range ordinal fails the invocation; it is not a reference handle
+and does not grant access. Ordering is not a business sort order. Recompute
+selection after changing a matching property, as staged changes affect the
+query. Each query charges all authorized slots against the call budget.
+
+The runnable [order persistence example](../examples/order-system/README.md)
+creates two distinct orders, counts pending orders, settles them in a
+single transaction and verifies identity and state after reopening the
+store. If a later write exhausts its budget, neither update is published.
+This is a local simulation, not a real payment system.

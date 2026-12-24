@@ -26,8 +26,10 @@ initially false, the initializer is the result. The state does not
 escape its lexical scope. Iterations consume the shared execution
 fuel, and exceeding the budget fails instead of running forever.
 The seed compiler, checked package interpreter and standalone native
-backend support this expression; strict bootstrap grammar support
-is pending.
+backend support this expression. The strict bootstrap frontend also
+supports the original single-state while form shown above; its
+parse/compile regression tests pass. The optional parenthesized header
+and explicit next-state label below remain ordinary checked frontend sugar.
 
 ### Hosted reference preview
 

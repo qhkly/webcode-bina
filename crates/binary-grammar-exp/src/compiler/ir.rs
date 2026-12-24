@@ -411,6 +411,60 @@ impl Expr {
         }
         self.eval_inner(env, functions, depth, fuel, debug, profile, host)
     }
+    // Keep fold-only state off the recursive evaluator's common stack frame.
+    // Older ordinary programs must retain their existing depth/fuel budget.
+    #[inline(never)]
+    fn eval_array_fold(
+        &self,
+        env: &mut BTreeMap<NodeId, Val>,
+        functions: &BTreeMap<NodeId, Function>,
+        depth: usize,
+        fuel: &mut usize,
+        debug: &mut Option<DebugContext<'_>>,
+        profile: &mut Option<ExecutionStats>,
+        host: &mut Option<HostContext<'_>>,
+    ) -> R<Val> {
+        let Self::ArrayFold(item, acc, len_target, get_target, source, init, step) = self else {
+            return Err("expected array fold".into());
+        };
+        let check = |id: &NodeId, name: &str| {
+            let expected = crate::collections::standard_import(name);
+            !functions.contains_key(id) && host.as_ref().and_then(|h|h.imports.get(id)) == expected.as_ref()
+        };
+        if !check(len_target, "array.len") || !check(get_target, "array.get") {
+            return Err("array fold requires exact standard array imports".into());
+        }
+        let source_val = source.eval(env, functions, depth, fuel, debug, profile, host)?;
+        let initial = init.eval(env, functions, depth, fuel, debug, profile, host)?;
+        if item == acc || env.contains_key(item) || env.contains_key(acc) {
+            return Err("duplicate active fold binding".into());
+        }
+        let read = |target: NodeId, args: &[Val], fuel: &mut usize, host: &mut Option<HostContext<'_>>| -> R<Val> {
+            if depth >= MAX_DEPTH || *fuel == 0 { return Err("call budget exceeded".into()); }
+            *fuel -= 1;
+            let h=host.as_mut().ok_or("host grant absent")?;
+            let import=h.imports.get(&target).ok_or("array fold import missing")?;
+            let value=h.capabilities.invoke(import,args)?;
+            if !value_has_type(&value,import.returns) { return Err("host result type mismatch".into()); }
+            Ok(value)
+        };
+        let Val::Int(len)=read(*len_target, &[source_val.clone()], fuel, host)? else { return Err("array length type".into()); };
+        if len < 0 { return Err("invalid array length".into()); }
+        env.insert(*acc,initial);
+        let result=(||{
+            for index in 0..len {
+                if *fuel == 0 { return Err("loop budget exceeded".into()); }
+                *fuel -= 1;
+                let value=read(*get_target,&[source_val.clone(),Val::Int(index)],fuel,host)?;
+                env.insert(*item,value);
+                let next=step.eval(env,functions,depth,fuel,debug,profile,host)?;
+                env.insert(*acc,next);
+            }
+            env.get(acc).cloned().ok_or("unbound fold state".into())
+        })();
+        env.remove(item); env.remove(acc);
+        result
+    }
     fn eval_inner(
         &self,
         env: &mut BTreeMap<NodeId, Val>,
@@ -496,45 +550,7 @@ impl Expr {
                 env.remove(id);
                 result
             }
-            Self::ArrayFold(item, acc, len_target, get_target, source, init, step) => {
-                let check = |id: &NodeId, name: &str| {
-                    let expected = crate::collections::standard_import(name);
-                    !functions.contains_key(id) && host.as_ref().and_then(|h|h.imports.get(id)) == expected.as_ref()
-                };
-                if !check(len_target, "array.len") || !check(get_target, "array.get") {
-                    return Err("array fold requires exact standard array imports".into());
-                }
-                let source_val = source.eval(env, functions, depth, fuel, debug, profile, host)?;
-                let initial = init.eval(env, functions, depth, fuel, debug, profile, host)?;
-                if item == acc || env.contains_key(item) || env.contains_key(acc) {
-                    return Err("duplicate active fold binding".into());
-                }
-                let read = |target: NodeId, args: &[Val], fuel: &mut usize, host: &mut Option<HostContext<'_>>| -> R<Val> {
-                    if depth >= MAX_DEPTH || *fuel == 0 { return Err("call budget exceeded".into()); }
-                    *fuel -= 1;
-                    let h=host.as_mut().ok_or("host grant absent")?;
-                    let import=h.imports.get(&target).ok_or("array fold import missing")?;
-                    let value=h.capabilities.invoke(import,args)?;
-                    if !value_has_type(&value,import.returns) { return Err("host result type mismatch".into()); }
-                    Ok(value)
-                };
-                let Val::Int(len)=read(*len_target, &[source_val.clone()], fuel, host)? else { return Err("array length type".into()); };
-                if len < 0 { return Err("invalid array length".into()); }
-                env.insert(*acc,initial);
-                let result=(||{
-                    for index in 0..len {
-                        if *fuel == 0 { return Err("loop budget exceeded".into()); }
-                        *fuel -= 1;
-                        let value=read(*get_target,&[source_val.clone(),Val::Int(index)],fuel,host)?;
-                        env.insert(*item,value);
-                        let next=step.eval(env,functions,depth,fuel,debug,profile,host)?;
-                        env.insert(*acc,next);
-                    }
-                    env.get(acc).cloned().ok_or("unbound fold state".into())
-                })();
-                env.remove(item); env.remove(acc);
-                result
-            }
+            Self::ArrayFold(..) => self.eval_array_fold(env, functions, depth, fuel, debug, profile, host),
             Self::While(id, init, condition, step) => {
                 let value = init.eval(env, functions, depth, fuel, debug, profile, host)?;
                 if env.contains_key(id) {

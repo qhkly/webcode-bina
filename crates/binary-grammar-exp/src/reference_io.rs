@@ -369,6 +369,7 @@ impl HostImports for ReferenceEffects<'_> {
                         .all(|pair| matches!(pair[0], Ty::Bytes | Ty::Ref) && pair[1] == Ty::Ref)
             }),
             ("retain", [Ty::Int | Ty::Ref], Ty::Bool) => self.allow_retain,
+            ("find", [Ty::Ref | Ty::Bytes, Ty::Ref], Ty::Ref) => true,
             ("get", [Ty::Int, Ty::Int], Ty::Int)
             | ("get", [Ty::Ref, Ty::Ref | Ty::Bytes], Ty::Ref) => true,
             ("set", [Ty::Int, Ty::Int, Ty::Int], Ty::Bool)
@@ -393,6 +394,40 @@ impl HostImports for ReferenceEffects<'_> {
                 return Err("invalid name selector".into());
             };
             return Ok(Val::Ref(self.named(name.as_slice(), None)?));
+        }
+        if import.name == "find" {
+            let [selector, Val::Ref(value)] = args else {
+                return Err("invalid reference query".into());
+            };
+            self.reference_index(*value)?;
+            // Charge bounded work against the same invocation budget. Only
+            // already-authorized slots participate, including staged edits.
+            self.calls = self
+                .calls
+                .checked_sub(self.slots.len())
+                .ok_or("reference query budget")?;
+            let field = match selector {
+                Val::Ref(field) => {
+                    self.reference_index(*field)?;
+                    *field
+                }
+                Val::Bytes(name) => {
+                    let fields: BTreeSet<_> = self.slots.keys().map(|(_, field)| *field).collect();
+                    self.resolve_name(name.as_slice(), |id| fields.contains(&id))?
+                }
+                _ => return Err("invalid reference query field".into()),
+            };
+            let mut matches = self.slots.iter().filter_map(|((owner, key), slot)| {
+                (*key == field && slot.current == *value).then_some(*owner)
+            });
+            let owner = matches
+                .next()
+                .ok_or("no matching object in granted scope")?;
+            if matches.next().is_some() {
+                return Err("ambiguous object query in granted scope".into());
+            }
+            self.reference_index(owner)?;
+            return Ok(Val::Ref(owner));
         }
         if import.name == "create" && import.parameters.len() > 1 {
             return self.create_named(args);
@@ -596,6 +631,7 @@ pub(crate) fn run_prepared_with_constructor(
     let names = if program.imports().iter().any(|i| {
         i.alias == "refs"
             && (i.name == "named"
+                || (i.name == "find" && i.parameters.first() == Some(&Ty::Bytes))
                 || (i.name == "create"
                     && i.parameters.len() > 1
                     && i.parameters.contains(&Ty::Bytes))

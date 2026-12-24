@@ -516,3 +516,37 @@ authorized input, in addition to the existing storage validation.
 This is a decoder foundation for recovery, not a replacement for WAL
 replay or CRC validation. The extra round trip is a verification cost,
 not a performance optimization. Regenerate earlier policy images.
+
+## Scoped object lookup (native persistence, hosted runtime)
+
+A checked Bina program can uniquely locate a persistent object by an
+authorized property and an opaque value identity, then use the existing
+reference operations on that same object:
+
+```bina
+import refs.named(name:Bytes)->Ref;
+import refs.find(field:Bytes,value:Ref)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+fn main()->Ref {
+    let order:Ref=refs.find("amount",refs.named("200"));
+    let updated:Bool=refs.set(order,"amount",refs.named("100"));
+    order
+}
+```
+
+`refs.find` also accepts a Ref field selector. It searches only the
+explicitly granted slots; a name is resolved among those fields, not
+among arbitrary graph objects. Exactly one matching object is required.
+An absent or ambiguous match is an error, including when a staged
+write changes the result. Such errors roll back the invocation. The
+same object identity survives persistence and reopening the store.
+The scan is charged against the existing host call budget, and never
+grants new read or write authority.
+
+This is the first unique-property lookup on the checked reference
+runtime, not a general ORM query engine or native executable feature.
+No independent relational table, mapping file, index or storage format
+is introduced. The class-level collection scope, multi-result queries,
+indexing, ergonomic field syntax and schema evolution remain open.
+The `reference-find.bina` regression exercises construction, query,
+update, duplicate rejection, rollback, scoped access, and disk reopen.

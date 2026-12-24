@@ -1608,3 +1608,122 @@ fn invalid_fact_decoder_cannot_change_identity_or_publish_edits() -> Result<(), 
     }
     Ok(())
 }
+
+const FIND: &str = "import refs.named(name:Bytes)->Ref; import refs.find(field:Bytes,value:Ref)->Ref; import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;";
+
+#[test]
+fn property_query_create_update_and_restart() -> Result<(), String> {
+    struct Temp(std::path::PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let path = std::env::temp_dir().join(format!(
+        "bina-property-query-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir(&path).map_err(|e| e.to_string())?;
+    let temp = Temp(path);
+    let mut f = fixture_in(Store::open(&temp.0).map_err(|e| e.to_string())?, None);
+    let root = durable_root(&mut f.store);
+    let rev = f.store.commits();
+    let create = compiler::check_source(include_str!(
+        "../../../examples/order-system/reference-create-named.bina"
+    ))?;
+    let created = run_typed_scoped_creation(
+        &create, &mut f.store, rev, f.vocabulary, &f.handles, &[],
+        CreateGrant { class: f.class, root }, 2000, 4, 0,
+    )?;
+    let [first, field, old, next, _] = f.handles;
+    let second = created.handles[5];
+    let handles = created.handles;
+    let mut grants = [
+        FieldGrant { owner: first, field, writable: true },
+        FieldGrant { owner: second, field, writable: true },
+    ];
+    let rev = f.store.commits();
+    let query = compiler::check_source(&format!(
+        r#"{FIND} fn main()->Ref{{refs.find("金额",refs.named("200"))}}"#
+    ))?;
+    let query = compiler::load_compiled_package(&compiler::compile_package(&query)?)?;
+    let (found, commit) = run_typed_references(
+        &query, &mut f.store, rev, f.vocabulary, &handles, &grants, 2000, 20, 0,
+    )?;
+    assert_eq!(found, Val::Ref(second));
+    assert!(commit.is_none());
+    let before = f.store.export_checkpoint().unwrap();
+    let update = compiler::check_source(include_str!(
+        "../../../examples/order-system/reference-find.bina"
+    ))?;
+    // The second lookup observes the staged edit; with two matches the
+    // transaction fails and the original stored graph must remain unchanged.
+    let err = run_typed_references(
+        &update, &mut f.store, rev, f.vocabulary, &handles, &grants, 2000, 30, 1,
+    ).unwrap_err();
+    assert!(err.contains("ambiguous object query"), "{err}");
+    assert_eq!(f.store.export_checkpoint().unwrap(), before);
+    // With just the second object granted, the first object's matching value
+    // cannot affect the query even though its reference is known to the host.
+    let (found, commit) = run_typed_references(
+        &update, &mut f.store, rev, f.vocabulary, &handles, &grants[1..], 2000, 30, 1,
+    )?;
+    assert_eq!(found, Val::Ref(second));
+    assert_eq!(commit.unwrap().commit_id, rev + 1);
+    drop(f.store);
+    let mut store = Store::open(&temp.0).map_err(|e| e.to_string())?;
+    assert!(store.graph().exists(root, second));
+    assert_eq!(inspect_property(&store, rev + 1, f.vocabulary, second, field, 1000)?.value, old);
+    assert_eq!(inspect_property(&store, rev + 1, f.vocabulary, first, field, 1000)?.value, old);
+    let query = compiler::check_source(&format!(
+        r#"{FIND} fn main()->Ref{{refs.find("amount",refs.named("100"))}}"#
+    ))?;
+    grants[1].writable = false;
+    let (found, commit) = run_typed_references(
+        &query, &mut store, rev + 1, f.vocabulary, &handles, &grants[1..], 2000, 20, 0,
+    )?;
+    assert_eq!(found, Val::Ref(second));
+    assert!(commit.is_none());
+    assert_ne!(old, next);
+    Ok(())
+}
+
+#[test]
+fn property_query_scope_budget_and_type_checks() -> Result<(), String> {
+    let mut f = fixture(None);
+    let [owner, field, old, _, _] = f.handles;
+    let rev = f.store.commits();
+    let grant = [FieldGrant { owner, field, writable: false }];
+    let before = f.store.export_checkpoint().unwrap();
+    let source = r#"import refs.named(name:Bytes)->Ref; import refs.find(field:Ref,value:Ref)->Ref;
+        fn main()->Ref{refs.find(refs.named("amount"),refs.named("100"))}"#;
+    let query = compiler::check_source(source)?;
+    let (found, commit) = run_typed_references(
+        &query, &mut f.store, rev, f.vocabulary, &f.handles, &grant, 2000, 4, 0,
+    )?;
+    assert_eq!(found, Val::Ref(owner));
+    assert!(commit.is_none());
+    for (source, expected, grant, budget) in [
+        (format!(r#"{FIND} fn main()->Ref{{refs.find("amount",refs.named("200"))}}"#),
+            "no matching object", grant.as_slice(), 20),
+        (format!(r#"{FIND} fn main()->Ref{{refs.find("amount",refs.named("100"))}}"#),
+            "unknown or ungranted semantic name", &[][..], 20),
+        (format!(r#"{FIND} fn main()->Ref{{refs.find("amount",refs.named("100"))}}"#),
+            "reference query budget", grant.as_slice(), 2),
+        (format!(r#"{FIND} fn main()->Ref{{let order:Ref=refs.find("amount",refs.named("100"));
+          let changed:Bool=refs.set(order,"amount",refs.named("200"));order}}"#),
+            "read-only", grant.as_slice(), 20),
+        (format!(r#"{FIND} fn main()->Ref{{refs.find("amount",refs.named("invalid-text"))}}"#),
+            "no matching object", grant.as_slice(), 20),
+    ] {
+        let program = compiler::check_source(&source)?;
+        let err = run_typed_references(
+            &program, &mut f.store, rev, f.vocabulary, &f.handles, grant, 2000, budget, 1,
+        ).unwrap_err();
+        assert!(err.contains(expected), "{err}");
+        assert_eq!(f.store.export_checkpoint().unwrap(), before);
+    }
+    assert_eq!(inspect_property(&f.store, rev, f.vocabulary, owner, field, 1000)?.value, old);
+    Ok(())
+}

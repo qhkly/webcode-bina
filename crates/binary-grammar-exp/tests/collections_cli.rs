@@ -416,3 +416,83 @@ fn checked_package_vectors_match_source_and_never_grant_other_hosts() {
         );
     }
 }
+
+#[test]
+fn standard_prelude_resolves_only_used_exact_imports_and_preserves_source_checked_ir() {
+    use binary_grammar_exp::compiler::Ty;
+    let implicit="fn main()->Int{let v=vec.new();let x:Bool=vec.push(v,9);vec.pop(v)}";
+    let explicit="import vec.new()->Ref; import vec.push(v:Ref,x:Int)->Bool; import vec.pop(v:Ref)->Int; fn main()->Int{let v:Ref=vec.new();let x:Bool=vec.push(v,9);vec.pop(v)}";
+    let a=check_source(implicit).unwrap();
+    let b=check_source(explicit).unwrap();
+    let imports=|program:&binary_grammar_exp::compiler::Program| {
+        let mut imports=program.imports();
+        imports.sort_by_key(|i|format!("{}.{}",i.alias,i.name));imports
+    };
+    assert_eq!(imports(&a),imports(&b));
+    assert_eq!(imports(&a).len(),3);
+    assert_eq!(a.ty(),Ty::Int);
+    assert!(check_source("fn main()->Int{42}").unwrap().imports().is_empty());
+    assert!(check_source("fn main()->Bytes{\"vec.new()\"}").unwrap().imports().is_empty());
+    let t=Temp::new();
+    let source=t.0.join("prelude.bina");let file=source.to_str().unwrap();
+    fs::write(&source,implicit).unwrap();
+    ok(cli(&["run",file]),"9");
+    let pkg=t.0.join("prelude.bpk");
+    let bytes=compile_package(&a).unwrap();fs::write(&pkg,&bytes).unwrap();
+    ok(cli(&["run",pkg.to_str().unwrap()]),"9");
+    let net=t.0.join("prelude.bnet");
+    let from_graph=t.0.join("prelude-graph.bpk");
+    assert!(cli(&["store-file",file,net.to_str().unwrap()]).status.success());
+    assert!(cli(&["package-compile-ir",net.to_str().unwrap(),from_graph.to_str().unwrap()]).status.success());
+    ok(cli(&["run",from_graph.to_str().unwrap()]),"9");
+    assert_eq!(binary_grammar_exp::collections::run_compiled(&bytes,false).unwrap(), binary_grammar_exp::compiler::Val::Int(9));
+    let explicit_bytes=compile_package(&b).unwrap();
+    assert_eq!(binary_grammar_exp::collections::run_compiled(&explicit_bytes,false).unwrap(),binary_grammar_exp::compiler::Val::Int(9));
+    fs::write(&source,include_str!("../../../examples/collections/prelude.bina")).unwrap();
+    ok(cli(&["run",file]),"12");
+    // Every existing container example is also usable without its repetitive
+    // declarations; this exercises the shared whitelist across all eight kinds.
+    for (code, expected) in [
+        (include_str!("../../../examples/collections/array.bina"),"true"),
+        (include_str!("../../../examples/collections/vector.bina"),"51"),
+        (include_str!("../../../examples/collections/frequency.bina"),"true"),
+        (include_str!("../../../examples/collections/ordered.bina"),"true"),
+        (include_str!("../../../examples/collections/queue.bina"),"true"),
+        (include_str!("../../../examples/collections/brackets.bina"),"true"),
+    ] {
+        let sugar=code.lines().filter(|line|!line.trim_start().starts_with("import ")).collect::<Vec<_>>().join("\n");
+        fs::write(&source,sugar).unwrap();ok(cli(&["run",file]),expected);
+    }
+    let exe=t.0.join("no-native-prelude");
+    let built=cli(&["build",file,exe.to_str().unwrap()]);
+    assert!(!built.status.success()&&!exe.exists());
+}
+
+#[test]
+fn prelude_never_overrides_explicit_contract_or_grants_other_hosts() {
+    let t=Temp::new();let source=t.0.join("prelude-cases.bina");let file=source.to_str().unwrap();
+    // An explicit declaration after the call wins, without duplicating it.
+    let after="fn main()->Int{let v=vec.new();vec.len(v)} import vec.new()->Ref;";
+    let program=check_source(after).unwrap();
+    assert_eq!(program.imports().len(),2);
+    fs::write(&source,after).unwrap();ok(cli(&["run",file]),"0");
+    let wrong="import vec.new(x:Int)->Ref;fn main()->Int{let v=vec.new(1);vec.len(v)}";
+    fs::write(&source,wrong).unwrap();err(cli(&["run",file]),"unresolved package imports");
+    let mixed="import external.read()->Int;fn main()->Int{let v=vec.new();vec.len(v)}";
+    fs::write(&source,mixed).unwrap();err(cli(&["run",file]),"unresolved package imports");
+    let escaped="fn main()->Ref{vec.new()}";
+    fs::write(&source,escaped).unwrap();err(cli(&["run",file]),"cannot escape invocation");
+    let scope="fn f(v:Ref)->Int{vec.len(v)}fn main()->Int{let v=vec.new();f(v)}";
+    fs::write(&source,scope).unwrap();ok(cli(&["run",file]),"0");
+    let unknown="fn main()->Int{vec.made_up()}";
+    let d=check_source_diagnostic(unknown).err().unwrap();
+    assert!(d.message.contains("unknown function vec.made_up"));
+    let span=d.span.unwrap();assert_eq!(&unknown[span.start_byte..span.end_byte],"vec.made_up()");
+    for bad in [
+        "fn main()->Int{let v=vec.new(1);vec.len(v)}",
+        "fn main()->Int{let v:Int=vec.new();v}",
+        "fn main()->Int{let v=1;v}",
+        "fn main()->Int{let v=other.new();1}",
+        "import vec.new()->Int;fn main()->Int{let v=vec.new();1}",
+    ] { assert!(check_source_diagnostic(bad).is_err(),"{bad}"); }
+}

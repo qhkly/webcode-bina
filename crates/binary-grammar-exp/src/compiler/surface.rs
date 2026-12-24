@@ -221,6 +221,38 @@ impl Parser<'_> {
             format!("fn_{name}")
         }
     }
+    // Complete an unresolved, exact standard-library call after all explicit
+    // declarations have been parsed. This emits the very same checked graph
+    // import contract as a user declaration, never a hidden host call.
+    fn standard_collection_import(&mut self, name: &str) -> Option<String> {
+        use super::Ty;
+        let import = crate::collections::standard_import(name)?;
+        let type_node = |ty| match ty {
+            Ty::Int => "type_int", Ty::Bool => "type_bool",
+            Ty::Bytes => "type_bytes", Ty::Ref => "type_ref",
+        };
+        let id = Self::target(name);
+        if !self.nodes.iter().any(|n| n.starts_with("node import_op ")) {
+            self.nodes.push(r#"node import_op label "package-import""#.into());
+        }
+        self.nodes.push(format!(r#"node {id} label "import:{name}""#));
+        let mut params = Vec::new();
+        for (i, ty) in import.parameters.into_iter().enumerate() {
+            let node = format!("param{}", self.nodes.len());
+            self.nodes.push(format!(r#"node {node} label "parameter:_arg{i}""#));
+            self.facts.push(format!("{node} type_role {}", type_node(ty)));
+            params.push(node);
+        }
+        let list = self.list(params);
+        self.facts.extend([
+            format!("{id} op import_op"),
+            format!("{id} params_role {list}"),
+            format!("{id} returns {}", type_node(import.returns)),
+        ]);
+        self.functions.insert(name.to_owned());
+        Some(name.to_owned())
+    }
+
     // The optional Bina production owns header grammar and returns
     // name/parameter/type token positions. Unsupported headers use stage zero.
     fn decline<T>(&mut self, reason: impl Into<String>) -> R<Option<T>> {
@@ -821,12 +853,28 @@ impl Parser<'_> {
                     self.mark_last_token();
                     return Err("invalid variable name".into());
                 }
-                self.expect(":")?;
-                let ty = match self.take()?.as_str() {
-                    "Int" => "type_int",
-                    "Bool" => "type_bool",
-                    "Bytes" => "type_bytes", "Ref" => "type_ref",
-                    _ => { self.mark_last_token(); return Err("unknown variable type".into()); },
+                // Limited constructor sugar only: let v=vec.new().
+                // The existing lowerer still verifies the actual initializer
+                // is Ref and the host still verifies the collection kind.
+                let ty = if self.peek() == "=" {
+                    let constructor = self.tokens.get(self.pos+1..self.pos+5).and_then(|tokens| {
+                        if tokens[1] == "." && tokens[2] == "new" && tokens[3] == "(" {
+                            crate::collections::standard_import(&format!("{}.new", tokens[0]))
+                        } else { None }
+                    });
+                    if constructor.as_ref().is_some_and(|import| import.returns == super::Ty::Ref) {
+                        "type_ref"
+                    } else {
+                        self.mark_last_token();
+                        return Err("omitting a let type is only supported for a direct standard collection constructor".into());
+                    }
+                } else {
+                    self.expect(":")?;
+                    match self.take()?.as_str() {
+                        "Int" => "type_int", "Bool" => "type_bool",
+                        "Bytes" => "type_bytes", "Ref" => "type_ref",
+                        _ => { self.mark_last_token(); return Err("unknown variable type".into()); },
+                    }
                 };
                 self.expect("=")?;
                 let init = self.expr(0)?;
@@ -1204,7 +1252,13 @@ fn graph_from_tokens_audited_impl<'a>(
     }
     let mut targets = std::collections::BTreeMap::new();
     for name in p.calls.clone() {
-        let Some(target) = p.resolve_global(&name)? else {
+        let declared = p.resolve_global(&name)?;
+        // The ordinary hosted frontend may supply this prelude. Do not
+        // pretend that the strict Bina-owned bootstrap path implements it.
+        let target = declared.or_else(|| {
+            if p.audit == Some(true) { None } else { p.standard_collection_import(&name) }
+        });
+        let Some(target) = target else {
             if let Some(trace) = p.trace.as_deref_mut() {
                 trace.error = p.call_sites.iter().filter(|(_,_,called)| called == &name)
                     .find_map(|(_,node,_)| trace.nodes.get(node).copied());

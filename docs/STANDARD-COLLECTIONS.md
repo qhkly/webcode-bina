@@ -36,15 +36,8 @@ graph state, preserving transaction visibility and scoped permissions.
 ## Actual runnable API
 
 ```bina
-import vec.new()->Ref;
-import vec.len(v:Ref)->Int;
-import vec.get(v:Ref,i:Int)->Int;
-import vec.set(v:Ref,i:Int,x:Int)->Bool;
-import vec.push(v:Ref,x:Int)->Bool;
-import vec.pop(v:Ref)->Int;
-
 fn main()->Int {
-    let values:Ref=vec.new();
+    let values=vec.new();
     let a:Bool=vec.push(values,7);
     let b:Bool=vec.push(values,9);
     let c:Bool=vec.set(values,0,42);
@@ -52,8 +45,10 @@ fn main()->Int {
 }
 ```
 
-Copy the [vector template](../examples/collections/vector.bina) and run
-`bina run example.bina` (returns 51). The explicit diagnostic entry
+Copy this example and run `bina run example.bina` (returns 51).
+The [existing explicit-import vector template](../examples/collections/vector.bina)
+works unchanged. [Prelude example](../examples/collections/prelude.bina)
+uses array, vector and queue without import declarations (returns 12). The explicit diagnostic entry
 `bina run-collections example.bina` is also available, but everyday source
 execution does not need it.
 Indices are zero-based. Push and set return true on success; invalid
@@ -69,8 +64,19 @@ This is a small hosted library, not built-in generic Vec syntax or a
 new persistent Ref type. The existing opaque Ref value is reused only
 within this isolated source/checked IR execution host. There is no Int-to-Ref cast,
 no external handle input, no Ref result, no graph/IO imports, and no
-persistent host is mixed into the invocation. A program must declare
-exact supported signatures. Ordinary `bina run` on a source file
+persistent host is mixed into the invocation. The ordinary source frontend now supplies only referenced standard collection
+imports that are absent from explicit declarations, using the exact same signature
+table as the arena whitelist. Explicit declarations (including wrong signatures
+which the hosted entry must reject) are never silently replaced. No whole library
+is imported: pure programs with no collection call retain zero imports.
+`let values=vec.new()` omits the type only for a direct recognized standard
+constructor; it lowers to the old local Ref binding and the existing checker
+checks the real initializer. It is not a general inference system or a
+kind-specific nominal type; the arena still checks the exact handle kind.
+Unknown qualified calls, wrong argument types, mixed host imports, and
+Ref escape remain rejected. The checked graph and BINAIR01 package contain
+the synthesized explicit import signatures and use the very same host path.
+No native or strict self-hosting capability is added. Ordinary `bina run` on a source file
 (`.bina` or `.bpl`) selects the local container host only when the import set
 is nonempty and every declared import matches its exact whitelist.
 Pure programs run as before; an unknown or wrong-signature import
@@ -250,3 +256,18 @@ mixed-capacity unit test verifies creation budgets, empty allocation, writes
 at full capacity, rejected growth without side effects, and released queue
 capacity reused by a new array. Native compilation rejects these imports;
 generic array types, list literals and compile-time lengths are not claimed.
+
+### Prelude decision and acceptance
+
+Choose ordinary qualified calls with on-demand precise imports instead of a
+large implicit import block or a second runtime. This preserves inspectable
+checked contracts, graph semantics and capability boundaries; only source
+notation changes. Existing explicit imports and annotated variables work
+unchanged. The import signature table is shared by both name resolution and
+the Arena capability checks. Local runtime operation complexity is unchanged.
+CLI tests remove the explicit declarations from all six existing collection
+examples, compare the implicit and explicit signatures and source/checked
+package execution, verify no imports for ordinary scalar/byte programs, and
+check unknown names/diagnostics, explicit signature mismatch, mixed hosts,
+wrong types, Ref escape and native refusal. Nominal container types, general
+generics, native ABI and foreach are separate work.

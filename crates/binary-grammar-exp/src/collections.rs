@@ -67,61 +67,51 @@ impl Kind {
             Self::Queue => Container::Queue(VecDeque::new()),
         })
     }
-    fn supports(self, import: &Import) -> bool {
+    // Single exact signature source for both the source-language standard
+    // prelude and this capability's runtime whitelist.
+    fn signature(self, name: &str) -> Option<(&'static [Ty], Ty)> {
         use Ty::{Bool, Int, Ref};
-        let sig = (
-            import.name.as_str(),
-            import.parameters.as_slice(),
-            import.returns,
-        );
-        if matches!(sig, ("len", [Ref], Int))
-            || (self != Self::Array && matches!(sig, ("new", [], Ref)))
-        {
-            return true;
-        }
-        match self {
-            Self::Array => matches!(
-                sig,
-                ("new", [Int, Int], Ref)
-                    | ("get", [Ref, Int], Int)
-                    | ("set", [Ref, Int, Int], Bool)
-            ),
-            Self::Vec => matches!(
-                sig,
-                ("get", [Ref, Int], Int)
-                    | ("set", [Ref, Int, Int], Bool)
-                    | ("push", [Ref, Int], Bool)
-                    | ("pop", [Ref], Int)
-            ),
-            Self::HashMap | Self::TreeMap => {
-                matches!(
-                    sig,
-                    ("contains", [Ref, Int], Bool)
-                        | ("get", [Ref, Int], Int)
-                        | ("set", [Ref, Int, Int], Bool)
-                        | ("remove", [Ref, Int], Bool)
-                ) || (self == Self::TreeMap && matches!(sig, ("lower_bound", [Ref, Int], Int)))
-            }
-            Self::HashSet | Self::TreeSet => {
-                matches!(
-                    sig,
-                    ("contains", [Ref, Int], Bool)
-                        | ("insert", [Ref, Int], Bool)
-                        | ("remove", [Ref, Int], Bool)
-                ) || (self == Self::TreeSet && matches!(sig, ("lower_bound", [Ref, Int], Int)))
-            }
-            Self::Deque => matches!(
-                sig,
-                ("push_front" | "push_back", [Ref, Int], Bool)
-                    | ("pop_front" | "pop_back" | "front" | "back", [Ref], Int)
-            ),
-            Self::Queue => matches!(
-                sig,
-                ("push", [Ref, Int], Bool) | ("pop" | "peek", [Ref], Int)
-            ),
-        }
+        let signature = match (self, name) {
+            (_, "len") => (&[Ref][..], Int),
+            (Self::Array, "new") => (&[Int, Int][..], Ref),
+            (_, "new") => (&[][..], Ref),
+            (Self::Array | Self::Vec, "get") => (&[Ref, Int][..], Int),
+            (Self::Array | Self::Vec, "set") => (&[Ref, Int, Int][..], Bool),
+            (Self::Vec, "push") => (&[Ref, Int][..], Bool),
+            (Self::Vec, "pop") => (&[Ref][..], Int),
+            (Self::HashMap | Self::TreeMap, "contains" | "remove") => (&[Ref, Int][..], Bool),
+            (Self::HashMap | Self::TreeMap, "get") => (&[Ref, Int][..], Int),
+            (Self::HashMap | Self::TreeMap, "set") => (&[Ref, Int, Int][..], Bool),
+            (Self::HashSet | Self::TreeSet, "contains" | "insert" | "remove") => (&[Ref, Int][..], Bool),
+            (Self::TreeMap | Self::TreeSet, "lower_bound") => (&[Ref, Int][..], Int),
+            (Self::Deque, "push_front" | "push_back") => (&[Ref, Int][..], Bool),
+            (Self::Deque, "pop_front" | "pop_back" | "front" | "back") => (&[Ref][..], Int),
+            (Self::Queue, "push") => (&[Ref, Int][..], Bool),
+            (Self::Queue, "pop" | "peek") => (&[Ref][..], Int),
+            _ => return None,
+        };
+        Some(signature)
     }
+    fn supports(self, import: &Import) -> bool {
+        self.signature(&import.name).is_some_and(|(parameters, returns)| {
+            import.parameters == parameters && import.returns == returns
+        })
+    }
+
 }
+/// Resolve only an exact, invocation-local standard collection operation.
+/// No arbitrary module loading or new host capability is implied.
+pub(crate) fn standard_import(qualified: &str) -> Option<Import> {
+    let (alias, name) = qualified.split_once('.')?;
+    let (parameters, returns) = Kind::alias(alias)?.signature(name)?;
+    Some(Import {
+        alias: alias.to_owned(),
+        name: name.to_owned(),
+        parameters: parameters.to_vec(),
+        returns,
+    })
+}
+
 enum Container {
     Vec(Vec<i64>),
     Array(Box<[i64]>),

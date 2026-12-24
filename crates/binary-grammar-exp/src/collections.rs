@@ -4,6 +4,8 @@ use crate::compiler::{self, HostImports, Import, Program, Ty, Val};
 use binary_core::NodeId;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
+mod text;
+
 const MAX_CONTAINERS: usize = 64;
 const MAX_ELEMENTS: usize = 65_536; // combined live entries, one per collection item
 type R<T> = Result<T, String>;
@@ -116,7 +118,7 @@ impl IterationKind {
 /// No arbitrary module loading or new host capability is implied.
 pub(crate) fn standard_import(qualified: &str) -> Option<Import> {
     let (alias, name) = qualified.split_once('.')?;
-    let (parameters, returns) = Kind::alias(alias)?.signature(name)?;
+    let (parameters, returns) = Kind::alias(alias).and_then(|kind|kind.signature(name)).or_else(||text::signature(alias,name))?;
     Some(Import {
         alias: alias.to_owned(),
         name: name.to_owned(),
@@ -307,6 +309,7 @@ impl Container {
 
 #[derive(Default)]
 struct Arena {
+    text: text::TextWork,
     containers: Vec<Container>,
     elements: usize,
     // One counter per actively traversed Vec handle. Nested traversal
@@ -325,7 +328,7 @@ impl Arena {
 }
 impl HostImports for Arena {
     fn supports(&self, import: &Import) -> bool {
-        Kind::alias(&import.alias).is_some_and(|kind| kind.supports(import))
+        text::supports(import) || Kind::alias(&import.alias).is_some_and(|kind| kind.supports(import))
     }
     fn begin_vec_iteration(&mut self, value:&Val)->R<()> {
         let Val::Ref(handle)=value else {return Err("invalid local container handle".into());};
@@ -343,6 +346,7 @@ impl HostImports for Arena {
         Ok(())
     }
     fn invoke(&mut self, import: &Import, args: &[Val]) -> R<Val> {
+        if text::supports(import) { return self.text.invoke(import,args); }
         let kind = Kind::alias(&import.alias)
             .filter(|kind| kind.supports(import))
             .ok_or("ungranted local container import")?;

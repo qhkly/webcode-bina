@@ -407,3 +407,50 @@ permission denial and an explicit old expression layout/wide/deep gate.
 
 Run `bina run examples/collections/vec-fold.bina` and
 `bina run examples/collections/vec-foreach.bina`.
+
+### Local decimal integers and UTF-8 text (Bytes)
+
+The same ordinary-source/checked-IR prelude provides these exact local,
+IO-free imports. It does not introduce a String type; Bytes remains an
+immutable byte sequence of at most 65,536 bytes. In the ordinary source
+frontend a quoted literal is Bytes sugar (at most 28 UTF-8 bytes, no
+escapes). Use hex literal Bytes for arbitrary binary content.
+
+| Function | Meaning |
+|---|---|
+| int.parse(value:Bytes)->Int | Strict ASCII decimal `[+-]?[0-9]+`; leading zeros and -0 allowed, whitespace/empty/invalid syntax errors, signed 64-bit overflow separately diagnosed. |
+| int.format(value:Int)->Bytes | Canonical ASCII decimal with no leading plus or padding; handles MIN/MAX. |
+| utf8.valid(value:Bytes)->Bool | Rejects malformed Unicode encoding as false. |
+| utf8.len(value:Bytes)->Int | Count Unicode scalar values, not bytes or grapheme clusters. |
+| utf8.at(value:Bytes,index:Int)->Int | Zero-based scalar index; returns its Unicode code point. |
+| utf8.slice(value:Bytes,start:Int,end:Int)->Bytes | Half-open scalar range, one validated scan and bounded copy; empty range at end is valid. |
+| utf8.from_codepoint(value:Int)->Bytes | Valid Unicode scalar to UTF-8 bytes; rejects negative, surrogate and above U+10FFFF. |
+
+Invalid UTF-8 (including overlong, truncated and surrogate encodings) is an
+error for len/at/slice; negative/out-of-range indexes and reversed slices
+are errors. No implicit normalization, grapheme segmentation, or case
+conversion. A Chinese ideograph and emoji each count once as scalar values;
+a base letter and combining accent count twice. Existing byte_len/byte_at/
+byte_slice continue to count raw bytes. Text validation, scalar counting,
+index and slice scan are O(n) in input byte length; repeated scalar indexing
+can be O(n²), not O(1). Decimal parsing is O(n); formatting and scalar
+encoding are bounded by 20 and 4 bytes respectively.
+
+The existing evaluator limits remain unchanged. A separate fresh local-host
+text work budget is 64 times Bytes::MAX_LEN (4 MiB) per invocation, counting
+conservative byte work: valid 1x input, len/at 2x, parse/slice 3x (including
+validation/scan/output copy), format 20 and codepoint encoding 4. Exceeding
+the budget is an explicit error before the operation; it is not a global
+heap limit. Local operations never read files/network or attach graph
+authority. Legal collection and text imports can mix; unsupported/forged
+signatures deny the whole invocation, even unused. Ordinary source and
+directly loaded checked BINAIR01 packages share the exact signature table
+and evaluator. Native builds and strict self-hosted source prelude not
+supported; existing pure programs remain unchanged.
+
+Run `bina run examples/collections/text.bina` (true), or store-file,
+package-compile-ir and run its checked package. The CLI regression checks
+MIN/MAX, malformed decimal/UTF-8, Chinese+emoji+combining scalars, byte
+versus scalar lengths, slice bounds, unknown imports and mixed permissions;
+the budget unit test exercises maximum-sized inputs. No source location
+is fabricated for compiled IR diagnostics.

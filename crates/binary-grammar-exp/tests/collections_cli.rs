@@ -654,3 +654,56 @@ fn dynamic_vec_iteration_denies_resize_through_every_alias_and_rejects_unknown_h
     let out=cli(&["build",src.to_str().unwrap(),t.0.join("native").to_str().unwrap()]);
     assert!(!out.status.success()&&String::from_utf8_lossy(&out.stderr).contains("unresolved package imports"));
 }
+
+#[test]
+fn local_text_prelude_and_checked_package_equivalence() {
+    let t=Temp::new();
+    let compile=|name:&str,code:&str| {
+        let src=t.0.join(format!("{name}.bina"));
+        let net=t.0.join(format!("{name}.bnet"));
+        let pkg=t.0.join(format!("{name}.bpk"));
+        fs::write(&src,code).unwrap();
+        for args in [["store-file",src.to_str().unwrap(),net.to_str().unwrap()],
+          ["package-compile-ir",net.to_str().unwrap(),pkg.to_str().unwrap()]] {
+            let o=cli(&args); assert!(o.status.success(),"{}",String::from_utf8_lossy(&o.stderr));
+        }
+        (src,pkg)
+    };
+    let code=include_str!("../../../examples/collections/text.bina");
+    let (s,p)=compile("text",code);
+    ok(cli(&["run",s.to_str().unwrap()]),"true");
+    ok(cli(&["run",p.to_str().unwrap()]),"true");
+    assert_eq!(check_source("fn main()->Int{utf8.len(bytes(0x6162))}").unwrap().imports().len(),1);
+    let native=t.0.join("no-native-text");
+    assert!(!cli(&["build",s.to_str().unwrap(),native.to_str().unwrap()]).status.success());
+    assert!(!native.exists());
+    for (n,code,error) in [
+        ("empty","fn main()->Int{int.parse(bytes(0x))}","invalid decimal integer text"),
+        ("white","fn main()->Int{int.parse(\" 1\")}","invalid decimal integer text"),
+        ("plus","fn main()->Int{int.parse(\"+\")}","invalid decimal integer text"),
+        ("not-ascii","fn main()->Int{int.parse(\"１\")}","invalid decimal integer text"),
+        ("fraction","fn main()->Int{int.parse(\"1.0\")}","invalid decimal integer text"),
+        ("max","fn main()->Int{int.parse(\"9223372036854775808\")}","decimal integer overflow"),
+        ("min","fn main()->Int{int.parse(\"-9223372036854775809\")}","decimal integer overflow"),
+        ("bad-basic","fn main()->Int{utf8.len(bytes(0xff))}","invalid UTF-8 text"),
+        ("bad-overlong","fn main()->Int{utf8.len(bytes(0xc0af))}","invalid UTF-8 text"),
+        ("bad-surrogate","fn main()->Int{utf8.len(bytes(0xeda080))}","invalid UTF-8 text"),
+        ("bad-truncated","fn main()->Int{utf8.len(bytes(0xf09f99))}","invalid UTF-8 text"),
+        ("at-negative","fn main()->Int{utf8.at(\"中文\",-1)}","UTF-8 scalar index out of bounds"),
+        ("at-end","fn main()->Int{utf8.at(\"中文\",2)}","UTF-8 scalar index out of bounds"),
+        ("slice-reverse","fn main()->Bytes{utf8.slice(\"中文\",2,1)}","UTF-8 scalar slice out of bounds"),
+        ("slice-end","fn main()->Bytes{utf8.slice(\"中文\",0,3)}","UTF-8 scalar slice out of bounds"),
+        ("scalar-surrogate","fn main()->Bytes{utf8.from_codepoint(55296)}","invalid Unicode scalar value"),
+        ("scalar-high","fn main()->Bytes{utf8.from_codepoint(1114112)}","invalid Unicode scalar value"),
+        ("scalar-negative","fn main()->Bytes{utf8.from_codepoint(-1)}","invalid Unicode scalar value"),
+        ("mixed","import refs.input(i:Int)->Ref;fn main()->Int{int.parse(\"2\")}","unresolved package imports"),
+        ("signature","import int.parse(x:Int)->Int;fn main()->Int{int.parse(2)}","unresolved package imports"),
+    ] {
+        let (s,p)=compile(n,code);
+        err(cli(&["run",s.to_str().unwrap()]),error);
+        err(cli(&["run",p.to_str().unwrap()]),error);
+    }
+    // Actual prelude references preserve explicit wrong signatures and deny unknown host methods.
+    assert!(check_source("fn main()->Int{utf8.read_file()}").is_err());
+    assert!(check_source("fn main()->Int{int.parse(2)}").is_err());
+}

@@ -3,7 +3,7 @@
 A source file ends in .bina. Legacy .bpl is accepted in this preview.
 A complete program has exactly one zero-argument main entry, for example `fn main() -> Int { expression }` or `fn main() -> Bool { expression }`. Other typed functions are supported; Bytes and Ref are preview types. For an executable teaching profile, see [Agent quickstart](AGENT-QUICKSTART.md) and [machine-readable profile](agent-profile.json).
 
-Core expressions: signed decimal i64 literals, true/false, parentheses, +, -, *, /, %, ==, !=, <, <=, >, >=, &&, ||, `if condition { expression } else { expression }`, and `let identifier: Int = expression; expression` (Bool is also supported). Precedence from lowest to highest: ||, &&, equality, relational comparisons, +/-, */%. Operators are left-associative. Arithmetic requires Int; equality requires equal operand types. Conditional conditions are Bool and branches must have equal types. Let initializers must match their annotation. References bind lexically by graph node identity and cannot escape their scope. Values are immutable. Arithmetic overflow fails at runtime. The selected branch alone executes.
+Core expressions: signed decimal i64 literals, true/false, parentheses, prefix - and !, +, -, *, /, %, ==, !=, <, <=, >, >=, &&, ||, `if condition { expression } else { expression }`, and `let identifier: Int = expression; expression` (Bool is also supported). Precedence from lowest to highest: ||, &&, equality, relational comparisons, +/-, */%, and prefix -/!. Binary operators are left-associative; nested prefix operators apply from the inside out. Arithmetic requires Int; equality requires equal operand types. Conditional conditions are Bool and branches must have equal types. Let initializers must match their annotation. References bind lexically by graph node identity and cannot escape their scope. Values are immutable. Arithmetic overflow fails at runtime. The selected branch alone executes.
 
 `bina check` validates the supported graph and inferred result type; an `OK local` with unresolved imports does not prove linked execution. `bina check-json` optionally provides [structured source diagnostics](SOURCE-DIAGNOSTICS.md) with actual source spans or null. `bina run` interprets it. `bina graph` emits WML from source. `bina store` installs a checked graph into a new directory. `bina build` emits a host native executable using rustc. The CLI refuses an existing output file. Graph export is an interchange view; facts are encoded using existing nodes and unlabeled directed links. Scope is not an access-control or isolation boundary.
 
@@ -56,3 +56,19 @@ ARM64 emission paths do not yet support them and reject them. The graph
 vocabulary adds operator atoms only when used; existing compiled operator
 tags 0–13 retain their meanings, with division and remainder appended as
 14 and 15. Older binaries will not understand packages using the new tags.
+
+### Prefix negation
+
+`-x` accepts an `Int`, `!x` accepts a `Bool`. Both bind more tightly
+than binary arithmetic or comparison. For example `-x*2` is `(-x)*2`,
+`!(x==0)` negates the comparison, and `!!ready` preserves `ready`.
+The ordinary checked frontend lowers expression negation to `0-x` and
+logical negation to `x==false`, without duplicate operand evaluation or
+new IR opcodes. Negation of the minimum signed 64-bit integer fails with
+checked arithmetic overflow; a textual signed literal of that minimum is
+still valid and retains its historical graph and checked package encoding.
+`!=` remains the distinct inequality operator. Existing lazy `&&`/`||`
+behavior is unchanged. The experimental strict bootstrap frontend does not
+implement the new prefix grammar; it rejects the new source forms rather
+than falling back. Lowered old IR remains unchanged, so ordinary checked
+package execution and Rust AOT use their existing binary Sub/Eq semantics.

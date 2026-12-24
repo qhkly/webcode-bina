@@ -641,6 +641,12 @@ fn strict_bootstrap_audits_real_parser_source() {
             assert!(report.bina_signatures > 0 && report.bina_expressions > 0);
             assert_eq!(check_source_with_bina_strict(text, &scanner, p).unwrap().run(), check_source(text).unwrap().run());
         }
+        // The normal frontend has prefix sugar; strict bootstrap has no such
+        // source grammar. Never silently fallback in a strict run.
+        for text in ["fn main()->Int{let x:Int=2; -x}", "fn main()->Bool{!true}"] {
+            assert!(check_source(text).is_ok());
+            assert!(check_source_with_bina_strict(text, &scanner, p).is_err());
+        }
         for (text, production, reason) in [
             ("import math.f(a: Int) -> Int; fn main() -> Int { 0 }", "signature", "unsupported signature token: import"),
             ("fn main()->Int{1+2+3+4+5+6+7+8+9+10+11+12+13+14+15+16+17+18+19+20+21+22+23+24+25+26+27+28+29+30+31+32+33}", "expression", "expression token budget"),

@@ -966,11 +966,27 @@ impl Parser<'_> {
                 )
             }
             "true" | "false" => self.literal(&t, "bool"),
-            "-" => {
+            "-" if !self.peek().is_empty() && self.peek().bytes().all(|b| b.is_ascii_digit()) => {
+                // Preserve the historical signed literal and its canonical graph,
+                // including i64::MIN (whose magnitude is not a positive i64).
                 let n = self.take()?;
                 let v = format!("-{n}");
                 let parsed = v.parse::<i64>().map_err(|_| "expected signed i64")?;
                 self.literal(&parsed.to_string(), "int")
+            }
+            "-" | "!" if matches!(self.peek(), "" | ")" | "}" | ";" | ",") => {
+                self.mark_last_token();
+                return Err(format!("expected operand after {t}"));
+            }
+            "-" => {
+                let zero = self.literal("0", "int");
+                let operand = self.expr(7)?;
+                self.node("sub", &[("left", zero), ("right", operand)])
+            }
+            "!" => {
+                let operand = self.expr(7)?;
+                let no = self.literal("false", "bool");
+                self.node("eq", &[("left", operand), ("right", no)])
             }
             "bytes" if self.peek() == "(" => {
                 self.expect("(")?;
@@ -1069,7 +1085,7 @@ fn reference_predicate(name: &str, a: char, b: Option<char>) -> R<bool> {
     Ok(match name {
         "word" => a.is_ascii_alphanumeric() || a == '_',
         "whitespace" => a.is_whitespace(),
-        "single" => "(){}+-*/%:=;,<>.".contains(a),
+        "single" => "(){}+-*/%!:=;,<>.".contains(a),
         "pair" => b.is_some_and(|b| {
             (matches!(a, '=' | '!' | '<' | '>') && b == '=')
                 || (a == '-' && b == '>')

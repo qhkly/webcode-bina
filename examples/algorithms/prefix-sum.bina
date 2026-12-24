@@ -1,0 +1,19 @@
+fn range_sum(prefix:Ref,left:Int,right:Int)->Int {
+    let valid:Bool=assert(left>=0 && left<=right && right<array.len(prefix),"invalid sum range");
+    array.get(prefix,right)-array.get(prefix,left)
+}
+
+fn main()->Int {
+    let values=array.new(4,0);
+    let a:Bool=array.set(values,0,4);
+    let b:Bool=array.set(values,1,-2);
+    let c:Bool=array.set(values,2,7);
+    let d:Bool=array.set(values,3,3);
+    let prefix=array.new(array.len(values)+1,0);
+    let built:Int=while i:Int=0;i<array.len(values){
+        let saved:Bool=array.set(prefix,i+1,array.get(prefix,i)+array.get(values,i));
+        i+1
+    };
+    let checked:Bool=assert(built==4 && range_sum(prefix,0,4)==12 && range_sum(prefix,2,2)==0,"prefix sum regression");
+    range_sum(prefix,1,3)
+}

@@ -1,0 +1,13 @@
+fn euclid(a:Int,b:Int)->Int {
+    if b==0 { a } else { euclid(b,a%b) }
+}
+
+fn gcd(a:Int,b:Int)->Int {
+    let valid:Bool=assert(a>=0 && b>=0 && a<=1000000 && b<=1000000,"gcd input out of range");
+    euclid(a,b)
+}
+
+fn main()->Int {
+    let checked:Bool=assert(gcd(0,0)==0 && gcd(0,9)==9 && gcd(832040,514229)==1,"gcd regression");
+    gcd(48,18)
+}

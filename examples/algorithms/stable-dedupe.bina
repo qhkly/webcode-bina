@@ -1,0 +1,18 @@
+fn main()->Bool {
+    let values=array.new(6,4);
+    let a:Bool=array.set(values,1,-1);
+    let b:Bool=array.set(values,3,0);
+    let c:Bool=array.set(values,4,-1);
+    let d:Bool=array.set(values,5,5);
+    let seen=hashset.new();
+    let unique=vec.new();
+    let visits:Int=for item in values {
+        if hashset.contains(seen,item) { false } else {
+            let added:Bool=hashset.insert(seen,item);
+            vec.push(unique,item)
+        }
+    };
+    visits==6 && hashset.len(seen)==4 && vec.len(unique)==4 &&
+        vec.get(unique,0)==4 && vec.get(unique,1)==-1 &&
+        vec.get(unique,2)==0 && vec.get(unique,3)==5
+}

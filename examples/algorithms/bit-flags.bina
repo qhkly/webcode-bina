@@ -1,0 +1,19 @@
+fn mask(bit:Int)->Int {
+    let valid:Bool=assert(bit>=0 && bit<64,"invalid bit index");
+    1<<bit
+}
+
+fn has(flags:Int,bit:Int)->Bool { (flags&mask(bit))!=0 }
+fn set_bit(flags:Int,bit:Int)->Int { flags|mask(bit) }
+fn clear_bit(flags:Int,bit:Int)->Int { flags&~mask(bit) }
+fn toggle_bit(flags:Int,bit:Int)->Int { flags^mask(bit) }
+
+fn main()->Bool {
+    let first:Int=set_bit(0,2);
+    let both:Int=set_bit(first,5);
+    let cleared:Int=clear_bit(both,2);
+    let high:Int=set_bit(0,63);
+    first==4 && both==36 && has(both,2) && has(both,5) &&
+        !has(cleared,2) && cleared==32 && toggle_bit(cleared,5)==0 &&
+        high==(-9223372036854775808) && has(high,63) && clear_bit(high,63)==0
+}

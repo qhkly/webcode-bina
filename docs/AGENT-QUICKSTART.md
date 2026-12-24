@@ -53,7 +53,10 @@ Arithmetic uses `+`, `-`, `*`; comparisons use `==`, `!=`, `<`, `<=`,
 `>`, `>=`; Boolean conjunction/disjunction are `&&` and `||`. Use
 parentheses when helpful. This checked teaching profile does not teach
 division, modulo, collections as mutable variables, closures or class
-declaration syntax.
+declaration syntax. This older teaching profile is deliberately narrow;
+for the current ordinary checked frontend, including arithmetic, bit flags,
+local collections, iteration and explicit standard streams, start with the
+[beginner algorithm templates](../examples/algorithms/README.md).
 
 A local-state loop is a single expression: a typed initializer, a Boolean
 condition, and a next-state expression. It returns the final state;

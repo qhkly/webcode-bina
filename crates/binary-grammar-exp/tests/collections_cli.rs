@@ -222,6 +222,11 @@ fn checked_package_vectors_match_source_and_never_grant_other_hosts() {
         ),
         ("pure", "fn main()->Int{40+2}", "42"),
         (
+            "array",
+            include_str!("../../../examples/collections/array.bina"),
+            "true",
+        ),
+        (
             "frequency",
             include_str!("../../../examples/collections/frequency.bina"),
             "true",
@@ -292,6 +297,84 @@ fn checked_package_vectors_match_source_and_never_grant_other_hosts() {
         err(cli(&["run",src.to_str().unwrap()]),expected);
         err(cli(&["run",pkg.to_str().unwrap()]),expected);
     }
+    let array_imports="import array.new(n:Int,initial:Int)->Ref;import array.get(a:Ref,i:Int)->Int;import array.set(a:Ref,i:Int,x:Int)->Bool;";
+    for (name, body, expected) in [
+        (
+            "array-negative-length",
+            "fn main()->Int{let a:Ref=array.new(-1,0);0}",
+            "array length must be nonnegative",
+        ),
+        (
+            "array-length-over-limit",
+            "fn main()->Int{let a:Ref=array.new(65537,0);0}",
+            "array length exceeds local container element limit",
+        ),
+        (
+            "array-negative-index",
+            "fn main()->Int{array.get(array.new(2,0),-1)}",
+            "array index out of bounds",
+        ),
+        (
+            "array-empty-index",
+            "fn main()->Int{array.get(array.new(0,0),0)}",
+            "array index out of bounds",
+        ),
+        (
+            "array-high-index",
+            "fn main()->Bool{array.set(array.new(2,0),2,99)}",
+            "array index out of bounds",
+        ),
+        (
+            "array-shared-budget",
+            "fn main()->Int{let a:Ref=array.new(65536,0);let b:Ref=array.new(1,0);0}",
+            "array length exceeds local container element limit",
+        ),
+        (
+            "array-handle-escape",
+            "fn main()->Ref{array.new(1,0)}",
+            "handles cannot escape",
+        ),
+    ] {
+        let (src, pkg) = compile(name, &format!("{array_imports}{body}"));
+        err(cli(&["run", src.to_str().unwrap()]), expected);
+        err(cli(&["run", pkg.to_str().unwrap()]), expected);
+    }
+    let (src,pkg)=compile("array-as-vec","import array.new(n:Int,x:Int)->Ref;import vec.push(v:Ref,x:Int)->Bool;fn main()->Bool{vec.push(array.new(1,0),9)}");
+    err(
+        cli(&["run", src.to_str().unwrap()]),
+        "local container handle type mismatch",
+    );
+    err(
+        cli(&["run", pkg.to_str().unwrap()]),
+        "local container handle type mismatch",
+    );
+    let (_, pkg) = compile(
+        "array-bad-signature",
+        "import array.new(n:Bool,x:Int)->Ref;fn main()->Int{0}",
+    );
+    err(
+        cli(&["run", pkg.to_str().unwrap()]),
+        "unresolved package imports",
+    );
+    err(
+        cli(&["run-collections", pkg.to_str().unwrap()]),
+        "ungranted host import array.new",
+    );
+    let (_, pkg) = compile(
+        "array-push",
+        "import array.push(a:Ref,x:Int)->Bool;fn main()->Int{0}",
+    );
+    err(
+        cli(&["run", pkg.to_str().unwrap()]),
+        "unresolved package imports",
+    );
+    let exe = t.0.join("no-native-array");
+    let native = cli(&[
+        "build",
+        t.0.join("array.bina").to_str().unwrap(),
+        exe.to_str().unwrap(),
+    ]);
+    assert!(!native.status.success() && !exe.exists());
     let exe = t.0.join("no-native-hash");
     let source = t.0.join("frequency.bina");
     let built = cli(&["build", source.to_str().unwrap(), exe.to_str().unwrap()]);

@@ -11,6 +11,7 @@ type R<T> = Result<T, String>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Vec,
+    Array,
     HashMap,
     TreeMap,
     HashSet,
@@ -22,6 +23,7 @@ impl Kind {
     fn alias(a: &str) -> Option<Self> {
         Some(match a {
             "vec" => Self::Vec,
+            "array" => Self::Array,
             "hashmap" => Self::HashMap,
             "treemap" => Self::TreeMap,
             "hashset" => Self::HashSet,
@@ -31,8 +33,31 @@ impl Kind {
             _ => return None,
         })
     }
-    fn new(self) -> Container {
-        match self {
+    fn new(self, args: &[Val], remaining: usize) -> R<Container> {
+        if self == Self::Array {
+            let [Val::Int(length), Val::Int(initial)] = args else {
+                return Err("array.new requires Int length and initial value".into());
+            };
+            if *length < 0 {
+                return Err("array length must be nonnegative".into());
+            }
+            let n = usize::try_from(*length)
+                .map_err(|_| "array length exceeds local container element limit")?;
+            if n > remaining {
+                return Err("array length exceeds local container element limit".into());
+            }
+            let mut cells = Vec::new();
+            cells
+                .try_reserve_exact(n)
+                .map_err(|_| "array allocation failed")?;
+            cells.resize(n, *initial);
+            return Ok(Container::Array(cells.into_boxed_slice()));
+        }
+        if !args.is_empty() {
+            return Err("invalid local container constructor".into());
+        }
+        Ok(match self {
+            Self::Array => return Err("invalid array constructor".into()),
             Self::Vec => Container::Vec(Vec::new()),
             Self::HashMap => Container::HashMap(HashMap::new()),
             Self::TreeMap => Container::TreeMap(BTreeMap::new()),
@@ -40,7 +65,7 @@ impl Kind {
             Self::TreeSet => Container::TreeSet(BTreeSet::new()),
             Self::Deque => Container::Deque(VecDeque::new()),
             Self::Queue => Container::Queue(VecDeque::new()),
-        }
+        })
     }
     fn supports(self, import: &Import) -> bool {
         use Ty::{Bool, Int, Ref};
@@ -49,10 +74,18 @@ impl Kind {
             import.parameters.as_slice(),
             import.returns,
         );
-        if matches!(sig, ("new", [], Ref) | ("len", [Ref], Int)) {
+        if matches!(sig, ("len", [Ref], Int))
+            || (self != Self::Array && matches!(sig, ("new", [], Ref)))
+        {
             return true;
         }
         match self {
+            Self::Array => matches!(
+                sig,
+                ("new", [Int, Int], Ref)
+                    | ("get", [Ref, Int], Int)
+                    | ("set", [Ref, Int, Int], Bool)
+            ),
             Self::Vec => matches!(
                 sig,
                 ("get", [Ref, Int], Int)
@@ -91,6 +124,7 @@ impl Kind {
 }
 enum Container {
     Vec(Vec<i64>),
+    Array(Box<[i64]>),
     HashMap(HashMap<i64, i64>),
     TreeMap(BTreeMap<i64, i64>),
     HashSet(HashSet<i64>),
@@ -102,6 +136,7 @@ impl Container {
     fn kind(&self) -> Kind {
         match self {
             Self::Vec(_) => Kind::Vec,
+            Self::Array(_) => Kind::Array,
             Self::HashMap(_) => Kind::HashMap,
             Self::TreeMap(_) => Kind::TreeMap,
             Self::HashSet(_) => Kind::HashSet,
@@ -113,6 +148,7 @@ impl Container {
     fn len(&self) -> usize {
         match self {
             Self::Vec(v) => v.len(),
+            Self::Array(v) => v.len(),
             Self::HashMap(v) => v.len(),
             Self::TreeMap(v) => v.len(),
             Self::HashSet(v) => v.len(),
@@ -173,6 +209,21 @@ impl Container {
             }};
         }
         match self {
+            Self::Array(v) => match (name, args) {
+                ("get", [Val::Int(n)]) => {
+                    let i = usize::try_from(*n).map_err(|_| "array index out of bounds")?;
+                    v.get(i)
+                        .copied()
+                        .map(Val::Int)
+                        .ok_or("array index out of bounds".into())
+                }
+                ("set", [Val::Int(n), Val::Int(x)]) => {
+                    let i = usize::try_from(*n).map_err(|_| "array index out of bounds")?;
+                    *v.get_mut(i).ok_or("array index out of bounds")? = *x;
+                    Ok(Val::Bool(true))
+                }
+                _ => Err("invalid array operation".into()),
+            },
             Self::Vec(v) => match (name, args) {
                 ("get", [Val::Int(n)]) => v
                     .get(Self::position(*n)?)
@@ -274,11 +325,13 @@ impl HostImports for Arena {
         let kind = Kind::alias(&import.alias)
             .filter(|kind| kind.supports(import))
             .ok_or("ungranted local container import")?;
-        if import.name == "new" && args.is_empty() {
+        if import.name == "new" {
             if self.containers.len() >= MAX_CONTAINERS {
                 return Err("local container count limit exceeded".into());
             }
-            self.containers.push(kind.new());
+            let container = kind.new(args, MAX_ELEMENTS - self.elements)?;
+            self.elements += container.len();
+            self.containers.push(container);
             return Ok(Val::Ref(NodeId(self.containers.len() as u64)));
         }
         let Some((Val::Ref(handle), rest)) = args.split_first() else {
@@ -503,6 +556,77 @@ mod tests {
             .invoke(&imp("deque", "new", vec![], Ty::Ref), &[])
             .unwrap_err()
             .contains("count limit"));
+        assert_eq!(h.elements, MAX_ELEMENTS);
+    }
+    #[test]
+    fn fixed_array_capacity_initialization_and_kind_guards() {
+        let mut h = Arena::default();
+        let imp = |alias: &str, name: &str, parameters: Vec<Ty>, returns: Ty| Import {
+            alias: alias.into(),
+            name: name.into(),
+            parameters,
+            returns,
+        };
+        let new = imp("array", "new", vec![Ty::Int, Ty::Int], Ty::Ref);
+        let len = imp("array", "len", vec![Ty::Ref], Ty::Int);
+        let get = imp("array", "get", vec![Ty::Ref, Ty::Int], Ty::Int);
+        let set = imp("array", "set", vec![Ty::Ref, Ty::Int, Ty::Int], Ty::Bool);
+        assert!(h
+            .invoke(&new, &[Val::Int(-1), Val::Int(0)])
+            .unwrap_err()
+            .contains("nonnegative"));
+        assert!(h
+            .invoke(&new, &[Val::Int(i64::MAX), Val::Int(0)])
+            .unwrap_err()
+            .contains("element limit"));
+        assert!(h.invoke(&new, &[Val::Bool(true), Val::Int(0)]).is_err());
+        assert!(h.containers.is_empty());
+        let a = h
+            .invoke(&new, &[Val::Int(MAX_ELEMENTS as i64 - 1), Val::Int(-42)])
+            .unwrap();
+        let q = h
+            .invoke(&imp("queue", "new", vec![], Ty::Ref), &[])
+            .unwrap();
+        let push = imp("queue", "push", vec![Ty::Ref, Ty::Int], Ty::Bool);
+        let pop = imp("queue", "pop", vec![Ty::Ref], Ty::Int);
+        h.invoke(&push, &[q.clone(), Val::Int(7)]).unwrap();
+        assert_eq!(h.elements, MAX_ELEMENTS);
+        let last = Val::Int(MAX_ELEMENTS as i64 - 2);
+        assert_eq!(
+            h.invoke(&get, &[a.clone(), last.clone()]).unwrap(),
+            Val::Int(-42)
+        );
+        assert!(h
+            .invoke(&new, &[Val::Int(1), Val::Int(0)])
+            .unwrap_err()
+            .contains("element limit"));
+        assert_eq!(h.containers.len(), 2);
+        assert!(h
+            .invoke(&set, &[a.clone(), Val::Int(-1), Val::Int(17)])
+            .unwrap_err()
+            .contains("out of bounds"));
+        assert_eq!(
+            h.invoke(&get, &[a.clone(), Val::Int(0)]).unwrap(),
+            Val::Int(-42)
+        );
+        h.invoke(&set, &[a.clone(), last.clone(), Val::Int(99)])
+            .unwrap();
+        assert_eq!(h.invoke(&get, &[a.clone(), last]).unwrap(), Val::Int(99));
+        assert_eq!(
+            h.invoke(&len, &[a.clone()]).unwrap(),
+            Val::Int(MAX_ELEMENTS as i64 - 1)
+        );
+        let vec_push = imp("vec", "push", vec![Ty::Ref, Ty::Int], Ty::Bool);
+        assert!(h
+            .invoke(&vec_push, &[a, Val::Int(0)])
+            .unwrap_err()
+            .contains("type mismatch"));
+        let empty = h.invoke(&new, &[Val::Int(0), Val::Int(17)]).unwrap();
+        assert_eq!(h.invoke(&len, &[empty]).unwrap(), Val::Int(0));
+        assert_eq!(h.elements, MAX_ELEMENTS);
+        h.invoke(&pop, &[q]).unwrap();
+        let one = h.invoke(&new, &[Val::Int(1), Val::Int(17)]).unwrap();
+        assert_eq!(h.invoke(&get, &[one, Val::Int(0)]).unwrap(), Val::Int(17));
         assert_eq!(h.elements, MAX_ELEMENTS);
     }
 }

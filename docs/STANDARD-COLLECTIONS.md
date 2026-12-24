@@ -159,7 +159,7 @@ empty pop, handle escape). Dynamic Vec is not a fixed-length array type.
 ### Standard Int collections in the same arena
 
 All aliases are exact, explicit typed imports. Each has
-`new()->Ref`, `len(c:Ref)->Int`. Other operations below use the Ref as
+`len(c:Ref)->Int`; constructors are `new()->Ref` except fixed `array.new(length:Int,initial:Int)->Ref`. Other operations below use the Ref as
 the first argument (all key/value types are Int). A Ref from another kind
 is rejected at runtime before mutation; no external input/return of an
 opaque handle. Multiple *authorized* container kinds can be used in one
@@ -167,6 +167,7 @@ program; participating imports from the graph or I/O hosts are rejected.
 
 | Alias | Remaining exact operations | Rust storage and structural complexity |
 |---|---|---|
+| `array` | get(c,index)->Int; set(c,index,value)->Bool | Box<[i64]> fixed length, O(n) initialization and O(1) indexed read/write/len; no resize or push/pop |
 | `vec` | get(c,index)->Int; set(c,index,value)->Bool; push(c,value)->Bool; pop(c)->Int | Vec; O(1) indexing/pop, amortized O(1) push (reallocation worst O(N)); LIFO stack |
 | `hashmap` | contains(c,key)->Bool; get(c,key)->Int; set(c,key,value)->Bool; remove(c,key)->Bool | HashMap; expected/average O(1) lookup/update/delete, insertion amortized, pathological worst O(N); no order API |
 | `treemap` | same as hashmap, plus lower_bound(c,key)->Int | BTreeMap; O(log N) operations and first range position, deterministic signed Int order |
@@ -187,17 +188,20 @@ O(log N + k), but returning multiple keys is not provided yet. No hash
 iteration order or timings are guaranteed.
 
 A single arena owns at most 64 live handles and 65,536 total live entries
-across all seven kinds; a map key/value pair is one entry. Overwrite and
+across all eight kinds; a map key/value pair is one entry. Overwrite and
 duplicate set insertion do not increase the count, removal/pop releases an
 entry; an insertion rejected by the shared limit leaves the old container
 unchanged. This is a logical entry limit, not an exact heap byte limit:
 capacity and Rust collection overhead remain implementation details.
 The existing interpreter fuel/call-depth limits also apply, and all
 arena memory is dropped at the end of each invocation (success or failure).
-There is no general deallocation, persistent Ref, fixed-size array type,
-generic key/value type, or native collection ABI in this slice.
+There is no general deallocation, persistent Ref, compile-time sized array syntax,
+generic key/value type, or native collection ABI in this slice. Fixed arrays have
+a runtime-selected immutable length and mutable Int cells.
 
 Actual runnable examples, each returns true:
+- [array.bina](../examples/collections/array.bina) demonstrates fixed-length
+  initialization, indexed updates, alias sharing, independent arrays and sum.
 - [frequency.bina](../examples/collections/frequency.bina) counts duplicate
   integers, updates values, and exercises hash-set membership.
 - [ordered.bina](../examples/collections/ordered.bina) inserts unsorted
@@ -215,3 +219,34 @@ native import rejection. A separate unit test fills the shared arena
 across kinds, verifies replacement/duplicate insertion at capacity,
 rejects growth, removes and reinserts, and checks the shared handle cap.
 These verify functionality and boundary behavior, not performance timing.
+
+
+### Fixed-length Int array
+
+```bina
+import array.new(length:Int,initial:Int)->Ref;
+import array.len(a:Ref)->Int;
+import array.get(a:Ref,index:Int)->Int;
+import array.set(a:Ref,index:Int,value:Int)->Bool;
+fn main()->Int {
+    let a:Ref=array.new(3,7);
+    let changed:Bool=array.set(a,1,21);
+    array.get(a,0)+array.get(a,1)+array.len(a)
+}
+```
+
+Returns 31. The array owns exactly three Int cells, each initialized to 7.
+Length is chosen at creation and immutable thereafter; storage is a boxed
+slice, not a growable Vec interface. Zero length is valid; negative lengths
+fail, and creation is refused before allocating if it exceeds the shared
+remaining entry budget. Initialization costs O(n) and indexed reads/writes
+and length lookup are O(1). Bounds are zero-based, negative or out-of-range
+indices fail without mutation. Passing an Array Ref to `vec.push` is a
+kind mismatch, not a resize. There is no array push/pop import. Both source
+and directly loaded checked IR packages use this same arena and whitelist.
+Compiled package diagnostics do not invent original source positions.
+`array.bina` and boundary fixtures exercise both actual CLI paths; a
+mixed-capacity unit test verifies creation budgets, empty allocation, writes
+at full capacity, rejected growth without side effects, and released queue
+capacity reused by a new array. Native compilation rejects these imports;
+generic array types, list literals and compile-time lengths are not claimed.

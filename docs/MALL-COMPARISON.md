@@ -84,6 +84,20 @@ initialization (including BEGIN and COMMIT), three transaction-control
 statements, and six prepared operations. Test-only SQL is excluded.
 Bina's 0 SQL does not mean 0 persistent schema or host cost.
 
+The 235 Rust lines are the **actual example host as written**, not a measured
+mandatory per-application minimum. The shared compiler, SDK's
+`run_typed_collection_creation` / `run_typed_collections_references`,
+storage and transaction internals are reusable engine work and are NOT
+included. Fixture/schema declarations, app-specific grants and product/request
+binding are per-example concerns today; the terminal wrapper, checked dispatch
+pattern and generic resolver/transaction invocation can be factored or
+reused rather than rewritten in every application. We have not implemented or
+measured that factoring. Likewise SQLite's reusable engine is excluded, while
+its example schema, transactions, SQL operations and terminal wrapper are
+included. The comparison therefore measures two complete example
+implementations, not cumulative language engineering cost or a theoretical
+best-case application.
+
 The Bina application does not use a traditional SQL-to-object mapping,
 since the graph itself stores the object relationships. It **still
 requires substantial Rust host wiring** to construct the graph's class and

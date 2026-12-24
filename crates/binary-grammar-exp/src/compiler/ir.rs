@@ -104,6 +104,8 @@ pub(super) enum Op {
     ByteAt,
     ByteConcat,
     BytePush,
+    Div,
+    Rem,
 }
 /// A suspended interpreter frame. Function and binding IDs belong to the
 /// checked graph snapshot, not to memory addresses or machine instructions.
@@ -534,7 +536,10 @@ impl Expr {
                 let (Val::Int(a), Val::Int(b)) = (a, b) else {
                     return Err("expected Int".into());
                 };
+                if matches!(op,Op::Div | Op::Rem) && b==0 {return Err("integer division by zero".into());}
                 let n = match op {
+                    Op::Div => a.checked_div(b),
+                    Op::Rem => a.checked_rem(b),
                     Op::Add => a.checked_add(b),
                     Op::Sub => a.checked_sub(b),
                     Op::Mul => a.checked_mul(b),
@@ -616,6 +621,11 @@ impl Expr {
                 };
                 format!("({} {symbol} {})", a.rust_for(native), b.rust_for(native))
             }
+            Self::Bin(op @ (Op::Div | Op::Rem), a, b) => format!(
+                "{{let left={};let right={};if right==0{{panic!(\"integer division by zero\");}}left.{}(right).expect(\"integer overflow\")}}",
+                a.rust_for(native),b.rust_for(native),
+                if matches!(op,Op::Div) {"checked_div"} else {"checked_rem"}
+            ),
             Self::Bin(op, a, b) => format!(
                 "({}).{}({}).expect(\"integer overflow\")",
                 a.rust_for(native),
@@ -844,6 +854,19 @@ impl Executable {
             &mut None,
             host,
         )
+    }
+    pub(super) fn contains_division(&self) -> bool {
+        fn uses(expr:&Expr)->bool {
+            match expr {
+                Expr::Bin(Op::Div|Op::Rem,_,_) => true,
+                Expr::Located(_,a)|Expr::ByteLen(a)=>uses(a),
+                Expr::Let(_,a,b)|Expr::Bin(_,a,b)=>uses(a)||uses(b),
+                Expr::If(a,b,c)|Expr::While(_,a,b,c)|Expr::ByteSlice(a,b,c)=>uses(a)||uses(b)||uses(c),
+                Expr::Call(_,_,args)=>args.iter().any(uses),
+                Expr::Lit(_)|Expr::Ref(..)=>false,
+            }
+        }
+        uses(&self.main)||self.functions.values().any(|f|uses(&f.body))
     }
     pub(super) fn contains_type(&self, ty:Ty) -> bool {
         fn uses(e: &Expr, ty:Ty) -> bool {

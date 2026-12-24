@@ -121,6 +121,8 @@ impl Parser<'_> {
             "+" => (5, "add"),
             "-" => (5, "sub"),
             "*" => (6, "mul"),
+            "/" => (6, "div"),
+            "%" => (6, "rem"),
             _ => return Ok(None),
         }))
     }
@@ -1067,7 +1069,7 @@ fn reference_predicate(name: &str, a: char, b: Option<char>) -> R<bool> {
     Ok(match name {
         "word" => a.is_ascii_alphanumeric() || a == '_',
         "whitespace" => a.is_whitespace(),
-        "single" => "(){}+-*:=;,<>.".contains(a),
+        "single" => "(){}+-*/%:=;,<>.".contains(a),
         "pair" => b.is_some_and(|b| {
             (matches!(a, '=' | '!' | '<' | '>') && b == '=')
                 || (a == '-' && b == '>')
@@ -1325,6 +1327,8 @@ fn graph_from_tokens_audited_impl<'a>(
         ("byte_at_op", "byte_at"),
         ("byte_concat_op", "byte_concat"),
         ("byte_push_op", "byte_push"),
+        ("div", "div"),
+        ("rem", "rem"),
     ] {
         if p.facts.iter().any(|f| f.ends_with(&format!(" {id}"))) {
             out.push_str(&format!("node {id} label \"{label}\"\n"));

@@ -352,7 +352,7 @@ impl<'a> Lower<'a> {
                 let actual = [c.ty(), a.ty(), b.ty()];
                 self.typed(Expr::If(Box::new(c.expr), Box::new(a.expr), Box::new(b.expr)), 1, &actual, &[])
             }
-            "add" | "sub" | "mul" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "and" | "or"
+            "add" | "sub" | "mul" | "div" | "rem" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "and" | "or"
             | "byte_at" | "byte_concat" | "byte_push" => {
                 let a = self.sub(n, "left", depth)?;
                 let b = self.sub(n, "right", depth)?;
@@ -360,6 +360,8 @@ impl<'a> Lower<'a> {
                     "add" => Op::Add,
                     "sub" => Op::Sub,
                     "mul" => Op::Mul,
+                    "div" => Op::Div,
+                    "rem" => Op::Rem,
                     "eq" => Op::Eq,
                     "ne" => Op::Ne,
                     "lt" => Op::Lt,
@@ -374,7 +376,11 @@ impl<'a> Lower<'a> {
 
                     _ => unreachable!(),
                 };
+                if matches!(k, Op::Div | Op::Rem) && self.type_policy.is_some() {
+                    return Err("strict Bina type policy does not support integer division/remainder yet".into());
+                }
                 let rule = match k {
+                    Op::Div => 20, Op::Rem => 21,
                     Op::Add => 5, Op::Sub => 6, Op::Mul => 7, Op::Eq => 8, Op::Ne => 9,
                     Op::Lt => 10, Op::Le => 11, Op::Gt => 12, Op::Ge => 13,
                     Op::And => 14, Op::Or => 15, Op::ByteAt => 16, Op::ByteConcat => 17,

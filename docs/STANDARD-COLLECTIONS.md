@@ -122,9 +122,10 @@ A wrong next-state type is located at the actual failing expression.
 Real examples: [brackets.bina](../examples/collections/brackets.bina)
 uses a mutable vector stack to match three bracket kinds, rejecting
 mismatches, premature closing and unclosed opening characters;
-[primes.bina](../examples/collections/primes.bina) uses clearer loops
-for small integers (repeated subtraction for divisibility; not a large
-prime-performance benchmark). Both return true when their fixture cases
+[primes.bina](../examples/collections/primes.bina) uses trial division with `n % candidate` and `candidate <= n / candidate`
+to avoid multiplication overflow. For positive signed 64-bit input, trial
+division takes O(sqrt(n)) constant-width integer operations, subject to
+the runtime’s existing execution limits; it is not a performance benchmark. Both return true when their fixture cases
 pass. Run:
 
 ```sh

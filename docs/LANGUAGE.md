@@ -3,7 +3,7 @@
 A source file ends in .bina. Legacy .bpl is accepted in this preview.
 A complete program has exactly one zero-argument main entry, for example `fn main() -> Int { expression }` or `fn main() -> Bool { expression }`. Other typed functions are supported; Bytes and Ref are preview types. For an executable teaching profile, see [Agent quickstart](AGENT-QUICKSTART.md) and [machine-readable profile](agent-profile.json).
 
-Core expressions: signed decimal i64 literals, true/false, parentheses, +, -, *, ==, !=, <, <=, >, >=, &&, ||, `if condition { expression } else { expression }`, and `let identifier: Int = expression; expression` (Bool is also supported). Precedence from lowest to highest: ||, &&, equality, relational comparisons, +/-, *. Operators are left-associative. Arithmetic requires Int; equality requires equal operand types. Conditional conditions are Bool and branches must have equal types. Let initializers must match their annotation. References bind lexically by graph node identity and cannot escape their scope. Values are immutable. Arithmetic overflow fails at runtime. The selected branch alone executes.
+Core expressions: signed decimal i64 literals, true/false, parentheses, +, -, *, /, %, ==, !=, <, <=, >, >=, &&, ||, `if condition { expression } else { expression }`, and `let identifier: Int = expression; expression` (Bool is also supported). Precedence from lowest to highest: ||, &&, equality, relational comparisons, +/-, */%. Operators are left-associative. Arithmetic requires Int; equality requires equal operand types. Conditional conditions are Bool and branches must have equal types. Let initializers must match their annotation. References bind lexically by graph node identity and cannot escape their scope. Values are immutable. Arithmetic overflow fails at runtime. The selected branch alone executes.
 
 `bina check` validates the supported graph and inferred result type; an `OK local` with unresolved imports does not prove linked execution. `bina check-json` optionally provides [structured source diagnostics](SOURCE-DIAGNOSTICS.md) with actual source spans or null. `bina run` interprets it. `bina graph` emits WML from source. `bina store` installs a checked graph into a new directory. `bina build` emits a host native executable using rustc. The CLI refuses an existing output file. Graph export is an interchange view; facts are encoded using existing nodes and unlabeled directed links. Scope is not an access-control or isolation boundary.
 
@@ -41,3 +41,18 @@ The [standard container experiment](STANDARD-COLLECTIONS.md) introduces
 an optional parenthesized while header and explicit next-state label
 without changing the checked graph or IR, and an isolated local Int
 vector/stack host.
+
+### Checked integer division and remainder
+
+`Int` division `/` truncates toward zero; `%` returns the remainder with
+the sign of its dividend. They have the same precedence as multiplication.
+For example, `(0-7)/2` is `-3` and `(0-7)%2` is `-1`. A zero divisor
+produces a runtime error, as does `Int::MIN / -1` or `Int::MIN % -1`
+(where `Int::MIN` denotes the minimum signed 64-bit value, not source
+syntax). Lazy conditional branches keep their existing behavior. The
+ordinary source frontend, checked package and Rust AOT `bina build`
+implement these operations; experimental strict Bina policy/record and raw
+ARM64 emission paths do not yet support them and reject them. The graph
+vocabulary adds operator atoms only when used; existing compiled operator
+tags 0–13 retain their meanings, with division and remainder appended as
+14 and 15. Older binaries will not understand packages using the new tags.

@@ -1229,6 +1229,7 @@ pub fn compile_package_with_bina_writer(program: &Program, ids: &Program, writer
 pub fn emit_arm64_subset(policy: &Program, package: &[u8]) -> R<Vec<u8>> {
     if package.len() > 2048 { return Err("ARM64 subset input budget".into()); }
     let program=load_compiled_package(package)?;
+    if program.0.contains_division(){return Err("experimental ARM64 emitter does not support integer division/remainder yet".into());}
     if program.ty()!=Ty::Int || program.0.contains_type(Ty::Ref) || !program.imports().is_empty() || program.0.functions.values().any(|f| f.params.len()>4) {
         return Err("ARM64 subset requires a closed Int-result expression".into());
     }
@@ -1272,6 +1273,7 @@ pub(crate) fn arm64_export_request(package:&[u8],name:&str,general:bool)->R<(i64
 }
 
 pub(crate) fn arm64_export_profile(program: &Program, name: &str, general: bool) -> R<(i64, Vec<u8>, usize)> {
+    if program.0.contains_division(){return Err("experimental ARM64 emitter does not support integer division/remainder yet".into());}
     if !program.0.imports.is_empty(){return Err("ARM64 export requires a closed module".into());}
     let id=program.0.exports.get(name).ok_or("unknown ARM64 export")?;
     let f=&program.0.functions[id];

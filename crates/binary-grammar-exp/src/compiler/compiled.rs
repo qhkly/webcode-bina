@@ -42,6 +42,18 @@ fn op(o: Op) -> u8 {
         Op::ByteAt => 11,
         Op::ByteConcat => 12,
         Op::BytePush => 13,
+        Op::Div => 14,
+        Op::Rem => 15,
+    }
+}
+#[cfg(test)]
+#[test]
+fn stable_compiled_operator_tags() {
+    let tags = [Op::Add, Op::Sub, Op::Mul, Op::Eq, Op::Ne, Op::Lt, Op::Le,
+        Op::Gt, Op::Ge, Op::And, Op::Or, Op::ByteAt, Op::ByteConcat,
+        Op::BytePush, Op::Div, Op::Rem];
+    for (expected, operator) in tags.into_iter().enumerate() {
+        assert_eq!(op(operator), expected as u8);
     }
 }
 struct Writer(Vec<u8>);
@@ -273,6 +285,7 @@ impl BinaWriter<'_, '_> {
                     Op::Lt => 10, Op::Le => 11, Op::Gt => 12, Op::Ge => 13,
                     Op::And => 14, Op::Or => 15, Op::ByteAt => 16, Op::ByteConcat => 17,
                     Op::BytePush => 18,
+                    Op::Div | Op::Rem => return Err("strict Bina record writer does not support integer division/remainder yet".into()),
                 };
                 self.record(11,&[rule])?;
                 vec![a,b]
@@ -866,6 +879,8 @@ impl<'a> Reader<'a> {
                     11 => Op::ByteAt,
                     12 => Op::ByteConcat,
                     13 => Op::BytePush,
+                    14 => Op::Div,
+                    15 => Op::Rem,
 
                     _ => return Err("invalid IR operator".into()),
                 };

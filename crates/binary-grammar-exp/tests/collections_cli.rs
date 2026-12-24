@@ -186,45 +186,90 @@ fn checked_package_vectors_match_source_and_never_grant_other_hosts() {
     let t = Temp::new();
     // Real CLI path: source -> stored graph -> existing checked IR compiler.
     let compile = |name: &str, source: &str| {
-        let src=t.0.join(format!("{name}.bina"));
-        let net=t.0.join(format!("{name}.bnet"));
-        let pkg=t.0.join(format!("{name}.bpk"));
-        fs::write(&src,source).unwrap();
+        let src = t.0.join(format!("{name}.bina"));
+        let net = t.0.join(format!("{name}.bnet"));
+        let pkg = t.0.join(format!("{name}.bpk"));
+        fs::write(&src, source).unwrap();
         for args in [
-            ["store-file",src.to_str().unwrap(),net.to_str().unwrap()],
-            ["package-compile-ir",net.to_str().unwrap(),pkg.to_str().unwrap()],
+            ["store-file", src.to_str().unwrap(), net.to_str().unwrap()],
+            [
+                "package-compile-ir",
+                net.to_str().unwrap(),
+                pkg.to_str().unwrap(),
+            ],
         ] {
-            let output=cli(&args);
-            assert!(output.status.success(),"{}: {}",args[0],String::from_utf8_lossy(&output.stderr));
+            let output = cli(&args);
+            assert!(
+                output.status.success(),
+                "{}: {}",
+                args[0],
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
         assert!(fs::read(&pkg).unwrap().starts_with(b"BINAIR01"));
-        (src,pkg)
+        (src, pkg)
     };
-    for (name,code,expected) in [
-        ("vector",include_str!("../../../examples/collections/vector.bina"),"51"),
-        ("brackets",include_str!("../../../examples/collections/brackets.bina"),"true"),
-        ("pure","fn main()->Int{40+2}","42"),
+    for (name, code, expected) in [
+        (
+            "vector",
+            include_str!("../../../examples/collections/vector.bina"),
+            "51",
+        ),
+        (
+            "brackets",
+            include_str!("../../../examples/collections/brackets.bina"),
+            "true",
+        ),
+        ("pure", "fn main()->Int{40+2}", "42"),
+        (
+            "frequency",
+            include_str!("../../../examples/collections/frequency.bina"),
+            "true",
+        ),
+        (
+            "ordered",
+            include_str!("../../../examples/collections/ordered.bina"),
+            "true",
+        ),
+        (
+            "queue",
+            include_str!("../../../examples/collections/queue.bina"),
+            "true",
+        ),
     ] {
-        let (src,pkg)=compile(name,code);
-        ok(cli(&["run",src.to_str().unwrap()]),expected);
-        ok(cli(&["run",pkg.to_str().unwrap()]),expected);
-        ok(cli(&["run-collections",pkg.to_str().unwrap()]),expected);
+        let (src, pkg) = compile(name, code);
+        ok(cli(&["run", src.to_str().unwrap()]), expected);
+        ok(cli(&["run", pkg.to_str().unwrap()]), expected);
+        ok(cli(&["run-collections", pkg.to_str().unwrap()]), expected);
         // Repeated in the same Rust process, not merely separate CLI processes.
-        let bytes=fs::read(&pkg).unwrap();
-        let a=binary_grammar_exp::collections::run_compiled(&bytes,false).unwrap();
-        let b=binary_grammar_exp::collections::run_compiled(&bytes,false).unwrap();
-        assert_eq!(a,b);
-        assert_eq!(a.to_string(),expected);
+        let bytes = fs::read(&pkg).unwrap();
+        let a = binary_grammar_exp::collections::run_compiled(&bytes, false).unwrap();
+        let b = binary_grammar_exp::collections::run_compiled(&bytes, false).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(a.to_string(), expected);
     }
-    let imports="import vec.new()->Ref;import vec.get(v:Ref,i:Int)->Int;import vec.pop(v:Ref)->Int;";
-    for (name,body,expected) in [
-        ("bounds","fn main()->Int{vec.get(vec.new(),0-1)}","vector index out of bounds"),
-        ("empty","fn main()->Int{vec.pop(vec.new())}","empty vector"),
-        ("escape","fn main()->Ref{vec.new()}","handles cannot escape"),
+    let imports =
+        "import vec.new()->Ref;import vec.get(v:Ref,i:Int)->Int;import vec.pop(v:Ref)->Int;";
+    for (name, body, expected) in [
+        (
+            "bounds",
+            "fn main()->Int{vec.get(vec.new(),0-1)}",
+            "vector index out of bounds",
+        ),
+        (
+            "empty",
+            "fn main()->Int{vec.pop(vec.new())}",
+            "empty vector",
+        ),
+        (
+            "escape",
+            "fn main()->Ref{vec.new()}",
+            "handles cannot escape",
+        ),
     ] {
-        let (src,pkg)=compile(name,&format!("{imports}{body}"));
-        err(cli(&["run",src.to_str().unwrap()]),expected);
-        err(cli(&["run",pkg.to_str().unwrap()]),expected);
+        let (src, pkg) = compile(name, &format!("{imports}{body}"));
+        err(cli(&["run", src.to_str().unwrap()]), expected);
+        err(cli(&["run", pkg.to_str().unwrap()]), expected);
     }
     for (name,source,denied) in [
         ("wrong","import vec.new()->Int;fn main()->Int{vec.new()}","ungranted host import vec.new"),
@@ -235,22 +280,56 @@ fn checked_package_vectors_match_source_and_never_grant_other_hosts() {
         err(cli(&["run",pkg.to_str().unwrap()]),"unresolved package imports");
         err(cli(&["run-collections",pkg.to_str().unwrap()]),denied);
     }
-    let (_,pure)=compile("malformed-fixture","fn main()->Int{42}");
-    let bytes=fs::read(pure).unwrap();
-    for (name,input) in [
-        ("header",b"BINAPK01".to_vec()),
-        ("truncated",bytes[..bytes.len()-1].to_vec()),
-        ("trailing",[bytes.as_slice(),&[0]].concat()),
+    for (name,source,expected) in [
+        ("map-missing","import hashmap.new()->Ref;import hashmap.get(m:Ref,k:Int)->Int;fn main()->Int{hashmap.get(hashmap.new(),10)}","map key not found"),
+        ("tree-missing","import treemap.new()->Ref;import treemap.lower_bound(m:Ref,k:Int)->Int;fn main()->Int{treemap.lower_bound(treemap.new(),42)}","tree map lower bound not found"),
+        ("set-missing","import treeset.new()->Ref;import treeset.lower_bound(s:Ref,k:Int)->Int;fn main()->Int{treeset.lower_bound(treeset.new(),42)}","tree set lower bound not found"),
+        ("empty-queue","import queue.new()->Ref;import queue.pop(q:Ref)->Int;fn main()->Int{queue.pop(queue.new())}","pop from empty queue"),
+        ("empty-deque","import deque.new()->Ref;import deque.front(d:Ref)->Int;fn main()->Int{deque.front(deque.new())}","empty deque"),
+        ("wrong-kind","import vec.new()->Ref;import hashmap.len(m:Ref)->Int;fn main()->Int{hashmap.len(vec.new())}","local container handle type mismatch"),
     ] {
-        let file=t.0.join(format!("{name}.bpk"));fs::write(&file,input).unwrap();
-        let result=cli(&["run",file.to_str().unwrap()]);
+        let (src,pkg)=compile(name,source);
+        err(cli(&["run",src.to_str().unwrap()]),expected);
+        err(cli(&["run",pkg.to_str().unwrap()]),expected);
+    }
+    let exe = t.0.join("no-native-hash");
+    let source = t.0.join("frequency.bina");
+    let built = cli(&["build", source.to_str().unwrap(), exe.to_str().unwrap()]);
+    assert!(!built.status.success());
+    assert!(!exe.exists());
+    let (_, malicious) = compile(
+        "hash-order",
+        "import hashmap.lower_bound(m:Ref,k:Int)->Int;fn main()->Int{0}",
+    );
+    err(
+        cli(&["run", malicious.to_str().unwrap()]),
+        "unresolved package imports",
+    );
+    err(
+        cli(&["run-collections", malicious.to_str().unwrap()]),
+        "ungranted host import hashmap.lower_bound",
+    );
+    let (_, pure) = compile("malformed-fixture", "fn main()->Int{42}");
+    let bytes = fs::read(pure).unwrap();
+    for (name, input) in [
+        ("header", b"BINAPK01".to_vec()),
+        ("truncated", bytes[..bytes.len() - 1].to_vec()),
+        ("trailing", [bytes.as_slice(), &[0]].concat()),
+    ] {
+        let file = t.0.join(format!("{name}.bpk"));
+        fs::write(&file, input).unwrap();
+        let result = cli(&["run", file.to_str().unwrap()]);
         assert!(!result.status.success(), "{name} malformed accepted");
         assert!(result.stdout.is_empty());
     }
-    #[cfg(unix)] {
+    #[cfg(unix)]
+    {
         // User-selected file only; link/nonregular paths rejected at loader.
-        let link=t.0.join("symlink.bpk");
-        std::os::unix::fs::symlink(t.0.join("pure.bpk"),&link).unwrap();
-        err(cli(&["run",link.to_str().unwrap()]),"invalid or oversized local checked package");
+        let link = t.0.join("symlink.bpk");
+        std::os::unix::fs::symlink(t.0.join("pure.bpk"), &link).unwrap();
+        err(
+            cli(&["run", link.to_str().unwrap()]),
+            "invalid or oversized local checked package",
+        );
     }
 }

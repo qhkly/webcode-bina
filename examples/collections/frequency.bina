@@ -1,0 +1,35 @@
+import hashmap.new()->Ref;
+import hashmap.contains(m:Ref,key:Int)->Bool;
+import hashmap.get(m:Ref,key:Int)->Int;
+import hashmap.set(m:Ref,key:Int,value:Int)->Bool;
+import hashmap.remove(m:Ref,key:Int)->Bool;
+import hashmap.len(m:Ref)->Int;
+import hashset.new()->Ref;
+import hashset.insert(s:Ref,key:Int)->Bool;
+import hashset.contains(s:Ref,key:Int)->Bool;
+import hashset.remove(s:Ref,key:Int)->Bool;
+import hashset.len(s:Ref)->Int;
+fn count(m:Ref,key:Int)->Bool {
+    let n:Int=if hashmap.contains(m,key) {hashmap.get(m,key)} else {0};
+    hashmap.set(m,key,n+1)
+}
+fn main()->Bool {
+    let m:Ref=hashmap.new();
+    let a:Bool=count(m,7);
+    let b:Bool=count(m,2);
+    let c:Bool=count(m,7);
+    let d:Bool=count(m,7);
+    let alias:Ref=m;
+    let other:Ref=hashmap.new();
+    let before:Bool=hashmap.get(alias,7)==3 && hashmap.len(m)==2 && hashmap.len(other)==0;
+    let removed:Bool=hashmap.remove(m,2);
+    let noSecond:Bool=hashmap.remove(m,2)==false;
+    let s:Ref=hashset.new();
+    let i:Bool=hashset.insert(s,7);
+    let j:Bool=hashset.insert(s,7)==false;
+    let k:Bool=hashset.insert(s,2);
+    let l:Bool=hashset.remove(s,2);
+    a && b && c && d && before && removed && noSecond && hashmap.len(m)==1 &&
+        i && j && k && l && hashset.len(s)==1 && hashset.contains(s,7) &&
+        hashset.contains(s,2)==false && hashset.remove(s,2)==false
+}

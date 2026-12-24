@@ -1,92 +1,298 @@
-//! Local, invocation-owned standard container experiment. Handles exist only
-//! inside this host; no graph authority, persistent representation, or I/O.
+//! Local, invocation-owned standard containers. Handles exist only in this
+//! instance; no graph authority, persistent representation, or I/O.
 use crate::compiler::{self, HostImports, Import, Program, Ty, Val};
 use binary_core::NodeId;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
-const MAX_VECTORS: usize = 64;
-const MAX_ELEMENTS: usize = 65_536;
+const MAX_CONTAINERS: usize = 64;
+const MAX_ELEMENTS: usize = 65_536; // combined live entries, one per collection item
 type R<T> = Result<T, String>;
 
-#[derive(Default)]
-struct Vectors {
-    vectors: Vec<Vec<i64>>,
-    elements: usize,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Vec,
+    HashMap,
+    TreeMap,
+    HashSet,
+    TreeSet,
+    Deque,
+    Queue,
 }
-
-impl Vectors {
-    fn index(&self, handle: NodeId) -> R<usize> {
-        let n = usize::try_from(handle.0).map_err(|_| "invalid local vector handle")?;
-        let i = n.checked_sub(1).ok_or("invalid local vector handle")?;
-        if i >= self.vectors.len() {
-            return Err("invalid local vector handle".into());
+impl Kind {
+    fn alias(a: &str) -> Option<Self> {
+        Some(match a {
+            "vec" => Self::Vec,
+            "hashmap" => Self::HashMap,
+            "treemap" => Self::TreeMap,
+            "hashset" => Self::HashSet,
+            "treeset" => Self::TreeSet,
+            "deque" => Self::Deque,
+            "queue" => Self::Queue,
+            _ => return None,
+        })
+    }
+    fn new(self) -> Container {
+        match self {
+            Self::Vec => Container::Vec(Vec::new()),
+            Self::HashMap => Container::HashMap(HashMap::new()),
+            Self::TreeMap => Container::TreeMap(BTreeMap::new()),
+            Self::HashSet => Container::HashSet(HashSet::new()),
+            Self::TreeSet => Container::TreeSet(BTreeSet::new()),
+            Self::Deque => Container::Deque(VecDeque::new()),
+            Self::Queue => Container::Queue(VecDeque::new()),
         }
-        Ok(i)
+    }
+    fn supports(self, import: &Import) -> bool {
+        use Ty::{Bool, Int, Ref};
+        let sig = (
+            import.name.as_str(),
+            import.parameters.as_slice(),
+            import.returns,
+        );
+        if matches!(sig, ("new", [], Ref) | ("len", [Ref], Int)) {
+            return true;
+        }
+        match self {
+            Self::Vec => matches!(
+                sig,
+                ("get", [Ref, Int], Int)
+                    | ("set", [Ref, Int, Int], Bool)
+                    | ("push", [Ref, Int], Bool)
+                    | ("pop", [Ref], Int)
+            ),
+            Self::HashMap | Self::TreeMap => {
+                matches!(
+                    sig,
+                    ("contains", [Ref, Int], Bool)
+                        | ("get", [Ref, Int], Int)
+                        | ("set", [Ref, Int, Int], Bool)
+                        | ("remove", [Ref, Int], Bool)
+                ) || (self == Self::TreeMap && matches!(sig, ("lower_bound", [Ref, Int], Int)))
+            }
+            Self::HashSet | Self::TreeSet => {
+                matches!(
+                    sig,
+                    ("contains", [Ref, Int], Bool)
+                        | ("insert", [Ref, Int], Bool)
+                        | ("remove", [Ref, Int], Bool)
+                ) || (self == Self::TreeSet && matches!(sig, ("lower_bound", [Ref, Int], Int)))
+            }
+            Self::Deque => matches!(
+                sig,
+                ("push_front" | "push_back", [Ref, Int], Bool)
+                    | ("pop_front" | "pop_back" | "front" | "back", [Ref], Int)
+            ),
+            Self::Queue => matches!(
+                sig,
+                ("push", [Ref, Int], Bool) | ("pop" | "peek", [Ref], Int)
+            ),
+        }
+    }
+}
+enum Container {
+    Vec(Vec<i64>),
+    HashMap(HashMap<i64, i64>),
+    TreeMap(BTreeMap<i64, i64>),
+    HashSet(HashSet<i64>),
+    TreeSet(BTreeSet<i64>),
+    Deque(VecDeque<i64>),
+    Queue(VecDeque<i64>),
+}
+impl Container {
+    fn kind(&self) -> Kind {
+        match self {
+            Self::Vec(_) => Kind::Vec,
+            Self::HashMap(_) => Kind::HashMap,
+            Self::TreeMap(_) => Kind::TreeMap,
+            Self::HashSet(_) => Kind::HashSet,
+            Self::TreeSet(_) => Kind::TreeSet,
+            Self::Deque(_) => Kind::Deque,
+            Self::Queue(_) => Kind::Queue,
+        }
+    }
+    fn len(&self) -> usize {
+        match self {
+            Self::Vec(v) => v.len(),
+            Self::HashMap(v) => v.len(),
+            Self::TreeMap(v) => v.len(),
+            Self::HashSet(v) => v.len(),
+            Self::TreeSet(v) => v.len(),
+            Self::Deque(v) | Self::Queue(v) => v.len(),
+        }
     }
     fn position(n: i64) -> R<usize> {
         usize::try_from(n).map_err(|_| "vector index out of bounds".into())
     }
-}
-impl HostImports for Vectors {
-    fn supports(&self, import: &Import) -> bool {
-        import.alias == "vec"
-            && matches!(
-                (
-                    import.name.as_str(),
-                    import.parameters.as_slice(),
-                    import.returns
-                ),
-                ("new", [], Ty::Ref)
-                    | ("len", [Ty::Ref], Ty::Int)
-                    | ("get", [Ty::Ref, Ty::Int], Ty::Int)
-                    | ("set", [Ty::Ref, Ty::Int, Ty::Int], Ty::Bool)
-                    | ("push", [Ty::Ref, Ty::Int], Ty::Bool)
-                    | ("pop", [Ty::Ref], Ty::Int)
-            )
-    }
-    fn invoke(&mut self, import: &Import, args: &[Val]) -> R<Val> {
-        if !self.supports(import) {
-            return Err("ungranted local vector import".into());
+    fn grow(available: bool) -> R<()> {
+        if available {
+            Ok(())
+        } else {
+            Err("local container element limit exceeded".into())
         }
-        match (import.name.as_str(), args) {
-            ("new", []) => {
-                if self.vectors.len() >= MAX_VECTORS {
-                    return Err("vector count limit exceeded".into());
+    }
+    fn invoke(&mut self, name: &str, args: &[Val], available: bool) -> R<Val> {
+        if name == "len" && args.is_empty() {
+            return Ok(Val::Int(self.len() as i64));
+        }
+        // Hash and ordered implementations share exactly the same map/set API.
+        // No iteration order is exposed for a hash container.
+        macro_rules! map_ops {
+            ($m:expr) => {{
+                match (name, args) {
+                    ("contains", [Val::Int(k)]) => Ok(Val::Bool($m.contains_key(k))),
+                    ("get", [Val::Int(k)]) => $m
+                        .get(k)
+                        .copied()
+                        .map(Val::Int)
+                        .ok_or("map key not found".into()),
+                    ("set", [Val::Int(k), Val::Int(v)]) => {
+                        if !$m.contains_key(k) {
+                            Self::grow(available)?;
+                        }
+                        $m.insert(*k, *v);
+                        Ok(Val::Bool(true))
+                    }
+                    ("remove", [Val::Int(k)]) => Ok(Val::Bool($m.remove(k).is_some())),
+                    _ => Err("invalid map operation".into()),
                 }
-                self.vectors.push(Vec::new());
-                Ok(Val::Ref(NodeId(self.vectors.len() as u64)))
-            }
-            ("len", [Val::Ref(h)]) => Ok(Val::Int(self.vectors[self.index(*h)?].len() as i64)),
-            ("get", [Val::Ref(h), Val::Int(n)]) => {
-                let v = &self.vectors[self.index(*h)?];
-                v.get(Self::position(*n)?)
+            }};
+        }
+        macro_rules! set_ops {
+            ($m:expr) => {{
+                match (name, args) {
+                    ("contains", [Val::Int(k)]) => Ok(Val::Bool($m.contains(k))),
+                    ("insert", [Val::Int(k)]) => {
+                        if !$m.contains(k) {
+                            Self::grow(available)?;
+                        }
+                        Ok(Val::Bool($m.insert(*k)))
+                    }
+                    ("remove", [Val::Int(k)]) => Ok(Val::Bool($m.remove(k))),
+                    _ => Err("invalid set operation".into()),
+                }
+            }};
+        }
+        match self {
+            Self::Vec(v) => match (name, args) {
+                ("get", [Val::Int(n)]) => v
+                    .get(Self::position(*n)?)
                     .copied()
                     .map(Val::Int)
-                    .ok_or("vector index out of bounds".into())
-            }
-            ("set", [Val::Ref(h), Val::Int(n), Val::Int(value)]) => {
-                let i = self.index(*h)?;
-                *self.vectors[i]
-                    .get_mut(Self::position(*n)?)
-                    .ok_or("vector index out of bounds")? = *value;
-                Ok(Val::Bool(true))
-            }
-            ("push", [Val::Ref(h), Val::Int(value)]) => {
-                let i = self.index(*h)?;
-                if self.elements >= MAX_ELEMENTS {
-                    return Err("vector element limit exceeded".into());
+                    .ok_or("vector index out of bounds".into()),
+                ("set", [Val::Int(n), Val::Int(x)]) => {
+                    *v.get_mut(Self::position(*n)?)
+                        .ok_or("vector index out of bounds")? = *x;
+                    Ok(Val::Bool(true))
                 }
-                self.vectors[i].push(*value);
-                self.elements += 1;
-                Ok(Val::Bool(true))
-            }
-            ("pop", [Val::Ref(h)]) => {
-                let i = self.index(*h)?;
-                let value = self.vectors[i].pop().ok_or("pop from empty vector")?;
-                self.elements -= 1;
-                Ok(Val::Int(value))
-            }
-            _ => Err("invalid local vector invocation".into()),
+                ("push", [Val::Int(x)]) => {
+                    Self::grow(available)?;
+                    v.push(*x);
+                    Ok(Val::Bool(true))
+                }
+                ("pop", []) => v.pop().map(Val::Int).ok_or("pop from empty vector".into()),
+                _ => Err("invalid vector operation".into()),
+            },
+            Self::HashMap(v) => map_ops!(v),
+            Self::TreeMap(v) => match (name, args) {
+                ("lower_bound", [Val::Int(k)]) => v
+                    .range(*k..)
+                    .next()
+                    .map(|(k, _)| Val::Int(*k))
+                    .ok_or("tree map lower bound not found".into()),
+                _ => map_ops!(v),
+            },
+            Self::HashSet(v) => set_ops!(v),
+            Self::TreeSet(v) => match (name, args) {
+                ("lower_bound", [Val::Int(k)]) => v
+                    .range(*k..)
+                    .next()
+                    .copied()
+                    .map(Val::Int)
+                    .ok_or("tree set lower bound not found".into()),
+                _ => set_ops!(v),
+            },
+            Self::Deque(v) => match (name, args) {
+                ("push_front", [Val::Int(x)]) => {
+                    Self::grow(available)?;
+                    v.push_front(*x);
+                    Ok(Val::Bool(true))
+                }
+                ("push_back", [Val::Int(x)]) => {
+                    Self::grow(available)?;
+                    v.push_back(*x);
+                    Ok(Val::Bool(true))
+                }
+                ("pop_front", []) => v
+                    .pop_front()
+                    .map(Val::Int)
+                    .ok_or("pop from empty deque".into()),
+                ("pop_back", []) => v
+                    .pop_back()
+                    .map(Val::Int)
+                    .ok_or("pop from empty deque".into()),
+                ("front", []) => v.front().copied().map(Val::Int).ok_or("empty deque".into()),
+                ("back", []) => v.back().copied().map(Val::Int).ok_or("empty deque".into()),
+                _ => Err("invalid deque operation".into()),
+            },
+            Self::Queue(v) => match (name, args) {
+                ("push", [Val::Int(x)]) => {
+                    Self::grow(available)?;
+                    v.push_back(*x);
+                    Ok(Val::Bool(true))
+                }
+                ("pop", []) => v
+                    .pop_front()
+                    .map(Val::Int)
+                    .ok_or("pop from empty queue".into()),
+                ("peek", []) => v.front().copied().map(Val::Int).ok_or("empty queue".into()),
+                _ => Err("invalid queue operation".into()),
+            },
         }
+    }
+}
+
+#[derive(Default)]
+struct Arena {
+    containers: Vec<Container>,
+    elements: usize,
+}
+impl Arena {
+    fn index(&self, handle: NodeId) -> R<usize> {
+        let n = usize::try_from(handle.0).map_err(|_| "invalid local container handle")?;
+        let i = n.checked_sub(1).ok_or("invalid local container handle")?;
+        if i >= self.containers.len() {
+            return Err("invalid local container handle".into());
+        }
+        Ok(i)
+    }
+}
+impl HostImports for Arena {
+    fn supports(&self, import: &Import) -> bool {
+        Kind::alias(&import.alias).is_some_and(|kind| kind.supports(import))
+    }
+    fn invoke(&mut self, import: &Import, args: &[Val]) -> R<Val> {
+        let kind = Kind::alias(&import.alias)
+            .filter(|kind| kind.supports(import))
+            .ok_or("ungranted local container import")?;
+        if import.name == "new" && args.is_empty() {
+            if self.containers.len() >= MAX_CONTAINERS {
+                return Err("local container count limit exceeded".into());
+            }
+            self.containers.push(kind.new());
+            return Ok(Val::Ref(NodeId(self.containers.len() as u64)));
+        }
+        let Some((Val::Ref(handle), rest)) = args.split_first() else {
+            return Err("invalid local container handle".into());
+        };
+        let index = self.index(*handle)?;
+        let c = &mut self.containers[index];
+        if c.kind() != kind {
+            return Err("local container handle type mismatch".into());
+        }
+        let before = c.len();
+        let result = c.invoke(&import.name, rest, self.elements < MAX_ELEMENTS)?;
+        self.elements = self.elements - before + c.len();
+        Ok(result)
     }
 }
 
@@ -95,18 +301,21 @@ impl HostImports for Vectors {
 /// cannot be supplied by callers, persisted or returned as a result.
 fn run_checked(program: &Program) -> R<Val> {
     if program.ty() == Ty::Ref {
-        return Err("local vector handles cannot escape invocation".into());
+        return Err("local container handles cannot escape invocation".into());
     }
-    let value = program.run_with_host(&mut Vectors::default())?;
+    let value = program.run_with_host(&mut Arena::default())?;
     if matches!(value, Val::Ref(_)) {
-        return Err("local vector handles cannot escape invocation".into());
+        return Err("local container handles cannot escape invocation".into());
     }
     Ok(value)
 }
 
-fn only_vectors(program: &Program) -> bool {
+fn only_collections(program: &Program) -> bool {
     let imports = program.imports();
-    !imports.is_empty() && imports.iter().all(|import| Vectors::default().supports(import))
+    !imports.is_empty()
+        && imports
+            .iter()
+            .all(|import| Arena::default().supports(import))
 }
 
 pub fn run_source(source: &str, file: &str) -> R<Val> {
@@ -126,7 +335,7 @@ pub fn run_source(source: &str, file: &str) -> R<Val> {
 /// cannot enter this mode.
 pub fn run_source_auto(source: &str, file: &str) -> R<Val> {
     let program = compiler::check_source(source)?;
-    if only_vectors(&program) {
+    if only_collections(&program) {
         // Reuse the opt-in executor (which retains the actual source map).
         // Only compilation is repeated; guest effects execute exactly once.
         run_source(source, file)
@@ -140,7 +349,7 @@ pub fn run_source_auto(source: &str, file: &str) -> R<Val> {
 /// The decoder refuses reference literals, and this entry accepts no args.
 pub fn run_compiled(bytes: &[u8], explicit: bool) -> R<Val> {
     let program = compiler::load_compiled_package(bytes)?;
-    if explicit || only_vectors(&program) {
+    if explicit || only_collections(&program) {
         run_checked(&program)
     } else {
         program.run()
@@ -160,7 +369,7 @@ mod tests {
     }
     #[test]
     fn local_storage_bounds_and_no_invalid_handle_mutation() {
-        let mut h = Vectors::default();
+        let mut h = Arena::default();
         let new = import("new", vec![], Ty::Ref);
         let push = import("push", vec![Ty::Ref, Ty::Int], Ty::Bool);
         let pop = import("pop", vec![Ty::Ref], Ty::Int);
@@ -169,7 +378,7 @@ mod tests {
         let a = h.invoke(&new, &[]).unwrap();
         let b = h.invoke(&new, &[]).unwrap();
         assert_ne!(a, b);
-        for _ in 2..MAX_VECTORS {
+        for _ in 2..MAX_CONTAINERS {
             h.invoke(&new, &[]).unwrap();
         }
         assert!(h.invoke(&new, &[]).unwrap_err().contains("count limit"));
@@ -209,5 +418,91 @@ mod tests {
         );
         h.invoke(&push, &[b.clone(), Val::Int(7)]).unwrap();
         assert_eq!(h.invoke(&pop, &[b]).unwrap(), Val::Int(7));
+    }
+    #[test]
+    fn mixed_arena_budget_is_shared_and_releases_entries() {
+        let mut h = Arena::default();
+        let imp = |alias: &str, name: &str, parameters: Vec<Ty>, returns: Ty| Import {
+            alias: alias.into(),
+            name: name.into(),
+            parameters,
+            returns,
+        };
+        let new =
+            |h: &mut Arena, alias| h.invoke(&imp(alias, "new", vec![], Ty::Ref), &[]).unwrap();
+        let q = new(&mut h, "queue");
+        let m = new(&mut h, "hashmap");
+        let s = new(&mut h, "treeset");
+        let push = imp("queue", "push", vec![Ty::Ref, Ty::Int], Ty::Bool);
+        let pop = imp("queue", "pop", vec![Ty::Ref], Ty::Int);
+        let set = imp("hashmap", "set", vec![Ty::Ref, Ty::Int, Ty::Int], Ty::Bool);
+        let get = imp("hashmap", "get", vec![Ty::Ref, Ty::Int], Ty::Int);
+        let insert = imp("treeset", "insert", vec![Ty::Ref, Ty::Int], Ty::Bool);
+        let remove = imp("treeset", "remove", vec![Ty::Ref, Ty::Int], Ty::Bool);
+        let lower = imp("treeset", "lower_bound", vec![Ty::Ref, Ty::Int], Ty::Int);
+        for n in 0..MAX_ELEMENTS - 2 {
+            h.invoke(&push, &[q.clone(), Val::Int(n as i64)]).unwrap();
+        }
+        h.invoke(&set, &[m.clone(), Val::Int(i64::MIN), Val::Int(1)])
+            .unwrap();
+        h.invoke(&insert, &[s.clone(), Val::Int(i64::MAX)]).unwrap();
+        assert_eq!(h.elements, MAX_ELEMENTS);
+        // At full capacity, replacement and duplicate insertion still work
+        // without growing; a new entry in any other container must fail.
+        h.invoke(&set, &[m.clone(), Val::Int(i64::MIN), Val::Int(2)])
+            .unwrap();
+        assert_eq!(
+            h.invoke(&insert, &[s.clone(), Val::Int(i64::MAX)]).unwrap(),
+            Val::Bool(false)
+        );
+        assert!(h
+            .invoke(&push, &[q.clone(), Val::Int(9)])
+            .unwrap_err()
+            .contains("element limit"));
+        assert!(h
+            .invoke(&set, &[m.clone(), Val::Int(5), Val::Int(9)])
+            .unwrap_err()
+            .contains("element limit"));
+        assert!(h
+            .invoke(&insert, &[s.clone(), Val::Int(0)])
+            .unwrap_err()
+            .contains("element limit"));
+        assert_eq!(
+            h.invoke(&get, &[m.clone(), Val::Int(i64::MIN)]).unwrap(),
+            Val::Int(2)
+        );
+        assert_eq!(
+            h.invoke(&lower, &[s.clone(), Val::Int(i64::MAX)]).unwrap(),
+            Val::Int(i64::MAX)
+        );
+        assert_eq!(h.elements, MAX_ELEMENTS);
+        assert!(h
+            .invoke(&get, &[q.clone(), Val::Int(0)])
+            .unwrap_err()
+            .contains("type mismatch"));
+        assert_eq!(h.invoke(&pop, &[q.clone()]).unwrap(), Val::Int(0));
+        assert_eq!(h.elements, MAX_ELEMENTS - 1);
+        h.invoke(&set, &[m.clone(), Val::Int(5), Val::Int(9)])
+            .unwrap();
+        assert_eq!(h.elements, MAX_ELEMENTS);
+        assert_eq!(
+            h.invoke(&remove, &[s.clone(), Val::Int(i64::MAX)]).unwrap(),
+            Val::Bool(true)
+        );
+        assert_eq!(
+            h.invoke(&remove, &[s, Val::Int(i64::MAX)]).unwrap(),
+            Val::Bool(false)
+        );
+        h.invoke(&push, &[q, Val::Int(-1)]).unwrap();
+        assert_eq!(h.elements, MAX_ELEMENTS);
+        // Count budget is also shared across kinds even for empty containers.
+        for n in 3..MAX_CONTAINERS {
+            new(&mut h, if n % 2 == 0 { "treemap" } else { "hashset" });
+        }
+        assert!(h
+            .invoke(&imp("deque", "new", vec![], Ty::Ref), &[])
+            .unwrap_err()
+            .contains("count limit"));
+        assert_eq!(h.elements, MAX_ELEMENTS);
     }
 }

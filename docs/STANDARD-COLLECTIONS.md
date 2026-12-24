@@ -1,4 +1,4 @@
-# Standard containers: first local Vec/Stack slice
+# Standard containers: local Int collections
 
 ## Physical containers and the logical relation graph
 
@@ -28,10 +28,9 @@ range by k point lookups costs O(k), not O(1). A future middle insert or
 remove must shift elements, O(N), and is intentionally absent today.
 These are structural complexity properties of the actual Rust Vec storage
 and direct indexing; interpreter/host overhead and runtime benchmarking
-are separate. No Map/Set/Deque or persistent relationship indexing is
-claimed. Next add Map/Set/Deque using standard Rust collections with
-defined ordering/iteration and resource limits, only when real examples
-need them. A persistent relation index is separately committed with its
+are separate. Map/Set/Deque/Queue now share the same local arena, using
+standard Rust containers as described below. No persistent relationship
+indexing is claimed. A persistent relation index is separately committed with its
 graph state, preserving transaction visibility and scoped permissions.
 
 ## Actual runnable API
@@ -59,8 +58,8 @@ Copy the [vector template](../examples/collections/vector.bina) and run
 execution does not need it.
 Indices are zero-based. Push and set return true on success; invalid
 indices, empty pop, wrong type/signature or resource exhaustion fail
-the invocation with a diagnostic. Limits: 64 local vectors and 65,536
-total live Int elements; the existing checked runtime fuel also applies.
+the invocation with a diagnostic. Shared limits: 64 local containers and 65,536
+total live entries (one map pair is one entry); the existing checked runtime fuel also applies.
 Aliasing a local vector shares its mutation, while separate new vectors
 are independent. No deletion of a live handle during an invocation;
 pop removes an element, and all containers are reclaimed at invocation
@@ -68,14 +67,14 @@ end even after failure.
 
 This is a small hosted library, not built-in generic Vec syntax or a
 new persistent Ref type. The existing opaque Ref value is reused only
-within this isolated source execution host. There is no Int-to-Ref cast,
+within this isolated source/checked IR execution host. There is no Int-to-Ref cast,
 no external handle input, no Ref result, no graph/IO imports, and no
 persistent host is mixed into the invocation. A program must declare
 exact supported signatures. Ordinary `bina run` on a source file
-(`.bina` or `.bpl`) selects the local vector host only when the import set
+(`.bina` or `.bpl`) selects the local container host only when the import set
 is nonempty and every declared import matches its exact whitelist.
-Pure programs run as before; a mixed, unknown or wrong-signature import
-set keeps the old unresolved-import failure. It does not grant graph/IO,
+Pure programs run as before; an unknown or wrong-signature import
+(even mixed with valid container imports) keeps the old unresolved-import failure. It does not grant graph/IO,
 even if the unauthorized import is unused. A directly supplied, validated checked IR package (BINAIR01) now enters
 the same restricted path; saved graph snapshots, dependency-linked package
 store calls and native images cannot. `check-json` still reports the local import
@@ -84,7 +83,7 @@ Local handle numbers are not durable
 identities. Pure native build, application graph host and strict
 self-hosting source compiler are not extended with this capability.
 The graph still represents a checked program's semantics, but the
-runtime's working vector data is physical Rust storage.
+runtime's working container data is physical Rust storage.
 
 ## Readable while syntax (same IR)
 
@@ -148,7 +147,7 @@ Expected: `51`, exactly as ordinary source run. This uses existing checked
 BINAIR01 serialization/validation, not native BPK objects. The explicit
 `bina run-collections vector.bpk` diagnostic entry also works. Each invocation
 creates a fresh arena; no external handle input or Ref output, graph authority,
-IO or dependency linking. Unknown or mixed imports are rejected even when
+IO or dependency linking. Unknown imports or mixes containing an unsupported import are rejected even when
 unused; exact imported signatures only. File loading is bounded to the existing
 64 MiB checked decoder limit and rejects symlinks/nonregular files. Pure checked
 packages still execute without a host. Malformed/foreign packages fail closed.
@@ -156,3 +155,63 @@ Native builds and package-store execution remain unchanged. Compiled checks
 cannot report source spans because the checked package does not contain the
 original source map. Vector errors retain the same categories (out-of-bounds,
 empty pop, handle escape). Dynamic Vec is not a fixed-length array type.
+
+### Standard Int collections in the same arena
+
+All aliases are exact, explicit typed imports. Each has
+`new()->Ref`, `len(c:Ref)->Int`. Other operations below use the Ref as
+the first argument (all key/value types are Int). A Ref from another kind
+is rejected at runtime before mutation; no external input/return of an
+opaque handle. Multiple *authorized* container kinds can be used in one
+program; participating imports from the graph or I/O hosts are rejected.
+
+| Alias | Remaining exact operations | Rust storage and structural complexity |
+|---|---|---|
+| `vec` | get(c,index)->Int; set(c,index,value)->Bool; push(c,value)->Bool; pop(c)->Int | Vec; O(1) indexing/pop, amortized O(1) push (reallocation worst O(N)); LIFO stack |
+| `hashmap` | contains(c,key)->Bool; get(c,key)->Int; set(c,key,value)->Bool; remove(c,key)->Bool | HashMap; expected/average O(1) lookup/update/delete, insertion amortized, pathological worst O(N); no order API |
+| `treemap` | same as hashmap, plus lower_bound(c,key)->Int | BTreeMap; O(log N) operations and first range position, deterministic signed Int order |
+| `hashset` | contains(c,key)->Bool; insert(c,key)->Bool; remove(c,key)->Bool | HashSet; expected/average O(1) lookup/insert/delete, insertion amortized, pathological worst O(N); no order API |
+| `treeset` | same as hashset, plus lower_bound(c,key)->Int | BTreeSet; O(log N) operations and first range position, deterministic signed Int order |
+| `deque` | push_front(c,value)->Bool; push_back(c,value)->Bool; pop_front(c)->Int; pop_back(c)->Int; front(c)->Int; back(c)->Int | VecDeque; amortized O(1) push either end, O(1) pops/peek (occasional reallocation O(N)) |
+| `queue` | push(c,value)->Bool; pop(c)->Int; peek(c)->Int | VecDeque; FIFO, same bounds as deque |
+
+`map.get` for a missing key fails, never silently returns zero; use
+`contains` if absence is expected. `map.set` returns true on success
+and overwrites an existing value; `remove` is true if an item existed.
+Set insertion is true only for a new key and removal only for an existing
+key. Empty pop/peek fails. Ordered lower_bound returns the **key**, not
+the map value: the smallest key equal to or greater than the requested key,
+or an explicit diagnostic if there is none. It uses the underlying
+`range(key..).next()`; a future k-result range operation would cost
+O(log N + k), but returning multiple keys is not provided yet. No hash
+iteration order or timings are guaranteed.
+
+A single arena owns at most 64 live handles and 65,536 total live entries
+across all seven kinds; a map key/value pair is one entry. Overwrite and
+duplicate set insertion do not increase the count, removal/pop releases an
+entry; an insertion rejected by the shared limit leaves the old container
+unchanged. This is a logical entry limit, not an exact heap byte limit:
+capacity and Rust collection overhead remain implementation details.
+The existing interpreter fuel/call-depth limits also apply, and all
+arena memory is dropped at the end of each invocation (success or failure).
+There is no general deallocation, persistent Ref, fixed-size array type,
+generic key/value type, or native collection ABI in this slice.
+
+Actual runnable examples, each returns true:
+- [frequency.bina](../examples/collections/frequency.bina) counts duplicate
+  integers, updates values, and exercises hash-set membership.
+- [ordered.bina](../examples/collections/ordered.bina) inserts unsorted
+  signed keys; verifies exact and in-between lower bounds, removal and
+  duplicate behavior for both tree collections.
+- [queue.bina](../examples/collections/queue.bina) exercises FIFO ordering,
+  interleaved enqueues, and both deque ends.
+
+The CLI test compiles each through source -> graph snapshot -> existing
+checked IR package, runs both entry points and compares actual results.
+Tests include missing values, empty queue/deque, wrong handle kind,
+forbidden hash ordering, invalid signatures/mixed external imports,
+no Ref escape, malformed package, repeated invocation and the unchanged
+native import rejection. A separate unit test fills the shared arena
+across kinds, verifies replacement/duplicate insertion at capacity,
+rejects growth, removes and reinserts, and checks the shared handle cap.
+These verify functionality and boundary behavior, not performance timing.

@@ -454,3 +454,21 @@ MIN/MAX, malformed decimal/UTF-8, Chinese+emoji+combining scalars, byte
 versus scalar lengths, slice bounds, unknown imports and mixed permissions;
 the budget unit test exercises maximum-sized inputs. No source location
 is fabricated for compiled IR diagnostics.
+
+### Non-throwing checks for expected missing/invalid values
+
+`int.valid(value:Bytes)->Bool` runs the same checked ASCII-decimal parser as
+`int.parse`: syntax/overflow return false; matching signed-i64 data returns
+true. This is not a catch-all: unknown imports, invalid types and exhausted
+text work budget are errors. It charges the same work as parse.
+
+`treemap.has_lower_bound(c:Ref,key:Int)->Bool` and
+`treeset.has_lower_bound(c:Ref,key:Int)->Bool` check whether a key equal to
+or greater than the argument exists using `range(key..).next()`. Empty or
+above-maximum range returns false, otherwise true; O(log N), with no
+sentinel. Wrong handle kinds still fail. The existing `lower_bound` remains
+an explicit error for a missing range, and hash containers do not expose
+these ordered operations.
+
+See `examples/collections/guards.bina`, which runs the same on source and
+checked IR packages.

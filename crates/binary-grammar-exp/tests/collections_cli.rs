@@ -703,6 +703,19 @@ fn local_text_prelude_and_checked_package_equivalence() {
         err(cli(&["run",s.to_str().unwrap()]),error);
         err(cli(&["run",p.to_str().unwrap()]),error);
     }
+    let guard=include_str!("../../../examples/collections/guards.bina");
+    let (s,p)=compile("guards",guard);
+    ok(cli(&["run",s.to_str().unwrap()]),"true");
+    ok(cli(&["run",p.to_str().unwrap()]),"true");
+    for (n,code,error) in [
+        ("guard-kind","fn main()->Bool{treeset.has_lower_bound(treemap.new(),1)}","local container handle type mismatch"),
+        ("guard-forged","import int.valid(x:Int)->Bool;fn main()->Bool{int.valid(1)}","unresolved package imports"),
+    ] {
+        let (s,p)=compile(n,code);
+        err(cli(&["run",s.to_str().unwrap()]),error);
+        err(cli(&["run",p.to_str().unwrap()]),error);
+    }
+    assert!(check_source("fn main()->Bool{hashmap.has_lower_bound(hashmap.new(),0)}").is_err());
     // Actual prelude references preserve explicit wrong signatures and deny unknown host methods.
     assert!(check_source("fn main()->Int{utf8.read_file()}").is_err());
     assert!(check_source("fn main()->Int{int.parse(2)}").is_err());

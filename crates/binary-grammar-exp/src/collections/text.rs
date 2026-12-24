@@ -21,6 +21,7 @@ pub(super) fn signature(alias: &str, name: &str) -> Option<(&'static [Ty], Ty)> 
     use Ty::{Bool, Bytes, Int};
     Some(match (alias, name) {
         ("int", "parse") => (&[Bytes], Int),
+        ("int", "valid") => (&[Bytes], Bool),
         ("int", "format") => (&[Int], Bytes),
         ("utf8", "valid") => (&[Bytes], Bool),
         ("utf8", "len") => (&[Bytes], Int),
@@ -32,6 +33,23 @@ pub(super) fn signature(alias: &str, name: &str) -> Option<(&'static [Ty], Ty)> 
 }
 pub(super) fn supports(i: &Import) -> bool {
     signature(&i.alias, &i.name).is_some_and(|(p, r)| i.parameters == p && i.returns == r)
+}
+// Only these two expected data failures are converted into validation false.
+enum DecimalError {
+    Syntax,
+    Overflow,
+}
+fn decimal(raw: &[u8]) -> Result<i64, DecimalError> {
+    let digits = if matches!(raw.first(), Some(b'+' | b'-')) {
+        &raw[1..]
+    } else {
+        raw
+    };
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return Err(DecimalError::Syntax);
+    }
+    let s = std::str::from_utf8(raw).map_err(|_| DecimalError::Syntax)?;
+    s.parse::<i64>().map_err(|_| DecimalError::Overflow)
 }
 fn utf8(bytes: &Bytes) -> R<&str> {
     std::str::from_utf8(bytes.as_slice()).map_err(|_| "invalid UTF-8 text".into())
@@ -52,21 +70,16 @@ impl TextWork {
             return Err("ungranted local text import".into());
         }
         match (i.alias.as_str(), i.name.as_str(), args) {
-            ("int", "parse", [Val::Bytes(b)]) => {
+            ("int", "parse" | "valid", [Val::Bytes(b)]) => {
                 self.reserve(b.as_slice().len() * 3)?;
-                let raw = b.as_slice();
-                let digits = if matches!(raw.first(), Some(b'+' | b'-')) {
-                    &raw[1..]
-                } else {
-                    raw
-                };
-                if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
-                    return Err("invalid decimal integer text".into());
+                let result = decimal(b.as_slice());
+                if i.name == "valid" {
+                    return Ok(Val::Bool(result.is_ok()));
                 }
-                let s = std::str::from_utf8(raw).map_err(|_| "invalid decimal integer text")?;
-                s.parse::<i64>()
-                    .map(Val::Int)
-                    .map_err(|_| "decimal integer overflow".into())
+                result.map(Val::Int).map_err(|e| match e {
+                    DecimalError::Syntax => "invalid decimal integer text".into(),
+                    DecimalError::Overflow => "decimal integer overflow".into(),
+                })
             }
             ("int", "format", [Val::Int(n)]) => {
                 self.reserve(20)?;
@@ -156,6 +169,10 @@ mod tests {
         }
         assert!(host
             .invoke(&import("utf8", "valid"), &args)
+            .unwrap_err()
+            .contains("work byte limit"));
+        assert!(host
+            .invoke(&import("int", "valid"), &args)
             .unwrap_err()
             .contains("work byte limit"));
         assert!(Bytes::new(&vec![0; Bytes::MAX_LEN + 1]).is_err());

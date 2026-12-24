@@ -86,6 +86,7 @@ impl Kind {
             (Self::HashMap | Self::TreeMap, "set") => (&[Ref, Int, Int][..], Bool),
             (Self::HashSet | Self::TreeSet, "contains" | "insert" | "remove") => (&[Ref, Int][..], Bool),
             (Self::TreeMap | Self::TreeSet, "lower_bound") => (&[Ref, Int][..], Int),
+            (Self::TreeMap | Self::TreeSet, "has_lower_bound") => (&[Ref, Int][..], Bool),
             (Self::Deque, "push_front" | "push_back") => (&[Ref, Int][..], Bool),
             (Self::Deque, "pop_front" | "pop_back" | "front" | "back") => (&[Ref][..], Int),
             (Self::Queue, "push") => (&[Ref, Int][..], Bool),
@@ -250,6 +251,7 @@ impl Container {
             },
             Self::HashMap(v) => map_ops!(v),
             Self::TreeMap(v) => match (name, args) {
+                ("has_lower_bound", [Val::Int(k)]) => Ok(Val::Bool(v.range(*k..).next().is_some())),
                 ("lower_bound", [Val::Int(k)]) => v
                     .range(*k..)
                     .next()
@@ -259,6 +261,7 @@ impl Container {
             },
             Self::HashSet(v) => set_ops!(v),
             Self::TreeSet(v) => match (name, args) {
+                ("has_lower_bound", [Val::Int(k)]) => Ok(Val::Bool(v.range(*k..).next().is_some())),
                 ("lower_bound", [Val::Int(k)]) => v
                     .range(*k..)
                     .next()

@@ -1,0 +1,16 @@
+fn main()->Bool {
+    let m=treemap.new();
+    let s=treeset.new();
+    let empty:Bool=treemap.has_lower_bound(m,0)==false && treeset.has_lower_bound(s,0)==false;
+    let m_ok:Bool=treemap.set(m,-3,10);
+    let s_ok:Bool=treeset.insert(s,7);
+    let count:Int=if int.valid("-9223372036854775808") {int.parse("+00042")} else {0};
+    empty && m_ok && s_ok && count==42 &&
+      int.valid("9223372036854775807") && int.valid("9223372036854775808")==false &&
+      int.valid("-9223372036854775809")==false && int.valid(bytes(0x))==false &&
+      int.valid(" 1")==false && int.valid("１")==false && int.valid(bytes(0xff))==false &&
+      treemap.has_lower_bound(m,-4) && treemap.has_lower_bound(m,-3) &&
+      treemap.has_lower_bound(m,-2)==false && treemap.lower_bound(m,-3)==-3 &&
+      treeset.has_lower_bound(s,0) && treeset.has_lower_bound(s,7) &&
+      treeset.has_lower_bound(s,8)==false && treeset.lower_bound(s,0)==7
+}

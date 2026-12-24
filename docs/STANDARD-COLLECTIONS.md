@@ -53,7 +53,10 @@ fn main()->Int {
 }
 ```
 
-Run `bina run-collections example.bina` (returns 51).
+Copy the [vector template](../examples/collections/vector.bina) and run
+`bina run example.bina` (returns 51). The explicit diagnostic entry
+`bina run-collections example.bina` is also available, but everyday source
+execution does not need it.
 Indices are zero-based. Push and set return true on success; invalid
 indices, empty pop, wrong type/signature or resource exhaustion fail
 the invocation with a diagnostic. Limits: 64 local vectors and 65,536
@@ -68,7 +71,15 @@ new persistent Ref type. The existing opaque Ref value is reused only
 within this isolated source execution host. There is no Int-to-Ref cast,
 no external handle input, no Ref result, no graph/IO imports, and no
 persistent host is mixed into the invocation. A program must declare
-exact supported signatures. Local handle numbers are not durable
+exact supported signatures. Ordinary `bina run` on a source file
+(`.bina` or `.bpl`) selects the local vector host only when the import set
+is nonempty and every declared import matches its exact whitelist.
+Pure programs run as before; a mixed, unknown or wrong-signature import
+set keeps the old unresolved-import failure. It does not grant graph/IO,
+even if the unauthorized import is unused. A stored graph/package cannot
+enter this automatic path. `check-json` still reports the local import
+count because it is a local type-check contract, not a runtime result.
+Local handle numbers are not durable
 identities. Pure native build, application graph host and strict
 self-hosting source compiler are not extended with this capability.
 The graph still represents a checked program's semantics, but the
@@ -112,7 +123,7 @@ pass. Run:
 
 ```sh
 cargo build --locked -p binary-grammar-exp --bin bina
-target/debug/bina run-collections examples/collections/brackets.bina
+target/debug/bina run examples/collections/brackets.bina
 target/debug/bina run examples/collections/primes.bina
 cargo test --locked -p binary-grammar-exp --test collections_cli
 cargo test --locked -p binary-grammar-exp --lib collections::tests

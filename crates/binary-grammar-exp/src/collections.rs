@@ -107,6 +107,25 @@ pub fn run_source(source: &str, file: &str) -> R<Val> {
     program.run_with_host(&mut Vectors::default())
 }
 
+/// Ordinary *source* run preserves pure execution unless every declared
+/// import exactly matches this local host. No fallback chains or graph/IO
+/// authority are introduced. A graph/package caller cannot enter this mode.
+pub fn run_source_auto(source: &str, file: &str) -> R<Val> {
+    let program = compiler::check_source(source)?;
+    let imports = program.imports();
+    if !imports.is_empty()
+        && imports
+            .iter()
+            .all(|import| Vectors::default().supports(import))
+    {
+        // Reuse the opt-in executor (which retains the actual source map).
+        // Only compilation is repeated; guest effects execute exactly once.
+        run_source(source, file)
+    } else {
+        program.run()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

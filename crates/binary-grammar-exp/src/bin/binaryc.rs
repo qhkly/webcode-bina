@@ -329,6 +329,10 @@ fn cli() -> R<()> {
             path.extension().and_then(|e| e.to_str()),
             Some("bina" | "bpl")
         ) {
+            if a[0]=="run" && a.len()==2 {
+                println!("{}",binary_grammar_exp::collections::run_source_auto(&s,&a[1])?);
+                return Ok(());
+            }
             compiler::source_to_graph(&s)?
         } else {
             s

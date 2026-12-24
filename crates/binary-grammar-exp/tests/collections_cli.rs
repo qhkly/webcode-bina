@@ -101,7 +101,7 @@ fn local_vector_examples_and_host_boundary() {
     )
     .unwrap();
     ok(cli(&["run-collections", file]), "true");
-    err(cli(&["run", file]), "unresolved package imports");
+    ok(cli(&["run", file]), "true");
     fs::write(
         &p,
         include_str!("../../../examples/collections/primes.bina"),
@@ -147,4 +147,36 @@ fn local_vector_examples_and_host_boundary() {
         cli(&["run-collections", file]),
         "ungranted host import vec.new",
     );
+    err(cli(&["run", file]), "unresolved package imports");
+    fs::write(&p, "import vec.new()->Ref; import refs.input(i:Int)->Ref; fn main()->Int{let v:Ref=vec.new();0}").unwrap();
+    err(cli(&["run", file]), "unresolved package imports");
+    fs::write(
+        &p,
+        "import refs.input(i:Int)->Ref;fn main()->Int{let x:Ref=refs.input(1);0}",
+    )
+    .unwrap();
+    err(cli(&["run", file]), "unresolved package imports");
+    fs::write(&p, "import vec.new()->Ref;fn main()->Ref{vec.new()}").unwrap();
+    err(cli(&["run", file]), "handles cannot escape");
+    fs::write(
+        &p,
+        "import vec.new()->Ref;import vec.len(v:Ref)->Int;fn main()->Int{vec.len(vec.new())}",
+    )
+    .unwrap();
+    ok(cli(&["run", file]), "0");
+    let w = t.0.join("vec.wml");
+    let graph = cli(&["graph", file]);
+    assert!(graph.status.success());
+    fs::write(&w, graph.stdout).unwrap();
+    err(
+        cli(&["run", w.to_str().unwrap()]),
+        "unresolved package imports",
+    );
+    let exe = t.0.join("unsupported-native");
+    let output = cli(&["build", file, exe.to_str().unwrap()]);
+    assert!(
+        !output.status.success(),
+        "native build must not pretend it supports vec imports"
+    );
+    assert!(!exe.exists());
 }

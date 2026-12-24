@@ -1,0 +1,14 @@
+import vec.new()->Ref;
+import vec.len(v:Ref)->Int;
+import vec.get(v:Ref,i:Int)->Int;
+import vec.set(v:Ref,i:Int,x:Int)->Bool;
+import vec.push(v:Ref,x:Int)->Bool;
+import vec.pop(v:Ref)->Int;
+
+fn main()->Int {
+    let values:Ref=vec.new();
+    let a:Bool=vec.push(values,7);
+    let b:Bool=vec.push(values,9);
+    let c:Bool=vec.set(values,0,42);
+    vec.get(values,0)+vec.pop(values)
+}

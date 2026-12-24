@@ -222,29 +222,26 @@ impl ExecutionStats {
 }
 impl Expr {
     pub(super) fn check_fold_imports(&self, imports: &BTreeMap<NodeId,Import>) -> R<()> {
-        use std::collections::BTreeSet;
+        use crate::collections::IterationKind;
         fn bare(mut e:&Expr)->&Expr {
             while let Expr::Located(_,inner)=e { e=inner; }
             e
         }
-        fn known_array(e:&Expr,imports:&BTreeMap<NodeId,Import>,known:&BTreeSet<NodeId>)->bool {
+        fn known_kind(e:&Expr,imports:&BTreeMap<NodeId,Import>,known:&BTreeMap<NodeId,IterationKind>)->Option<IterationKind> {
             match bare(e) {
-                Expr::Ref(id,Ty::Ref)=>known.contains(id),
-                Expr::Call(id,Ty::Ref,_)=>imports.get(id)==crate::collections::standard_import("array.new").as_ref(),
-                _=>false,
+                Expr::Ref(id,Ty::Ref)=>known.get(id).copied(),
+                Expr::Call(id,Ty::Ref,_)=>IterationKind::ALL.into_iter().find(|kind|imports.get(id)==crate::collections::standard_import(kind.constructor()).as_ref()),
+                _=>None,
             }
         }
-        fn walk(e:&Expr,imports:&BTreeMap<NodeId,Import>,known:&mut BTreeSet<NodeId>)->R<()> {
+        fn walk(e:&Expr,imports:&BTreeMap<NodeId,Import>,known:&mut BTreeMap<NodeId,IterationKind>)->R<()> {
             match e {
                 Expr::ArrayFold(fold_ids,a,b,c) => {
                     let [_,_,len,get]=fold_ids.as_ref();
-                    for (id,name) in [(len,"array.len"),(get,"array.get")] {
-                        if imports.get(id)!=crate::collections::standard_import(name).as_ref() {
-                            return Err("array fold requires exact standard array imports".into());
-                        }
-                    }
-                    if !matches!(bare(a),Expr::Ref(..)) || !known_array(a,imports,known) {
-                        return Err("array fold requires a local fixed Array from array.new (not Vec or unknown Ref)".into());
+                    let kind=IterationKind::from_imports(imports.get(len),imports.get(get))
+                        .ok_or("iteration requires exact standard array or Vec imports")?;
+                    if !matches!(bare(a),Expr::Ref(..)) || known_kind(a,imports,known)!=Some(kind) {
+                        return Err("iteration requires a local fixed Array or Vec matching its exact constructor (not unknown Ref or mismatched kind)".into());
                     }
                     walk(a,imports,known)?; walk(b,imports,known)?; walk(c,imports,known)?;
                 }
@@ -252,10 +249,10 @@ impl Expr {
                 Expr::Call(_,_,args) => for a in args { walk(a,imports,known)?; },
                 Expr::Let(id,init,body)=>{
                     walk(init,imports,known)?;
-                    let is_array=known_array(init,imports,known);
-                    if is_array { known.insert(*id); }
+                    let kind=known_kind(init,imports,known);
+                    if let Some(kind)=kind { known.insert(*id,kind); }
                     let result=walk(body,imports,known);
-                    if is_array { known.remove(id); }
+                    if kind.is_some() { known.remove(id); }
                     result?;
                 }
                 Expr::Bin(_,a,b)=>{walk(a,imports,known)?;walk(b,imports,known)?;}
@@ -266,7 +263,7 @@ impl Expr {
             }
             Ok(())
         }
-        walk(self,imports,&mut BTreeSet::new())
+        walk(self,imports,&mut BTreeMap::new())
     }
     fn kind(&self) -> &'static str {
         match self {
@@ -437,13 +434,10 @@ impl Expr {
             return Err("expected array fold".into());
         };
         let [item, acc, len_target, get_target] = fold_ids.as_ref();
-        let check = |id: &NodeId, name: &str| {
-            let expected = crate::collections::standard_import(name);
-            !functions.contains_key(id) && host.as_ref().and_then(|h|h.imports.get(id)) == expected.as_ref()
-        };
-        if !check(len_target, "array.len") || !check(get_target, "array.get") {
-            return Err("array fold requires exact standard array imports".into());
-        }
+        use crate::collections::IterationKind;
+        let kind=host.as_ref().and_then(|h|IterationKind::from_imports(h.imports.get(len_target),h.imports.get(get_target)))
+            .filter(|_|!functions.contains_key(len_target)&&!functions.contains_key(get_target))
+            .ok_or("iteration requires exact standard array or Vec imports")?;
         let source_val = source.eval(env, functions, depth, fuel, debug, profile, host)?;
         let initial = init.eval(env, functions, depth, fuel, debug, profile, host)?;
         if item == acc || env.contains_key(item) || env.contains_key(acc) {
@@ -458,10 +452,14 @@ impl Expr {
             if !value_has_type(&value,import.returns) { return Err("host result type mismatch".into()); }
             Ok(value)
         };
-        let Val::Int(len)=read(*len_target, &[source_val.clone()], fuel, host)? else { return Err("array length type".into()); };
-        if len < 0 { return Err("invalid array length".into()); }
-        env.insert(*acc,initial);
+        // Pin structure after evaluating source and initial state. The
+        // invocation-local Arena denies push/pop through all aliases.
+        let pinned=kind==IterationKind::Vec;
+        if pinned { host.as_mut().ok_or("host grant absent")?.capabilities.begin_vec_iteration(&source_val)?; }
         let result=(||{
+            let Val::Int(len)=read(*len_target, &[source_val.clone()], fuel, host)? else { return Err("iteration length type".into()); };
+            if len < 0 { return Err("invalid iteration length".into()); }
+            env.insert(*acc,initial);
             for index in 0..len {
                 if *fuel == 0 { return Err("loop budget exceeded".into()); }
                 *fuel -= 1;
@@ -473,6 +471,10 @@ impl Expr {
             env.get(acc).cloned().ok_or("unbound fold state".into())
         })();
         env.remove(item); env.remove(acc);
+        if pinned {
+            let released=host.as_mut().ok_or("host grant absent")?.capabilities.end_vec_iteration(&source_val);
+            if result.is_ok() { released?; }
+        }
         result
     }
     fn eval_inner(
@@ -797,6 +799,10 @@ pub struct Import {
 pub trait HostImports {
     fn supports(&self, import: &Import) -> bool;
     fn invoke(&mut self, import: &Import, args: &[Val]) -> R<Val>;
+    /// Trusted local hosts may opt in to protected Vec traversal. Hosts
+    /// that do not implement the guard fail closed; no new import exists.
+    fn begin_vec_iteration(&mut self, _value:&Val)->R<()> { Err("host lacks protected Vec traversal".into()) }
+    fn end_vec_iteration(&mut self, _value:&Val)->R<()> { Err("host lacks protected Vec traversal".into()) }
 }
 
 struct HostContext<'a> {

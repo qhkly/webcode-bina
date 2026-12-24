@@ -335,13 +335,17 @@ impl<'a> Lower<'a> {
                     _=>return Err("array fold accumulator must be Int, Bool or Bytes".into()),
                 };
                 let len=self.get(n,"fold-len")?; let get=self.get(n,"fold-get")?;
-                for (id,name) in [(len,"array.len"),(get,"array.get")] {
+                let len_label=self.label(len)?;
+                let kind=crate::collections::IterationKind::ALL.into_iter()
+                    .find(|k|len_label==format!("import:{}",k.len()))
+                    .ok_or("iteration requires exact standard array or Vec imports")?;
+                for (id,name) in [(len,kind.len()),(get,kind.get())] {
                     let expected=crate::collections::standard_import(name).ok_or("unknown array import")?;
                     let (params,ret)=self.signatures.get(&id).ok_or("missing array fold import")?;
                     if self.label(id)?!=format!("import:{name}") ||
                        self.label(self.get(id,"op")?)?!="package-import" ||
                        params.iter().map(|(_,t)|*t).collect::<Vec<_>>()!=expected.parameters || *ret!=expected.returns {
-                        return Err("array fold requires exact standard array imports".into());
+                        return Err("iteration requires exact standard array or Vec imports".into());
                     }
                 }
                 let source=self.sub(n,"fold-source",depth)?;

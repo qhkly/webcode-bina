@@ -1147,7 +1147,13 @@ mod native_identity_tests {
         let import=p.0.imports.values_mut().find(|i|i.alias=="array" && i.name=="len").unwrap();
         import.alias="vec".into(); // Same signature, wrong capability.
         let forged=encode(&p.0)?;
-        assert!(decode(&forged).err().unwrap().contains("exact standard array imports"));
+        assert!(decode(&forged).err().unwrap().contains("exact standard array or Vec imports"));
+        let mut p=super::super::check_source(src)?;
+        for import in p.0.imports.values_mut().filter(|i|i.alias=="array" && matches!(i.name.as_str(),"len"|"get")){
+            import.alias="vec".into(); // Valid pair, wrong source kind.
+        }
+        let forged=encode(&p.0)?;
+        assert!(decode(&forged).err().unwrap().contains("mismatched kind"));
         let mut p=super::super::check_source(src)?;
         fn bare(e:&mut Expr)->&mut Expr {
             match e {Expr::Located(_,inner)=>bare(inner),_=>e}

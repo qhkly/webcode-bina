@@ -299,8 +299,9 @@ It cannot resize the fixed Array.
 
 This narrow feature deliberately requires a local binding demonstrably
 created by the exact standard `array.new` import (or a lexically proven
-alias). Vec, unknown Ref and references returned from arbitrary functions
-are not guessed to be Arrays. Both graph lowering and checked-IR decoding
+alias). Vec is supported separately with the protected behavior below;
+unknown Ref and references returned from arbitrary functions are not guessed
+to be Arrays. Both graph lowering and checked-IR decoding
 validate origin and exact len/get imports; the host independently checks
 the actual handle kind. The graph uses the additive `array-fold` op and
 BINAIR01 reserves new checked expression opcode 11: old opcodes and
@@ -309,8 +310,7 @@ new opcode. The runtime maintains the iteration index and accumulator
 directly: no temporary collection, no recursion, no copied input.
 Traversal is O(N) plus the actual work of the body; loop and host-read
 fuel are both charged against existing invocation limits. Native objects,
-strict Bina-owned writer/type policy and dynamic Vec iteration
-are not supported by this increment.
+and strict Bina-owned writer/type policy remain unsupported.
 
 The earlier alternative of emulating this with a one-cell hidden Array
 would consume user container capacity and obscure ownership; recursion
@@ -319,7 +319,7 @@ as a break would change ordinary fold semantics. This specialized,
 checked expression is deliberately smaller and safer than adding
 arbitrary mutable states. The test suite checks source, stored graph and
 checked package parity, alias writes, nested/scoped folds, type errors,
-unproven Ref/Vec, forged same-signature import identity, empty input,
+unproven Ref, mismatched collection kind, forged same-signature import identity, empty input,
 all iterations with false accumulator, exact invocation counts, and
 fuel exhaustion. Run the executable fixture with
 `bina run examples/collections/array-fold.bina` (13).
@@ -354,6 +354,56 @@ result and increment the count. This requires no new bytecode opcode,
 hidden container, copying, recursion, or new host permissions.
 The previously generated pure and fold package bytes remain unchanged.
 Array origin, lifetime, host and fuel rules remain identical. Unknown
-Ref, Vec and Ref-valued bodies are rejected in this initial hosted
-subset; native and strict Bina-owned compilation remain unsupported.
+Ref and Ref-valued bodies are rejected in this hosted subset; native
+and strict Bina-owned compilation remain unsupported.
 Run `bina run examples/collections/array-foreach.bina` (45).
+
+### Protected dynamic Vec iteration
+
+A local Vec created with `vec.new` (or a provable local alias) supports
+the same ordinary fold and foreach syntax. For example:
+
+```bina
+fn main()->Int {
+    let values=vec.new();
+    let first:Bool=vec.push(values,3);
+    let second:Bool=vec.push(values,5);
+    for item in values with total:Int=0 { next: total+item }
+}
+```
+
+Expected 8. The foreach fixture returns 25 after updating the second
+element through an alias. Length is read once, current elements are read
+in order exactly once, and false scalar results never stop traversal.
+Like Array, empty Vec returns the initial state or count 0; the caller
+may mutate an element with `vec.set` and later iterations read its
+current value.
+
+Structural changes are different: from just before the first length
+read until completion/error, the invocation-local Arena guards the
+actual Vec handle against `vec.push` and `vec.pop`. This includes all
+aliases, calls and nested traversals. An attempted resize fails before
+mutating the Vec, even a pop followed by push that would restore the
+same length. Nested traversal of the same Vec increments the protection
+count, and both success and error (including exhausted fuel) release it.
+Other, non-traversed Vecs can grow or shrink. The initial accumulator
+expression runs before the guard; after iteration completes ordinary
+resize is permitted again. No copying, recursive traversal, additional
+collection, durable graph mutation, or reallocation is needed.
+
+Both the source graph and checked package validate the exact constructor
+origin and matching len/get imports, not simply Ref or equal signatures.
+The same existing checked opcode 11 is used, distinguished by the
+validated import pair. Old pure/Array package bytes remain unchanged;
+an Array-only reader explicitly rejects a Vec import pair. Hosts that
+support the old collection imports without implementing the trusted
+structural guard fail closed on Vec traversal. No extra standard import
+or external grant is exposed by the guard. Unknown Ref, mismatched
+kind, other collection kinds, native and strict Bina-owned compilation
+are not supported here. Tests cover the true source/graph/checked
+execution, precise read counts, current-value alias writes, nested
+traversal, zero iterations, guard cleanup after structural error/fuel,
+permission denial and an explicit old expression layout/wide/deep gate.
+
+Run `bina run examples/collections/vec-fold.bina` and
+`bina run examples/collections/vec-foreach.bina`.

@@ -18,6 +18,7 @@ struct Parser<'a> {
     values: BTreeSet<String>,
     depth: usize,
     bindings: Vec<(String, String)>,
+    iteration_kinds: BTreeMap<String, crate::collections::IterationKind>,
     functions: BTreeSet<String>,
     calls: BTreeSet<String>,
     call_sites: Vec<(usize, String, String)>,
@@ -168,6 +169,11 @@ impl Parser<'_> {
         self.facts.push(format!("{n} op {op}"));
         self.facts
             .extend(fields.iter().map(|(k, v)| format!("{n} {k} {v}")));
+        if op=="refop" {
+            if let Some(kind)=fields.iter().find(|(k,_)|*k=="binding_role").and_then(|(_,v)|self.iteration_kinds.get(v)).copied(){
+                self.iteration_kinds.insert(n.clone(),kind);
+            }
+        }
         n
     }
     fn literal(&mut self, v: &str, op: &str) -> String {
@@ -219,6 +225,9 @@ impl Parser<'_> {
         self.calls.insert(name.clone());
         let fact = self.facts.len() + 1;
         let node = self.node("call_op", &[("target_role", Self::target(&name)), ("args_role", args)]);
+        if let Some(kind)=crate::collections::IterationKind::ALL.into_iter().find(|k|k.constructor()==name){
+            self.iteration_kinds.insert(node.clone(),kind);
+        }
         self.call_sites.push((fact, node.clone(), name));
         node
     }
@@ -666,6 +675,9 @@ impl Parser<'_> {
                 let binding = format!("binding{}", self.nodes.len());
                 self.nodes.push(format!("node {binding} label \"variable:{name}\""));
                 self.facts.push(format!("{binding} type_role {ty}"));
+                if encoded[i]==b'D' && ty=="type_ref" {
+                    if let Some(kind)=self.iteration_kinds.get(&init).copied(){self.iteration_kinds.insert(binding.clone(),kind);}
+                }
                 self.bindings.push((name, binding.clone()));
                 scopes.push((i, stack.len(), binding, init, frames.len()));
                 continue;
@@ -840,7 +852,8 @@ impl Parser<'_> {
         let item_name=self.take()?;
         self.expect("in")?;
         let source_name=self.take()?;
-        let source_binding=self.resolve_local(&source_name)?.ok_or("array fold requires a local fixed Array")?;
+        let source_binding=self.resolve_local(&source_name)?.ok_or("iteration requires a local fixed Array or Vec")?;
+        let kind=self.iteration_kinds.get(&source_binding).copied().ok_or("iteration requires a local fixed Array or Vec from its exact constructor (not unknown Ref)")?;
         let source=self.node("refop",&[("binding_role",source_binding)]);
         let valid_name=|name:&str| !name.is_empty() && !name.as_bytes()[0].is_ascii_digit() &&
             name.chars().all(|c|c.is_ascii_alphanumeric()||c=='_') &&
@@ -864,10 +877,10 @@ impl Parser<'_> {
             let body=self.expr(0);
             self.bindings.pop();
             let body=body?; self.expect("}")?;
-            self.calls.insert("array.len".into()); self.calls.insert("array.get".into());
+            self.calls.insert(kind.len().into()); self.calls.insert(kind.get().into());
             self.node("array_foreach_op",&[
                 ("item_role",item),("binding_role",count),("fold_discard",discard),
-                ("fold_len",Self::target("array.len")),("fold_get",Self::target("array.get")),
+                ("fold_len",Self::target(kind.len())),("fold_get",Self::target(kind.get())),
                 ("fold_source",source),("body",body),
             ])
         } else {
@@ -895,10 +908,10 @@ impl Parser<'_> {
             let step=self.expr(0);
             self.bindings.pop(); self.bindings.pop();
             let step=step?; self.expect("}")?;
-            self.calls.insert("array.len".into()); self.calls.insert("array.get".into());
+            self.calls.insert(kind.len().into()); self.calls.insert(kind.get().into());
             self.node("array_fold_op",&[
-                ("item_role",item),("binding_role",acc),("fold_len",Self::target("array.len")),
-                ("fold_get",Self::target("array.get")),("fold_source",source),
+                ("item_role",item),("binding_role",acc),("fold_len",Self::target(kind.len())),
+                ("fold_get",Self::target(kind.get())),("fold_source",source),
                 ("init_role",init),("body",step),
             ])
         }
@@ -964,6 +977,9 @@ impl Parser<'_> {
                 self.nodes
                     .push(format!("node {binding} label \"variable:{name}\""));
                 self.facts.push(format!("{binding} type_role {ty}"));
+                if ty=="type_ref" {
+                    if let Some(kind)=self.iteration_kinds.get(&init).copied(){self.iteration_kinds.insert(binding.clone(),kind);}
+                }
                 self.bindings.push((name, binding.clone()));
                 let body = self.expr(0);
                 self.bindings.pop();
@@ -1337,6 +1353,7 @@ fn graph_from_tokens_audited_impl<'a>(
         values: BTreeSet::new(),
         depth: 0,
         bindings: vec![],
+        iteration_kinds: BTreeMap::new(),
         functions: BTreeSet::new(),
         calls: BTreeSet::new(),
         call_sites: vec![],

@@ -529,12 +529,12 @@ fn fixed_array_fold_source_graph_and_checked_packages() {
 fn fixed_array_fold_rejects_unknown_kind_step_binding_and_budget() {
     fn fails(o:Output,expected:&str){let error=String::from_utf8_lossy(&o.stderr);assert!(!o.status.success() && error.contains(expected),"{error}");}
     for (code,reason) in [
-        ("fn main()->Int{let a=vec.new();for x in a with sum:Int=0{next:sum+x}}","local fixed Array"),
+        ("fn main()->Int{let a=queue.new();for x in a with sum:Int=0{next:sum+x}}","local fixed Array"),
         ("fn go(a:Ref)->Int{for x in a with sum:Int=0{next:sum+x}} fn main()->Int{go(array.new(2,3))}","local fixed Array"),
         ("fn main()->Int{let a=array.new(3,4);for x in a with sum:Int=0{next:true}}","step must return"),
         ("fn main()->Int{let a=array.new(3,4);for x in a with x:Int=0{next:x}}","duplicate array fold"),
         ("fn main()->Int{let a=array.new(3,4);for x in a with sum:Int=x{next:sum+x}}","unknown variable"),
-        ("import array.len(a:Ref)->Bool; fn main()->Int{let a=array.new(3,4);for x in a with sum:Int=0{next:x+sum}}","exact standard array imports"),
+        ("import array.len(a:Ref)->Bool; fn main()->Int{let a=array.new(3,4);for x in a with sum:Int=0{next:x+sum}}","exact standard array or Vec imports"),
     ] {
         let e=check_source(code).err().expect("expected rejection");
         assert!(e.contains(reason),"{reason}: {e}");
@@ -581,15 +581,76 @@ fn fixed_array_foreach_source_graph_checked_and_no_implicit_break() {
         ok(cli(&["run",package.to_str().unwrap()]),expected);
     }
     for (code,reason) in [
-        ("fn main()->Int{let a=vec.new();for x in a{x}}","local fixed Array"),
+        ("fn main()->Int{let a=queue.new();for x in a{x}}","local fixed Array"),
         ("fn f(a:Ref)->Int{for x in a{x}}fn main()->Int{f(array.new(3,4))}","local fixed Array"),
         ("fn main()->Int{let a=array.new(3,4);for x in a{a}}","body must return a scalar"),
         ("fn main()->Int{let a=array.new(3,4);let c:Int=for x in a{x};x}","unknown variable"),
-        ("import array.get(a:Ref,i:Int)->Bool;fn main()->Int{let a=array.new(3,4);for x in a{x}}","exact standard array imports"),
+        ("import array.get(a:Ref,i:Int)->Bool;fn main()->Int{let a=array.new(3,4);for x in a{x}}","exact standard array or Vec imports"),
     ] {
         let e=check_source(code).err().expect("expected rejection");assert!(e.contains(reason),"{reason}: {e}");
     }
     let wrong="fn main()->Int{let a=array.new(3,4);for x in a{a}}";
     let span=check_source_diagnostic(wrong).err().unwrap().span.unwrap();
     assert_eq!(&wrong[span.start_byte..span.end_byte],"a");
+}
+
+#[test]
+fn dynamic_vec_iteration_protected_source_graph_and_checked_packages() {
+    let cases=[
+        (include_str!("../../../examples/collections/vec-fold.bina"),"8"),
+        (include_str!("../../../examples/collections/vec-foreach.bina"),"25"),
+        ("fn main()->Int{let v=vec.new();for x in v{false}}","0"),
+        ("fn main()->Int{let v=vec.new();for x in v with sum:Int=17{next:sum+x}}","17"),
+        ("fn main()->Int{let v=vec.new();let p:Bool=vec.push(v,7);let q:Bool=vec.push(v,8);for x in v{false}}","2"),
+        ("fn main()->Bool{let v=vec.new();let p:Bool=vec.push(v,7);for x in v with b:Bool=true{next:false}}","false"),
+        ("fn main()->Int{let v=vec.new();let p:Bool=vec.push(v,7);let q:Bool=vec.push(v,8);for x in v with sum:Int=0{next:sum+(for y in v with inner:Int=0{next:inner+x+y})}}","60"),
+        ("fn main()->Int{let v=vec.new();let p:Bool=vec.push(v,7);let q:Bool=vec.push(v,8);let other=vec.new();let n:Int=for x in v{vec.push(other,x)};n*10+vec.len(other)}","22"),
+        ("fn main()->Int{let v:Ref=vec.new();let p:Bool=vec.push(v,1);let count:Int=for x in v{x};let q:Bool=vec.push(v,2);count*10+vec.len(v)}","12"),
+        ("fn main()->Int{let a=array.new(2,4);let v=vec.new();let p:Bool=vec.push(v,1);for x in a with sum:Int=0{next:sum+(for y in v{x+y})}}","2"),
+    ];
+    for (code,expected) in cases {
+        let checked=check_source(code).unwrap_or_else(|e|panic!("{code}: {e}"));
+        let t=Temp::new();let src=t.0.join("vec.bina");let graph=t.0.join("vec.bnet");
+        let package=t.0.join("vec.bpk");let direct=t.0.join("direct.bpk");
+        fs::write(&src,code).unwrap();let file=src.to_str().unwrap();
+        ok(cli(&["run",file]),expected);
+        fs::write(&direct,compile_package(&checked).unwrap()).unwrap();
+        ok(cli(&["run",direct.to_str().unwrap()]),expected);
+        assert!(cli(&["store-file",file,graph.to_str().unwrap()]).status.success());
+        assert!(cli(&["package-compile-ir",graph.to_str().unwrap(),package.to_str().unwrap()]).status.success());
+        ok(cli(&["run",package.to_str().unwrap()]),expected);
+    }
+}
+#[test]
+fn dynamic_vec_iteration_denies_resize_through_every_alias_and_rejects_unknown_hosts() {
+    let cases=[
+        ("fn main()->Int{let v=vec.new();let p:Bool=vec.push(v,3);for x in v{vec.push(v,x)}}","cannot resize Vec during iteration"),
+        ("fn main()->Int{let v=vec.new();let p:Bool=vec.push(v,3);let alias:Ref=v;for x in v{vec.pop(alias)}}","cannot resize Vec during iteration"),
+        ("fn main()->Int{let v=vec.new();let p:Bool=vec.push(v,3);let alias:Ref=v;for x in v{let old:Int=vec.pop(alias);vec.push(alias,old)}}","cannot resize Vec during iteration"),
+        ("fn mutate(v:Ref)->Bool{vec.push(v,1)}fn main()->Int{let v=vec.new();let p:Bool=vec.push(v,3);for x in v{mutate(v)}}","cannot resize Vec during iteration"),
+        ("fn main()->Int{let v=vec.new();let p:Bool=vec.push(v,3);for x in v{for y in v{vec.pop(v)}}}","cannot resize Vec during iteration"),
+        ("fn main()->Int{let v=vec.new();let i:Int=while n:Int=0;n<1200{let p:Bool=vec.push(v,1);n+1};for x in v{x}}","budget exceeded"),
+    ];
+    for (code,reason) in cases {
+        let t=Temp::new();let src=t.0.join("vec.bina");let package=t.0.join("vec.bpk");
+        fs::write(&src,code).unwrap();
+        let checked=check_source(code).unwrap_or_else(|e|panic!("{code}: {e}"));
+        fs::write(&package,compile_package(&checked).unwrap()).unwrap();
+        for file in [&src,&package]{
+            let out=cli(&["run",file.to_str().unwrap()]);
+            let err=String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success()&&err.contains(reason),"{code}: {err}");
+        }
+    }
+    for (code,reason) in [
+        ("fn f(v:Ref)->Int{for x in v{x}}fn main()->Int{f(vec.new())}","unknown Ref"),
+        ("fn main()->Int{let v=hashset.new();for x in v{x}}","local fixed Array or Vec"),
+        ("import vec.get(v:Ref,i:Int)->Bool;fn main()->Int{let v=vec.new();for x in v{x}}","exact standard array or Vec imports"),
+    ] {
+        let err=check_source(code).err().expect("invalid source accepted");assert!(err.contains(reason),"{err}");
+    }
+    let t=Temp::new();let src=t.0.join("vec.bina");
+    fs::write(&src,include_str!("../../../examples/collections/vec-fold.bina")).unwrap();
+    let out=cli(&["build",src.to_str().unwrap(),t.0.join("native").to_str().unwrap()]);
+    assert!(!out.status.success()&&String::from_utf8_lossy(&out.stderr).contains("unresolved package imports"));
 }

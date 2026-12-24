@@ -99,6 +99,19 @@ impl Kind {
     }
 
 }
+/// The two precisely supported index traversal kinds. All signatures
+/// still come from standard_import, never a duplicate whitelist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IterationKind { Array, Vec }
+impl IterationKind {
+    pub(crate) const ALL: [Self;2] = [Self::Array,Self::Vec];
+    pub(crate) fn constructor(self)->&'static str { match self { Self::Array=>"array.new",Self::Vec=>"vec.new" } }
+    pub(crate) fn len(self)->&'static str { match self { Self::Array=>"array.len",Self::Vec=>"vec.len" } }
+    pub(crate) fn get(self)->&'static str { match self { Self::Array=>"array.get",Self::Vec=>"vec.get" } }
+    pub(crate) fn from_imports(len:Option<&Import>,get:Option<&Import>)->Option<Self>{
+        Self::ALL.into_iter().find(|k|len==standard_import(k.len()).as_ref() && get==standard_import(k.get()).as_ref())
+    }
+}
 /// Resolve only an exact, invocation-local standard collection operation.
 /// No arbitrary module loading or new host capability is implied.
 pub(crate) fn standard_import(qualified: &str) -> Option<Import> {
@@ -296,6 +309,9 @@ impl Container {
 struct Arena {
     containers: Vec<Container>,
     elements: usize,
+    // One counter per actively traversed Vec handle. Nested traversal
+    // of the same Vec is legal; resize is denied through every alias.
+    iterating_vecs: std::collections::BTreeMap<usize,usize>,
 }
 impl Arena {
     fn index(&self, handle: NodeId) -> R<usize> {
@@ -310,6 +326,21 @@ impl Arena {
 impl HostImports for Arena {
     fn supports(&self, import: &Import) -> bool {
         Kind::alias(&import.alias).is_some_and(|kind| kind.supports(import))
+    }
+    fn begin_vec_iteration(&mut self, value:&Val)->R<()> {
+        let Val::Ref(handle)=value else {return Err("invalid local container handle".into());};
+        let index=self.index(*handle)?;
+        if self.containers[index].kind()!=Kind::Vec {return Err("local container handle type mismatch".into());}
+        *self.iterating_vecs.entry(index).or_default()+=1;
+        Ok(())
+    }
+    fn end_vec_iteration(&mut self, value:&Val)->R<()> {
+        let Val::Ref(handle)=value else {return Err("invalid local container handle".into());};
+        let index=self.index(*handle)?;
+        let depth=self.iterating_vecs.get_mut(&index).ok_or("unbalanced vector iteration")?;
+        *depth-=1;
+        if *depth==0 {self.iterating_vecs.remove(&index);}
+        Ok(())
     }
     fn invoke(&mut self, import: &Import, args: &[Val]) -> R<Val> {
         let kind = Kind::alias(&import.alias)
@@ -331,6 +362,10 @@ impl HostImports for Arena {
         let c = &mut self.containers[index];
         if c.kind() != kind {
             return Err("local container handle type mismatch".into());
+        }
+        if kind==Kind::Vec && matches!(import.name.as_str(),"push"|"pop") &&
+            self.iterating_vecs.contains_key(&index) {
+            return Err("cannot resize Vec during iteration".into());
         }
         let before = c.len();
         let result = c.invoke(&import.name, rest, self.elements < MAX_ELEMENTS)?;
@@ -429,6 +464,59 @@ mod tests {
             assert_eq!(q.run_with_host(&mut h2).unwrap(),expect);
             assert_eq!(h.counts,h2.counts);
         }
+    }
+    #[test]
+    fn vec_iteration_counts_reads_and_releases_guard_after_error() {
+        #[derive(Default)]
+        struct Counted { arena:Arena, counts:std::collections::BTreeMap<String,usize>, begin:usize, end:usize }
+        impl HostImports for Counted {
+            fn supports(&self,i:&Import)->bool{self.arena.supports(i)}
+            fn invoke(&mut self,i:&Import,args:&[Val])->R<Val>{
+                *self.counts.entry(format!("{}.{}",i.alias,i.name)).or_default()+=1;
+                self.arena.invoke(i,args)
+            }
+            fn begin_vec_iteration(&mut self,value:&Val)->R<()>{self.begin+=1;self.arena.begin_vec_iteration(value)}
+            fn end_vec_iteration(&mut self,value:&Val)->R<()>{self.end+=1;self.arena.end_vec_iteration(value)}
+        }
+        let src="fn main()->Int{let v=vec.new();let p:Bool=vec.push(v,3);let q:Bool=vec.push(v,5);for x in v{false}}";
+        let p=crate::compiler::check_source(src).unwrap();
+        let bytes=crate::compiler::compile_package(&p).unwrap();
+        for p in [p,crate::compiler::load_compiled_package(&bytes).unwrap()]{
+            let mut h=Counted::default();
+            assert_eq!(p.run_with_host(&mut h).unwrap(),Val::Int(2));
+            assert_eq!(h.counts,[("vec.new".into(),1),("vec.push".into(),2),("vec.len".into(),1),("vec.get".into(),2)].into_iter().collect());
+            assert_eq!((h.begin,h.end),(1,1));
+            assert!(h.arena.iterating_vecs.is_empty());
+        }
+        let invalid="fn main()->Int{let v=vec.new();let p:Bool=vec.push(v,3);let q:Bool=vec.push(v,5);let alias:Ref=v;for x in v{let old:Int=vec.pop(alias);vec.push(alias,old)}}";
+        let p=crate::compiler::check_source(invalid).unwrap();
+        let mut h=Counted::default();
+        assert!(p.run_with_host(&mut h).unwrap_err().contains("cannot resize Vec"));
+        assert_eq!((h.begin,h.end),(1,1));
+        assert!(h.arena.iterating_vecs.is_empty());
+        // The denied pop did not mutate the container, even before unwind.
+        let handle=Val::Ref(NodeId(1));
+        let len=standard_import("vec.len").unwrap();
+        let get=standard_import("vec.get").unwrap();
+        let push=standard_import("vec.push").unwrap();
+        assert_eq!(h.invoke(&len,&[handle.clone()]).unwrap(),Val::Int(2));
+        assert_eq!(h.invoke(&get,&[handle.clone(),Val::Int(1)]).unwrap(),Val::Int(5));
+        assert_eq!(h.invoke(&push,&[handle,Val::Int(9)]).unwrap(),Val::Bool(true));
+        let fuel="fn main()->Int{let v=vec.new();let i:Int=while n:Int=0;n<1200{let p:Bool=vec.push(v,1);n+1};for x in v{x}}";
+        let mut h=Counted::default();
+        assert!(crate::compiler::check_source(fuel).unwrap().run_with_host(&mut h).unwrap_err().contains("budget exceeded"));
+        assert_eq!((h.begin,h.end),(1,1));
+        assert!(h.arena.iterating_vecs.is_empty());
+        // A host that supports the old imports but has no protection
+        // capability must not attempt traversal at all.
+        #[derive(Default)]
+        struct Unguarded(Arena);
+        impl HostImports for Unguarded {
+            fn supports(&self,i:&Import)->bool{self.0.supports(i)}
+            fn invoke(&mut self,i:&Import,args:&[Val])->R<Val>{self.0.invoke(i,args)}
+        }
+        let mut h=Unguarded::default();
+        assert!(crate::compiler::check_source(src).unwrap().run_with_host(&mut h).unwrap_err().contains("host lacks protected Vec traversal"));
     }
     fn import(name: &str, parameters: Vec<Ty>, returns: Ty) -> Import {
         Import {

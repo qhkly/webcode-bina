@@ -1,0 +1,1 @@
+fn solve(units:Int)->Int { if units<=5 { units*6 } else { 30+(units-5)*4 } }

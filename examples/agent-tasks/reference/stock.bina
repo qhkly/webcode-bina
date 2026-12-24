@@ -1,0 +1,1 @@
+fn solve(available:Int,requested:Int)->Bool { requested>0 && requested<=available }

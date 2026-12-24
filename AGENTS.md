@@ -13,3 +13,7 @@ Rust is a supported long-term host, not a dependency to eliminate for its own sa
 Apply **simple, correct, easy to use, economical** to each engineering decision. Reuse sufficient existing mechanisms; preserve correctness as a hard constraint; prefer bounded intent-level operations; compare end-to-end AI and runtime costs. For nontrivial changes, record the problem, simpler alternative, rationale, tests and limitations in the relevant implementation document. Use existing decisions for routine fixes.
 
 Follow [lifetime policy](docs/LIFETIME.md): explicit lifetime release first, durable data retained by default, logical deletion separate from physical reclamation. No automatic whole-store garbage collection based on reachability or access frequency. Require a concrete unmet need and evidence before adding a more complex collector. Test retained independent knowledge, live references, failed transactions and restart safety when changing lifetime behavior.
+
+## First-contact agent guide
+
+For writing Bina source, start with [the executable agent quickstart](docs/AGENT-QUICKSTART.md) and [the versioned teaching profile](docs/agent-profile.json). Do not infer unimplemented syntax or production capabilities. Run `node tools/agent-check.mjs` after building the documented CLI and two hosted examples; use `node --test tools/tests/agent-check.test.mjs` to verify the portable cold-start harness. These are public tasks under MITNC-1.0, not evidence of model training or out-of-sample generalization.

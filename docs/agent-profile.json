@@ -1,0 +1,161 @@
+{
+  "profile": "bina-agent-core",
+  "profile_version": 1,
+  "language_version": "0.1.0-alpha.1",
+  "status": "experimental; checked subset, not full grammar or stable ABI",
+  "license": "LicenseRef-MITNC-1.0",
+  "entry": {
+    "closed": "fn main() -> Int|Bool { expr }",
+    "hosted": "explicit imports; check can succeed with unresolved imports, run requires compatible host",
+    "functions": "fn name(a: Int, b: Int) -> Int { expr }"
+  },
+  "grammar": {
+    "format": "EBNF, restricted teaching subset only; actual compiler is authoritative",
+    "production": {
+      "program": "function { function }",
+      "function": "\"fn\" identifier \"(\" [ parameter { \",\" parameter } ] \")\" \"->\" type \"{\" expression \"}\"",
+      "parameter": "identifier \":\" type",
+      "type": "\"Int\" | \"Bool\"",
+      "expression": "let_expr | if_expr | while_expr | binary_expr",
+      "let_expr": "\"let\" identifier \":\" type \"=\" expression \";\" expression",
+      "if_expr": "\"if\" expression \"{\" expression \"}\" \"else\" \"{\" expression \"}\"",
+      "while_expr": "\"while\" identifier \":\" type \"=\" expression \";\" expression \"{\" expression \"}\"",
+      "binary_expr": "atom { operator atom }",
+      "atom": "integer | \"true\" | \"false\" | identifier | identifier \"(\" [ expression { \",\" expression } ] \")\" | \"(\" expression \")\"",
+      "identifier": "ASCII [A-Za-z_][A-Za-z0-9_]* excluding keywords/intrinsics",
+      "integer": "signed decimal i64",
+      "operator": "\"||\" | \"&&\" | \"==\" | \"!=\" | \"<\" | \"<=\" | \">\" | \">=\" | \"+\" | \"-\" | \"*\""
+    },
+    "precedence_low_to_high": [
+      [
+        "||"
+      ],
+      [
+        "&&"
+      ],
+      [
+        "==",
+        "!="
+      ],
+      [
+        "<",
+        "<=",
+        ">",
+        ">="
+      ],
+      [
+        "+",
+        "-"
+      ],
+      [
+        "*"
+      ]
+    ],
+    "associativity": "binary left; parentheses override"
+  },
+  "semantics": {
+    "Int": "signed i64, checked arithmetic",
+    "Bool": "true/false; conditions must be Bool",
+    "bindings": "typed immutable lexical let; final expression is result; no explicit return keyword",
+    "while": "local typed state initialized once, while Bool condition holds evaluate next state; result is final state; no assignment statement",
+    "functions": "typed arguments; independent lexical scope; no closures or first-class functions"
+  },
+  "hosted_ref": {
+    "types": [
+      "Bytes",
+      "Ref"
+    ],
+    "field_values": "opaque graph references with an exact field value type; no raw node-ID or memory-address conversion",
+    "imports": [
+      {
+        "signature": "refs.named(name:Bytes)->Ref",
+        "semantics": "resolve an existing visible name, ambiguity/absence fails"
+      },
+      {
+        "signature": "refs.get(owner:Ref,field:Bytes)->Ref",
+        "semantics": "read authorized typed field by name"
+      },
+      {
+        "signature": "refs.set(owner:Ref,field:Bytes,value:Ref)->Bool",
+        "semantics": "stage typed write; requires writable field and allowed value"
+      },
+      {
+        "signature": "refs.find(field:Bytes,value:Ref)->Ref",
+        "semantics": "exactly one granted object matching current property; zero or multiple fail"
+      },
+      {
+        "signature": "refs.count(field:Ref,value:Ref)->Int",
+        "semantics": "count matches in granted scope, including staged values"
+      },
+      {
+        "signature": "refs.select(field:Ref,value:Ref,ordinal:Int)->Ref",
+        "semantics": "zero-based match in internal identity order, out-of-range fails"
+      }
+    ],
+    "authority": "read/write permissions, budgets, class/field declarations and root memberships supplied by trusted host, refs values do not grant their target fields",
+    "transaction": "commit all staged effects on successful invocation; failed invocation publishes none",
+    "text": "quoted UTF-8 Bytes up to 28 bytes, no escapes; check/hosted interpreter only"
+  },
+  "feedback": [
+    {
+      "name": "typed-success",
+      "source": "fn main()->Int { let n:Int=6; n*7 }",
+      "check_stdout": "OK: Int",
+      "run_stdout": "42"
+    },
+    {
+      "name": "invalid-condition",
+      "source": "fn main()->Int { if 1 { 2 } else { 3 } }",
+      "check_fails": true
+    },
+    {
+      "name": "wrong-type",
+      "source": "fn main()->Bool { 2+3 }",
+      "check_fails": true
+    },
+    {
+      "name": "overflow",
+      "source": "fn main()->Int { 9223372036854775807+1 }",
+      "check_stdout": "OK: Int",
+      "run_fails": true
+    },
+    {
+      "name": "host-required",
+      "source": "import refs.named(name:Bytes)->Ref; fn main()->Ref { refs.named(\"order\") }",
+      "check_stdout": "OK local: Ref; 1 unresolved imports",
+      "run_fails": true
+    }
+  ],
+  "not_in_profile": [
+    "division and modulo",
+    "general mutable variables",
+    "class declaration syntax",
+    "reflection over all objects",
+    "automatic relationship authority",
+    "global query optimizer/SQL engine",
+    "production sandbox",
+    "network database service"
+  ],
+  "guide_examples": [
+    {
+      "name": "functions",
+      "check_stdout": "OK: Int",
+      "run_stdout": "42"
+    },
+    {
+      "name": "conditional",
+      "check_stdout": "OK: Int",
+      "run_stdout": "42"
+    },
+    {
+      "name": "loop",
+      "check_stdout": "OK: Int",
+      "run_stdout": "7"
+    },
+    {
+      "name": "relationship-host-required",
+      "check_stdout": "OK local: Ref; 2 unresolved imports",
+      "run_fails": true
+    }
+  ]
+}

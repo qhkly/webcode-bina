@@ -6,7 +6,7 @@
 
 Bina aims to remove memory-address pointers from the language's conceptual model, expressing data, relationships, events and programs in a unified binary-relation network with native persistence. Designed as both a programming language and an evolvable database, Bina makes programs easier for AI to understand, write and modify, reducing development complexity and accelerating software iteration.
 
-[中文说明](README.zh-CN.md) · [Design rationale](docs/DESIGN.md) · [Roadmap](ROADMAP.md) · [Language reference](docs/LANGUAGE.md) · [Contributing](CONTRIBUTING.md)
+[中文说明](README.zh-CN.md) · [Design rationale](docs/DESIGN.md) · [Roadmap](ROADMAP.md) · [Language reference](docs/LANGUAGE.md) · [Agent quickstart](docs/AGENT-QUICKSTART.md) · [Contributing](CONTRIBUTING.md)
 
 **First public preview: December 13, 2026 — v0.1.0-alpha.1**
 
@@ -54,7 +54,7 @@ bina check examples/binary-programming/variables.bina
 bina run examples/binary-programming/variables.bina
 ```
 
-```rust
+```bina
 fn main() -> Int {
     let x: Int = 40;
     let y: Int = 2;
@@ -75,23 +75,24 @@ On Windows use `bina build demo-store demo.exe` and `.\demo.exe`. Use a fresh st
 
 ## What works today
 
-- Int (signed 64-bit), Bool, typed immutable lexical bindings, shadowing, arithmetic, equality and conditional expressions.
+- Int (signed 64-bit), Bool, Bytes and opaque Ref, typed immutable lexical bindings, typed functions, bounded recursion and local-state loops.
+- Local package locks and checked local MCP editing preview; hosted graph-derived object fields, explicit collection grants and bounded relationship transactions in the order examples.
 - Check, interpret, export WML graph, persist and compile from graph storage.
 - Type and lexical-scope checks before execution; checked integer overflow at runtime.
 - A finite graph-coded self-interpreter experiment (not a self-hosted compiler).
-- No third-party Cargo dependencies in this preview.
+- Rust remains a supported compiler/runtime host. Cargo dependencies include sha2 and semver; AI Studio is not required.
 
-Verified locally on macOS ARM64: six compiler integration tests and six bootstrap tests, including source removal before native compilation. Linux and Windows CI is configured; support claims depend on successful CI and independent installation checks.
+The development checkout includes compiler, storage and bootstrap regression tests, including source removal before native compilation. Support claims depend on successful CI and independent installation checks. For an executable first-contact profile and reproducible local tasks, see the [Agent quickstart](docs/AGENT-QUICKSTART.md).
 
 ## What is not ready
 
-General functions, closures, classes, mutable state, package manager, HTTP, FFI, MCP, LSP, graph editing and incremental compilation are roadmap items. Complete self-hosting is optional research, not a release gate; Rust is a supported long-term host. This alpha is not a production sandbox, Rust-equivalent safety guarantee or performance claim. Do not compile untrusted graphs or use it for production or sensitive data.
+Closures, textual class declarations, production HTTP/FFI, remote/multi-user MCP and database services, general graph editing, indexed relationship queries, LSP and incremental compilation remain future work. The hosted object examples require explicit schema and scope preparation; they do not imply general class syntax or automatic global queries. Complete self-hosting is optional research, not a release gate; Rust is a supported long-term host. This alpha is not a production sandbox, Rust-equivalent safety guarantee or performance claim. Do not compile untrusted graphs or use it for production or sensitive data.
 
 ## Vision: a programming language with native persistence
 
 Bina aims to unite programming and data storage: classes, properties, instances and business logic share one binary graph, with no mandatory traditional ORM or separately maintained relational schema. Programs and persisted data can evolve together through explicit type compatibility, versioned migrations and transactional validation. The same storage engine will support embedded use and an optional standalone Docker database service. Both graph distribution (runtime-loaded) and native executable distribution will retain application-data persistence.
 
-This is a roadmap goal, not a feature claim for the current alpha. See [native persistence and evolution](docs/PERSISTENCE.md) and the [roadmap](ROADMAP.md).
+The hosted order examples demonstrate a bounded subset of this goal today; production migrations, concurrency and database service remain roadmap work. See [native persistence and evolution](docs/PERSISTENCE.md) and the [roadmap](ROADMAP.md).
 
 ## Long-term vision: software that keeps evolving
 

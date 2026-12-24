@@ -1,6 +1,6 @@
 # Functions — development preview
 
-```rust
+```bina
 fn main() -> Int {
     let base: Int = 40;
     add(base, 2)

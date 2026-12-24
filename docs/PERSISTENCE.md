@@ -24,7 +24,7 @@ Bina 的目标是成为一门自带数据库能力的编程语言，而不是另
 5. Verify both graph and native release modes against the same persistent data semantics, then validate the Docker service, access controls, backup/restore and measured throughput.
 6. Use the same persistent order data to verify any supported compiler path against the language and storage semantics. Retain self-hosting experiments only as optional evidence; Rust elimination is not a persistence or release requirement.
 
-All items above are roadmap objectives. The initial public alpha persists checked program graphs and executes/compiles them; native object persistence, schema evolution, Docker service, production transactions and complete mall are not yet delivered.
+These are end-to-end roadmap objectives. In addition to checked persistent program graphs, the development checkout now demonstrates bounded native object persistence, explicit class-derived collection scope, typed cross-object relationships and atomic updates in the [order-system examples](../examples/order-system/README.md). General schema evolution, indexed queries, Docker service, production concurrency and complete mall remain undelivered.
 
 ## Reference and lifetime implementation
 

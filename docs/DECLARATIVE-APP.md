@@ -123,7 +123,7 @@ object changes or reconstruct the store on each invocation. Source changes
 are allowed deliberately under the original grant; there is no code signing
 claim. Input identity names are the initial declared seed objects in this
 minimal format. Dynamic named-object inputs, multi-object constructor
-transactions, automatic migrations, concurrency, crash/power-loss testing,
+transactions, automatic migrations, distributed writers, physical power-loss testing,
 network serving, and production authorization are not added by this slice.
 
 ## Re-measured application cost
@@ -155,3 +155,31 @@ reverification of authorization.
 For a failing Bina operation, the [runtime source diagnostic](SOURCE-DIAGNOSTICS.md#runtime-diagnostics-for-a-declared-local-app)
 now locates the actual failing expression and call chain on stderr when
 available. Normal JSON results, explicit grants, and rollback remain the same.
+
+## Local concurrent reservation and recovery
+
+Run `cargo test --locked -p binary-grammar-exp --test app_concurrency -- --nocapture`.
+
+The existing OS advisory single-writer lock is held from before WAL recovery
+until Store closes. A second process fails fast with a nonzero exit, empty
+success stdout and `writer.lock held` diagnostic. Busy is retryable, not
+sold-out; there is no automatic queue or concurrent write execution.
+
+The real CLI test starts four independent reserve processes for the last cup
+in each of 20 fresh fixture stores. Exactly one order succeeds each round,
+cup stock is zero, tea stock unchanged, the winning request is idempotent,
+and losing requests return sold-out on retry. Actual arm64 Mac run:
+80 initial requests, 20 created, 60 lock-busy, 0 immediate sold-out;
+all 60 losing retries returned sold-out. Scheduling may differ.
+
+A separate real child takes the Store lock and writes a simulated incomplete
+three-byte WAL header. The app rejects another reservation while locked.
+After killing the child, the next process recovers the committed order,
+truncates the torn tail and accepts a fresh reservation. The child helper
+is marked ignored in the outer harness because this recovery test explicitly
+invokes it. Both substantive tests passed.
+
+This verifies local process contention, lock release on death, and one
+deterministic torn-tail case. It is not a targeted interruption of a commit
+syscall, exhaustive power-loss testing, network-filesystem or distributed
+locking, or a throughput benchmark. No runtime changes were required.

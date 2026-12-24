@@ -83,8 +83,9 @@ pub(super) enum Expr {
     Call(NodeId, Ty, Vec<Expr>),
     Let(NodeId, Box<Expr>, Box<Expr>),
     While(NodeId, Box<Expr>, Box<Expr>, Box<Expr>),
-    // item, accumulator, exact len/get imports, source, initial, step.
-    ArrayFold(NodeId, NodeId, NodeId, NodeId, Box<Expr>, Box<Expr>, Box<Expr>),
+    // Heap-only fold IDs in wire order: item, accumulator, exact len/get imports.
+    // Keep the ubiquitous Expr inline representation at the pre-fold size.
+    ArrayFold(Box<[NodeId; 4]>, Box<Expr>, Box<Expr>, Box<Expr>),
     Bin(Op, Box<Expr>, Box<Expr>),
     ByteLen(Box<Expr>),
     ByteSlice(Box<Expr>, Box<Expr>, Box<Expr>),
@@ -230,7 +231,8 @@ impl Expr {
         }
         fn walk(e:&Expr,imports:&BTreeMap<NodeId,Import>,known:&mut BTreeSet<NodeId>)->R<()> {
             match e {
-                Expr::ArrayFold(_,_,len,get,a,b,c) => {
+                Expr::ArrayFold(fold_ids,a,b,c) => {
+                    let [_,_,len,get]=fold_ids.as_ref();
                     for (id,name) in [(len,"array.len"),(get,"array.get")] {
                         if imports.get(id)!=crate::collections::standard_import(name).as_ref() {
                             return Err("array fold requires exact standard array imports".into());
@@ -291,7 +293,7 @@ impl Expr {
                 a.collect_nodes(nodes);
                 b.collect_nodes(nodes);
             }
-            Self::If(a, b, c) | Self::While(_, a, b, c) | Self::ByteSlice(a, b, c) | Self::ArrayFold(_,_,_,_,a,b,c) => {
+            Self::If(a, b, c) | Self::While(_, a, b, c) | Self::ByteSlice(a, b, c) | Self::ArrayFold(_,a,b,c) => {
                 a.collect_nodes(nodes);
                 b.collect_nodes(nodes);
                 c.collect_nodes(nodes);
@@ -312,7 +314,8 @@ impl Expr {
             Self::Let(_,a,b) | Self::Bin(_,a,b) => {
                 a.call_targets(out); b.call_targets(out);
             }
-            Self::ArrayFold(_,_,len,get,a,b,c) => {
+            Self::ArrayFold(fold_ids,a,b,c) => {
+                let [_,_,len,get]=fold_ids.as_ref();
                 out.extend([*len,*get]); a.call_targets(out); b.call_targets(out); c.call_targets(out);
             }
             Self::If(a,b,c) | Self::While(_,a,b,c) | Self::ByteSlice(a,b,c) => {
@@ -334,7 +337,8 @@ impl Expr {
                 a.remap_calls(ids)?;
                 b.remap_calls(ids)?;
             }
-            Self::ArrayFold(_,_,len,get,a,b,c) => {
+            Self::ArrayFold(fold_ids,a,b,c) => {
+                let [_,_,len,get]=fold_ids.as_mut();
                 *len=*ids.get(len).ok_or("unlinked array len")?; *get=*ids.get(get).ok_or("unlinked array get")?;
                 a.remap_calls(ids)?; b.remap_calls(ids)?; c.remap_calls(ids)?;
             }
@@ -354,7 +358,7 @@ impl Expr {
             Self::Ref(_, ty) => *ty,
             Self::Call(_, ty, _) => *ty,
             Self::Let(_, _, body) => body.ty(),
-            Self::While(_, init, _, _) | Self::ArrayFold(_,_,_,_,_,init,_) => init.ty(),
+            Self::While(_, init, _, _) | Self::ArrayFold(_,_,init,_) => init.ty(),
             Self::Lit(Val::Int(_)) => Ty::Int,
             Self::Lit(Val::Bool(_)) => Ty::Bool,
             Self::Lit(Val::Bytes(_)) => Ty::Bytes,
@@ -424,9 +428,10 @@ impl Expr {
         profile: &mut Option<ExecutionStats>,
         host: &mut Option<HostContext<'_>>,
     ) -> R<Val> {
-        let Self::ArrayFold(item, acc, len_target, get_target, source, init, step) = self else {
+        let Self::ArrayFold(fold_ids, source, init, step) = self else {
             return Err("expected array fold".into());
         };
+        let [item, acc, len_target, get_target] = fold_ids.as_ref();
         let check = |id: &NodeId, name: &str| {
             let expected = crate::collections::standard_import(name);
             !functions.contains_key(id) && host.as_ref().and_then(|h|h.imports.get(id)) == expected.as_ref()
@@ -973,7 +978,7 @@ impl Executable {
                 Expr::Bin(Op::Div|Op::Rem,_,_) => true,
                 Expr::Located(_,a)|Expr::ByteLen(a)=>uses(a),
                 Expr::Let(_,a,b)|Expr::Bin(_,a,b)=>uses(a)||uses(b),
-                Expr::If(a,b,c)|Expr::While(_,a,b,c)|Expr::ByteSlice(a,b,c)|Expr::ArrayFold(_,_,_,_,a,b,c)=>uses(a)||uses(b)||uses(c),
+                Expr::If(a,b,c)|Expr::While(_,a,b,c)|Expr::ByteSlice(a,b,c)|Expr::ArrayFold(_,a,b,c)=>uses(a)||uses(b)||uses(c),
                 Expr::Call(_,_,args)=>args.iter().any(uses),
                 Expr::Lit(_)|Expr::Ref(..)=>false,
             }
@@ -989,7 +994,7 @@ impl Executable {
                 Expr::Located(_, a) | Expr::ByteLen(a) => uses(a,ty),
                 Expr::Call(_, _, args) => args.iter().any(|a|uses(a,ty)),
                 Expr::Let(_, a, b) | Expr::Bin(_, a, b) => uses(a,ty) || uses(b,ty),
-                Expr::If(a, b, c) | Expr::ByteSlice(a, b, c) | Expr::While(_, a, b, c) | Expr::ArrayFold(_,_,_,_,a,b,c) => uses(a,ty) || uses(b,ty) || uses(c,ty),
+                Expr::If(a, b, c) | Expr::ByteSlice(a, b, c) | Expr::While(_, a, b, c) | Expr::ArrayFold(_,a,b,c) => uses(a,ty) || uses(b,ty) || uses(c,ty),
                 _ => false,
             }
         }
@@ -1155,4 +1160,12 @@ fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{write!(f,"0x")?;f
         out.push_str(&format!("fn main() {{ let depth = 0usize; let mut budget = {MAX_CALLS}usize; let fuel = &mut budget; let value = {}; println!(\"{{}}\", value); }}",self.main.rust()));
         out
     }
+}
+
+// The 64-bit pre-fold layout was 40 bytes. A previous inline fold variant
+// grew it to 64, increasing memory/stack cost for unrelated expressions.
+#[cfg(all(test, target_pointer_width = "64"))]
+#[test]
+fn common_expression_layout_stays_within_pre_fold_budget() {
+    assert!(std::mem::size_of::<Expr>() <= 40);
 }

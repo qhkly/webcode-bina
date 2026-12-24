@@ -825,6 +825,79 @@ impl Parser<'_> {
         self.pos += encoded.len();
         Ok(stack.pop())
     }
+    // The ordinary parser is recursive; keep fold-specific locals out of
+    // every expression's stack frame (including old deeply nested sources).
+    #[inline(never)]
+    fn array_iteration(&mut self) -> R<String> {
+        Ok({
+        if self.audit==Some(true) { return Err("strict Bina frontend does not support array fold".into()); }
+        let item_name=self.take()?;
+        self.expect("in")?;
+        let source_name=self.take()?;
+        let source_binding=self.resolve_local(&source_name)?.ok_or("array fold requires a local fixed Array")?;
+        let source=self.node("refop",&[("binding_role",source_binding)]);
+        let valid_name=|name:&str| !name.is_empty() && !name.as_bytes()[0].is_ascii_digit() &&
+            name.chars().all(|c|c.is_ascii_alphanumeric()||c=='_') &&
+            !["let","if","else","true","false","fn","main","Int","Bool","Bytes","Ref"].contains(&name);
+        if !valid_name(&item_name) {
+            return Err("invalid array iteration item binding".into());
+        }
+        if self.peek()=="{" {
+            self.expect("{")?;
+            let item=format!("binding{}",self.nodes.len());
+            self.nodes.push(format!(r#"node {item} label "variable:{item_name}""#));
+            self.facts.push(format!("{item} type_role type_int"));
+            // Graph-owned internal lexical identities; no names exist in
+            // the source scope for the count or discarded scalar.
+            let count=format!("binding{}",self.nodes.len());
+            self.nodes.push(format!("node {count}"));
+            self.facts.push(format!("{count} type_role type_int"));
+            let discard=format!("binding{}",self.nodes.len());
+            self.nodes.push(format!("node {discard}"));
+            self.bindings.push((item_name,item.clone()));
+            let body=self.expr(0);
+            self.bindings.pop();
+            let body=body?; self.expect("}")?;
+            self.calls.insert("array.len".into()); self.calls.insert("array.get".into());
+            self.node("array_foreach_op",&[
+                ("item_role",item),("binding_role",count),("fold_discard",discard),
+                ("fold_len",Self::target("array.len")),("fold_get",Self::target("array.get")),
+                ("fold_source",source),("body",body),
+            ])
+        } else {
+            self.expect("with")?;
+            let acc_name=self.take()?;
+            if item_name==acc_name || !valid_name(&acc_name) {
+                return Err("invalid or duplicate array fold binding".into());
+            }
+            self.expect(":")?;
+            let ty=match self.take()?.as_str(){
+                "Int"=>"type_int","Bool"=>"type_bool","Bytes"=>"type_bytes",
+                _=>return Err("array fold accumulator must be Int, Bool or Bytes".into()),
+            };
+            self.expect("=")?;
+            let init=self.expr(0)?;
+            self.expect("{")?; self.expect("next")?; self.expect(":")?;
+            let item=format!("binding{}",self.nodes.len());
+            self.nodes.push(format!(r#"node {item} label "variable:{item_name}""#));
+            self.facts.push(format!("{item} type_role type_int"));
+            let acc=format!("binding{}",self.nodes.len());
+            self.nodes.push(format!(r#"node {acc} label "variable:{acc_name}""#));
+            self.facts.push(format!("{acc} type_role {ty}"));
+            self.bindings.push((item_name,item.clone()));
+            self.bindings.push((acc_name,acc.clone()));
+            let step=self.expr(0);
+            self.bindings.pop(); self.bindings.pop();
+            let step=step?; self.expect("}")?;
+            self.calls.insert("array.len".into()); self.calls.insert("array.get".into());
+            self.node("array_fold_op",&[
+                ("item_role",item),("binding_role",acc),("fold_len",Self::target("array.len")),
+                ("fold_get",Self::target("array.get")),("fold_source",source),
+                ("init_role",init),("body",step),
+            ])
+        }
+        })
+    }
     fn inner(&mut self, min: u8) -> R<String> {
         if min == 0 {
             if let Some(root) = self.arithmetic_expr()? {
@@ -897,74 +970,7 @@ impl Parser<'_> {
                     ],
                 )
             }
-            "for" if self.tokens.get(self.pos+1).is_some_and(|t| t=="in") => {
-                if self.audit==Some(true) { return Err("strict Bina frontend does not support array fold".into()); }
-                let item_name=self.take()?;
-                self.expect("in")?;
-                let source_name=self.take()?;
-                let source_binding=self.resolve_local(&source_name)?.ok_or("array fold requires a local fixed Array")?;
-                let source=self.node("refop",&[("binding_role",source_binding)]);
-                let valid_name=|name:&str| !name.is_empty() && !name.as_bytes()[0].is_ascii_digit() &&
-                    name.chars().all(|c|c.is_ascii_alphanumeric()||c=='_') &&
-                    !["let","if","else","true","false","fn","main","Int","Bool","Bytes","Ref"].contains(&name);
-                if !valid_name(&item_name) {
-                    return Err("invalid array iteration item binding".into());
-                }
-                if self.peek()=="{" {
-                    self.expect("{")?;
-                    let item=format!("binding{}",self.nodes.len());
-                    self.nodes.push(format!(r#"node {item} label "variable:{item_name}""#));
-                    self.facts.push(format!("{item} type_role type_int"));
-                    // Graph-owned internal lexical identities; no names exist in
-                    // the source scope for the count or discarded scalar.
-                    let count=format!("binding{}",self.nodes.len());
-                    self.nodes.push(format!("node {count}"));
-                    self.facts.push(format!("{count} type_role type_int"));
-                    let discard=format!("binding{}",self.nodes.len());
-                    self.nodes.push(format!("node {discard}"));
-                    self.bindings.push((item_name,item.clone()));
-                    let body=self.expr(0);
-                    self.bindings.pop();
-                    let body=body?; self.expect("}")?;
-                    self.calls.insert("array.len".into()); self.calls.insert("array.get".into());
-                    self.node("array_foreach_op",&[
-                        ("item_role",item),("binding_role",count),("fold_discard",discard),
-                        ("fold_len",Self::target("array.len")),("fold_get",Self::target("array.get")),
-                        ("fold_source",source),("body",body),
-                    ])
-                } else {
-                    self.expect("with")?;
-                    let acc_name=self.take()?;
-                    if item_name==acc_name || !valid_name(&acc_name) {
-                        return Err("invalid or duplicate array fold binding".into());
-                    }
-                    self.expect(":")?;
-                    let ty=match self.take()?.as_str(){
-                        "Int"=>"type_int","Bool"=>"type_bool","Bytes"=>"type_bytes",
-                        _=>return Err("array fold accumulator must be Int, Bool or Bytes".into()),
-                    };
-                    self.expect("=")?;
-                    let init=self.expr(0)?;
-                    self.expect("{")?; self.expect("next")?; self.expect(":")?;
-                    let item=format!("binding{}",self.nodes.len());
-                    self.nodes.push(format!(r#"node {item} label "variable:{item_name}""#));
-                    self.facts.push(format!("{item} type_role type_int"));
-                    let acc=format!("binding{}",self.nodes.len());
-                    self.nodes.push(format!(r#"node {acc} label "variable:{acc_name}""#));
-                    self.facts.push(format!("{acc} type_role {ty}"));
-                    self.bindings.push((item_name,item.clone()));
-                    self.bindings.push((acc_name,acc.clone()));
-                    let step=self.expr(0);
-                    self.bindings.pop(); self.bindings.pop();
-                    let step=step?; self.expect("}")?;
-                    self.calls.insert("array.len".into()); self.calls.insert("array.get".into());
-                    self.node("array_fold_op",&[
-                        ("item_role",item),("binding_role",acc),("fold_len",Self::target("array.len")),
-                        ("fold_get",Self::target("array.get")),("fold_source",source),
-                        ("init_role",init),("body",step),
-                    ])
-                }
-            }
+            "for" if self.tokens.get(self.pos+1).is_some_and(|t| t=="in") => self.array_iteration()?,
             "while" if self.tokens.get(self.pos + 1).is_some_and(|t| t == ":")
                 || (self.peek()=="(" && self.tokens.get(self.pos + 2).is_some_and(|t| t==":")) => {
                 let parenthesized=self.peek()=="(";

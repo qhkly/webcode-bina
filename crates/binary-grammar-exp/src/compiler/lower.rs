@@ -375,13 +375,13 @@ impl<'a> Lower<'a> {
                     }
                     let count=Expr::Bin(Op::Add,Box::new(Expr::Ref(acc,Ty::Int)),Box::new(Expr::Lit(Val::Int(1))));
                     let step=Expr::Let(id,Box::new(step.expr),Box::new(count));
-                    return Ok(TypedExpr{expr:Expr::ArrayFold(item,acc,len,get,Box::new(source.expr),Box::new(init.expr),Box::new(step)),ty});
+                    return Ok(TypedExpr{expr:Expr::ArrayFold(Box::new([item,acc,len,get]),Box::new(source.expr),Box::new(init.expr),Box::new(step)),ty});
                 }
                 if step.ty()!=ty {
                     self.error_nodes.push(self.get(n,"body")?);
                     return Err("array fold step must return the accumulator type".into());
                 }
-                Ok(TypedExpr{expr:Expr::ArrayFold(item,acc,len,get,Box::new(source.expr),Box::new(init.expr),Box::new(step.expr)),ty})
+                Ok(TypedExpr{expr:Expr::ArrayFold(Box::new([item,acc,len,get]),Box::new(source.expr),Box::new(init.expr),Box::new(step.expr)),ty})
             }
             "call" => {
                 let id = self.get(n, "target")?;

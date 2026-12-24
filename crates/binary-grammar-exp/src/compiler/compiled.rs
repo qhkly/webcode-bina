@@ -154,9 +154,9 @@ impl Writer {
                 self.expr(a, depth + 1, budget)?;
                 self.expr(b, depth + 1, budget)?;
             }
-            Expr::ArrayFold(item,acc,len,get,source,init,step) => {
+            Expr::ArrayFold(fold_ids,source,init,step) => {
                 self.u8(11);
-                for id in [item,acc,len,get] { self.id(*id); }
+                for id in fold_ids.iter() { self.id(*id); }
                 self.expr(source,depth+1,budget)?;
                 self.expr(init,depth+1,budget)?;
                 self.expr(step,depth+1,budget)?;
@@ -621,7 +621,8 @@ fn normalize(e: &mut Expr, globals: &mut CanonicalIds<'_>, locals: &mut Canonica
             normalize(b, globals, locals)?;
             locals.step(2,old)?;
         }
-        Expr::ArrayFold(item,acc,len,get,source,init,step) => {
+        Expr::ArrayFold(fold_ids,source,init,step) => {
+            let [item,acc,len,get]=fold_ids.as_mut();
             *len=globals.step(1,*len)?; *get=globals.step(1,*get)?;
             normalize(source,globals,locals)?; normalize(init,globals,locals)?;
             let old_item=*item; let old_acc=*acc;
@@ -971,7 +972,7 @@ impl<'a> Reader<'a> {
                 let step=self.expr(env,sigs,depth+1)?;
                 env.remove(&item); env.remove(&acc);
                 if step.ty()!=init.ty() { return Err("invalid IR array fold step type".into()); }
-                Expr::ArrayFold(item,acc,len,get,Box::new(source),Box::new(init),Box::new(step))
+                Expr::ArrayFold(Box::new([item,acc,len,get]),Box::new(source),Box::new(init),Box::new(step))
             }
             _ => return Err("unknown IR opcode".into()),
         };
@@ -1140,7 +1141,7 @@ mod native_identity_tests {
         }
         let Expr::Let(vec_id,_,rest)=bare(&mut p.0.main) else {panic!("outer let")};
         let Expr::Let(_,_,rest)=bare(rest) else {panic!("inner let")};
-        let Expr::ArrayFold(_,_,_,_,source,_,_)=bare(rest) else {panic!("fold")};
+        let Expr::ArrayFold(_,source,_,_)=bare(rest) else {panic!("fold")};
         *source=Box::new(Expr::Ref(*vec_id,Ty::Ref));
         let forged=encode(&p.0)?;
         assert!(decode(&forged).err().unwrap().contains("local fixed Array"));

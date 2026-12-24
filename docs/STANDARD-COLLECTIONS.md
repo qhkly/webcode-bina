@@ -76,8 +76,9 @@ exact supported signatures. Ordinary `bina run` on a source file
 is nonempty and every declared import matches its exact whitelist.
 Pure programs run as before; a mixed, unknown or wrong-signature import
 set keeps the old unresolved-import failure. It does not grant graph/IO,
-even if the unauthorized import is unused. A stored graph/package cannot
-enter this automatic path. `check-json` still reports the local import
+even if the unauthorized import is unused. A directly supplied, validated checked IR package (BINAIR01) now enters
+the same restricted path; saved graph snapshots, dependency-linked package
+store calls and native images cannot. `check-json` still reports the local import
 count because it is a local type-check contract, not a runtime result.
 Local handle numbers are not durable
 identities. Pure native build, application graph host and strict
@@ -135,3 +136,23 @@ non-escaping handles, source span, old/new graph and package equality
 and native execution of the pure loop program. The general standard
 container design deliberately remains a small host layer, not a rewrite
 of the ownership or lifetime model.
+
+### Checked IR package execution
+The same source can be compiled and run without a custom Rust host:
+```sh
+bina store-file examples/collections/vector.bina vector.bnet
+bina package-compile-ir vector.bnet vector.bpk
+bina run vector.bpk
+```
+Expected: `51`, exactly as ordinary source run. This uses existing checked
+BINAIR01 serialization/validation, not native BPK objects. The explicit
+`bina run-collections vector.bpk` diagnostic entry also works. Each invocation
+creates a fresh arena; no external handle input or Ref output, graph authority,
+IO or dependency linking. Unknown or mixed imports are rejected even when
+unused; exact imported signatures only. File loading is bounded to the existing
+64 MiB checked decoder limit and rejects symlinks/nonregular files. Pure checked
+packages still execute without a host. Malformed/foreign packages fail closed.
+Native builds and package-store execution remain unchanged. Compiled checks
+cannot report source spans because the checked package does not contain the
+original source map. Vector errors retain the same categories (out-of-bounds,
+empty pop, handle escape). Dynamic Vec is not a fixed-length array type.

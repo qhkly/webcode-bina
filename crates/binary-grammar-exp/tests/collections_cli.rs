@@ -180,3 +180,77 @@ fn local_vector_examples_and_host_boundary() {
     );
     assert!(!exe.exists());
 }
+
+#[test]
+fn checked_package_vectors_match_source_and_never_grant_other_hosts() {
+    let t = Temp::new();
+    // Real CLI path: source -> stored graph -> existing checked IR compiler.
+    let compile = |name: &str, source: &str| {
+        let src=t.0.join(format!("{name}.bina"));
+        let net=t.0.join(format!("{name}.bnet"));
+        let pkg=t.0.join(format!("{name}.bpk"));
+        fs::write(&src,source).unwrap();
+        for args in [
+            ["store-file",src.to_str().unwrap(),net.to_str().unwrap()],
+            ["package-compile-ir",net.to_str().unwrap(),pkg.to_str().unwrap()],
+        ] {
+            let output=cli(&args);
+            assert!(output.status.success(),"{}: {}",args[0],String::from_utf8_lossy(&output.stderr));
+        }
+        assert!(fs::read(&pkg).unwrap().starts_with(b"BINAIR01"));
+        (src,pkg)
+    };
+    for (name,code,expected) in [
+        ("vector",include_str!("../../../examples/collections/vector.bina"),"51"),
+        ("brackets",include_str!("../../../examples/collections/brackets.bina"),"true"),
+        ("pure","fn main()->Int{40+2}","42"),
+    ] {
+        let (src,pkg)=compile(name,code);
+        ok(cli(&["run",src.to_str().unwrap()]),expected);
+        ok(cli(&["run",pkg.to_str().unwrap()]),expected);
+        ok(cli(&["run-collections",pkg.to_str().unwrap()]),expected);
+        // Repeated in the same Rust process, not merely separate CLI processes.
+        let bytes=fs::read(&pkg).unwrap();
+        let a=binary_grammar_exp::collections::run_compiled(&bytes,false).unwrap();
+        let b=binary_grammar_exp::collections::run_compiled(&bytes,false).unwrap();
+        assert_eq!(a,b);
+        assert_eq!(a.to_string(),expected);
+    }
+    let imports="import vec.new()->Ref;import vec.get(v:Ref,i:Int)->Int;import vec.pop(v:Ref)->Int;";
+    for (name,body,expected) in [
+        ("bounds","fn main()->Int{vec.get(vec.new(),0-1)}","vector index out of bounds"),
+        ("empty","fn main()->Int{vec.pop(vec.new())}","empty vector"),
+        ("escape","fn main()->Ref{vec.new()}","handles cannot escape"),
+    ] {
+        let (src,pkg)=compile(name,&format!("{imports}{body}"));
+        err(cli(&["run",src.to_str().unwrap()]),expected);
+        err(cli(&["run",pkg.to_str().unwrap()]),expected);
+    }
+    for (name,source,denied) in [
+        ("wrong","import vec.new()->Int;fn main()->Int{vec.new()}","ungranted host import vec.new"),
+        ("other","import refs.input(i:Int)->Ref;fn main()->Int{0}","ungranted host import refs.input"),
+        ("mixed","import vec.new()->Ref;import refs.input(i:Int)->Ref;fn main()->Int{let a:Ref=vec.new();0}","ungranted host import refs.input"),
+    ] {
+        let (_,pkg)=compile(name,source);
+        err(cli(&["run",pkg.to_str().unwrap()]),"unresolved package imports");
+        err(cli(&["run-collections",pkg.to_str().unwrap()]),denied);
+    }
+    let (_,pure)=compile("malformed-fixture","fn main()->Int{42}");
+    let bytes=fs::read(pure).unwrap();
+    for (name,input) in [
+        ("header",b"BINAPK01".to_vec()),
+        ("truncated",bytes[..bytes.len()-1].to_vec()),
+        ("trailing",[bytes.as_slice(),&[0]].concat()),
+    ] {
+        let file=t.0.join(format!("{name}.bpk"));fs::write(&file,input).unwrap();
+        let result=cli(&["run",file.to_str().unwrap()]);
+        assert!(!result.status.success(), "{name} malformed accepted");
+        assert!(result.stdout.is_empty());
+    }
+    #[cfg(unix)] {
+        // User-selected file only; link/nonregular paths rejected at loader.
+        let link=t.0.join("symlink.bpk");
+        std::os::unix::fs::symlink(t.0.join("pure.bpk"),&link).unwrap();
+        err(cli(&["run",link.to_str().unwrap()]),"invalid or oversized local checked package");
+    }
+}

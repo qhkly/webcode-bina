@@ -1,6 +1,6 @@
 //! Local, invocation-owned standard container experiment. Handles exist only
 //! inside this host; no graph authority, persistent representation, or I/O.
-use crate::compiler::{self, HostImports, Import, Ty, Val};
+use crate::compiler::{self, HostImports, Import, Program, Ty, Val};
 use binary_core::NodeId;
 
 const MAX_VECTORS: usize = 64;
@@ -90,9 +90,25 @@ impl HostImports for Vectors {
     }
 }
 
-/// Only source programs can enter this isolated host through the CLI. Ref
-/// values are opaque handles created here, never accepted from outside;
-/// a Ref cannot escape as a result or be supplied to graph APIs.
+/// Reuse the checked evaluator with a new arena for every invocation.
+/// It verifies every declared import before executing anything. Ref handles
+/// cannot be supplied by callers, persisted or returned as a result.
+fn run_checked(program: &Program) -> R<Val> {
+    if program.ty() == Ty::Ref {
+        return Err("local vector handles cannot escape invocation".into());
+    }
+    let value = program.run_with_host(&mut Vectors::default())?;
+    if matches!(value, Val::Ref(_)) {
+        return Err("local vector handles cannot escape invocation".into());
+    }
+    Ok(value)
+}
+
+fn only_vectors(program: &Program) -> bool {
+    let imports = program.imports();
+    !imports.is_empty() && imports.iter().all(|import| Vectors::default().supports(import))
+}
+
 pub fn run_source(source: &str, file: &str) -> R<Val> {
     let program = compiler::check_host_source(source, file).map_err(|diag| match diag.span {
         Some(span) => format!(
@@ -101,26 +117,31 @@ pub fn run_source(source: &str, file: &str) -> R<Val> {
         ),
         None => format!("{file}: {}: {}", diag.phase, diag.message),
     })?;
-    if program.ty() == Ty::Ref {
-        return Err("local vector handles cannot escape invocation".into());
-    }
-    program.run_with_host(&mut Vectors::default())
+    run_checked(&program)
 }
 
 /// Ordinary *source* run preserves pure execution unless every declared
 /// import exactly matches this local host. No fallback chains or graph/IO
-/// authority are introduced. A graph/package caller cannot enter this mode.
+/// authority are introduced. Stored graphs and dependency-linked packages
+/// cannot enter this mode.
 pub fn run_source_auto(source: &str, file: &str) -> R<Val> {
     let program = compiler::check_source(source)?;
-    let imports = program.imports();
-    if !imports.is_empty()
-        && imports
-            .iter()
-            .all(|import| Vectors::default().supports(import))
-    {
+    if only_vectors(&program) {
         // Reuse the opt-in executor (which retains the actual source map).
         // Only compilation is repeated; guest effects execute exactly once.
         run_source(source, file)
+    } else {
+        program.run()
+    }
+}
+
+/// Only a directly loaded, validated BINAIR01 checked IR package is accepted,
+/// not a linked package-store program, saved graph, or machine-code image.
+/// The decoder refuses reference literals, and this entry accepts no args.
+pub fn run_compiled(bytes: &[u8], explicit: bool) -> R<Val> {
+    let program = compiler::load_compiled_package(bytes)?;
+    if explicit || only_vectors(&program) {
+        run_checked(&program)
     } else {
         program.run()
     }

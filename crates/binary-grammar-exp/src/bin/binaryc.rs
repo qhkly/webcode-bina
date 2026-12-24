@@ -14,14 +14,40 @@ fn main() -> std::process::ExitCode {
         }
     }
 }
+// The local checked-IR loader uses the decoder's existing 64 MiB bound.
+// Native .bpk formats are rejected by load_compiled_package; no native process
+// launch, filesystem/graph capability or dependency-store link is involved.
+fn run_local_checked_package(path: &Path, explicit: bool) -> R<()> {
+    const MAX_CHECKED_PACKAGE: u64 = 64 * 1024 * 1024;
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_CHECKED_PACKAGE {
+        return Err("invalid or oversized local checked package".into());
+    }
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("expected regular checked package".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_CHECKED_PACKAGE + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_CHECKED_PACKAGE {
+        return Err("local checked package exceeds loader budget".into());
+    }
+    println!("{}", binary_grammar_exp::collections::run_compiled(&bytes, explicit)?);
+    Ok(())
+}
+
 fn cli() -> R<()> {
     let a: Vec<_> = env::args().skip(1).collect();
     if a.len() < 2 {
-        return Err("usage: bina check|run|graph|build <file.bina|file.wml|file.bnet|store-dir> [output]; bina store <file.bina|file.wml> <new-dir>; bina store-file <program> <new.bnet>; bina inspect <store-dir|file.bnet>; bina propose-int <store-dir> <statement-id> <expected-object-id> <value> <new-dir>; bina check-json <source.bina|source.bpl>; bina run-collections <source.bina>; bina app <declaration.bapp> <store-dir> <operation> [inputs]".into());
+        return Err("usage: bina check|run|graph|build <file.bina|file.wml|file.bnet|store-dir> [output]; bina run <checked.bpk>; bina store <file.bina|file.wml> <new-dir>; bina store-file <program> <new.bnet>; bina inspect <store-dir|file.bnet>; bina propose-int <store-dir> <statement-id> <expected-object-id> <value> <new-dir>; bina check-json <source.bina|source.bpl>; bina run-collections <source.bina|checked.bpk>; bina app <declaration.bapp> <store-dir> <operation> [inputs]".into());
+    }
+    if matches!(a[0].as_str(), "run" | "run-collections") && a.len()==2
+        && Path::new(&a[1]).extension().and_then(|x|x.to_str())==Some("bpk") {
+        return run_local_checked_package(Path::new(&a[1]), a[0]=="run-collections");
     }
     if a[0] == "run-collections" {
         if a.len()!=2 || Path::new(&a[1]).extension().and_then(|x|x.to_str())!=Some("bina") {
-            return Err("usage: bina run-collections <source.bina>".into());
+            return Err("usage: bina run-collections <source.bina|checked.bpk>".into());
         }
         let mut bytes=Vec::new();
         fs::File::open(&a[1]).map_err(|e|e.to_string())?

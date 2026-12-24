@@ -36,10 +36,24 @@ fn run_local_checked_package(path: &Path, explicit: bool) -> R<()> {
     Ok(())
 }
 
+fn load_io_package(path:&Path)->R<compiler::Program>{
+    if !fs::metadata(path).map_err(|e|e.to_string())?.is_file() {
+        return Err("expected regular checked package".into());
+    }
+    let file = fs::File::open(path).map_err(|e|e.to_string())?;
+    if !file.metadata().map_err(|e|e.to_string())?.is_file() {
+        return Err("expected regular checked package".into());
+    }
+    let mut data = Vec::new();
+    file.take(1024*1024+1).read_to_end(&mut data).map_err(|e|e.to_string())?;
+    if data.len() > 1024*1024 { return Err("checked package exceeds IO loader budget".into()); }
+    compiler::load_compiled_package(&data)
+}
+
 fn cli() -> R<()> {
     let a: Vec<_> = env::args().skip(1).collect();
     if a.len() < 2 {
-        return Err("usage: bina check|run|graph|build <file.bina|file.wml|file.bnet|store-dir> [output]; bina run <checked.bpk>; bina store <file.bina|file.wml> <new-dir>; bina store-file <program> <new.bnet>; bina inspect <store-dir|file.bnet>; bina propose-int <store-dir> <statement-id> <expected-object-id> <value> <new-dir>; bina check-json <source.bina|source.bpl>; bina run-collections <source.bina|checked.bpk>; bina app <declaration.bapp> <store-dir> <operation> [inputs]".into());
+        return Err("usage: bina check|run|graph|build <file.bina|file.wml|file.bnet|store-dir> [output]; bina run <checked.bpk>; bina store <file.bina|file.wml> <new-dir>; bina store-file <program> <new.bnet>; bina inspect <store-dir|file.bnet>; bina propose-int <store-dir> <statement-id> <expected-object-id> <value> <new-dir>; bina check-json <source.bina|source.bpl>; bina run-collections <source.bina|checked.bpk>; bina run-stdio <checked-program.bpk>; bina app <declaration.bapp> <store-dir> <operation> [inputs]".into());
     }
     if matches!(a[0].as_str(), "run" | "run-collections") && a.len()==2
         && Path::new(&a[1]).extension().and_then(|x|x.to_str())==Some("bpk") {
@@ -284,22 +298,26 @@ fn cli() -> R<()> {
         println!("compiled native checked package {output}");
         return Ok(());
     }
+    if a[0] == "run-stdio" {
+        use std::io::IsTerminal;
+        if a.len()!=2 {return Err("usage: bina run-stdio <checked-program.bpk>".into());}
+        let program=load_io_package(Path::new(&a[1]))?;
+        let stdin=std::io::stdin(); let stdout=std::io::stdout();
+        let terminal=stdin.is_terminal();
+        if terminal && program.imports().iter().any(|i|i.alias=="io" && matches!(i.name.as_str(),"read"|"read_int")){
+            return Err("run-stdio input requires a noninteractive pipe or redirected stdin".into());
+        }
+        let mut input=stdin.lock();let mut output=stdout.lock();
+        let grant=if terminal {None} else {Some(&mut input as &mut dyn Read)};
+        // No println of the returned Val: stdout is guest bytes only.
+        binary_grammar_exp::host_io::run_stdio(&program,grant,&mut output)?;
+        return Ok(());
+    }
     if a[0] == "run-io" {
         if a.len() != 4 {
             return Err("usage: bina run-io <program.bpk> <input-file> <new-output-file>".into());
         }
-        let path = Path::new(&a[1]);
-        if !fs::metadata(path).map_err(|e|e.to_string())?.is_file() {
-            return Err("expected regular checked package".into());
-        }
-        let file = fs::File::open(path).map_err(|e|e.to_string())?;
-        if !file.metadata().map_err(|e|e.to_string())?.is_file() {
-            return Err("expected regular checked package".into());
-        }
-        let mut data = Vec::new();
-        file.take(1024*1024+1).read_to_end(&mut data).map_err(|e|e.to_string())?;
-        if data.len() > 1024*1024 { return Err("checked package exceeds IO loader budget".into()); }
-        let program = compiler::load_compiled_package(&data)?;
+        let program=load_io_package(Path::new(&a[1]))?;
         let value = binary_grammar_exp::host_io::run_io_file(&program,Path::new(&a[2]),Path::new(&a[3]))?;
         println!("{value}");
         return Ok(());

@@ -311,7 +311,7 @@ impl Container {
 }
 
 #[derive(Default)]
-struct Arena {
+pub(crate) struct Arena {
     text: text::TextWork,
     containers: Vec<Container>,
     elements: usize,

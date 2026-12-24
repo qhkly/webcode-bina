@@ -228,6 +228,106 @@ impl crate::compiler::HostImports for StreamEffects<'_> {
     }
 }
 
+// This composed host exists only for explicit noninteractive stdio.
+// Do not add its read_int import to StreamEffects (file/graph hosts) or
+// the local prelude. The exact existing contracts remain authoritative.
+struct StdioEffects<'a> {
+    streams: StreamEffects<'a>,
+    local: crate::collections::Arena,
+}
+
+impl StdioEffects<'_> {
+    const MAX_INTEGER_TOKEN_BYTES: usize = 256;
+
+    fn read_int_import(i: &crate::compiler::Import) -> bool {
+        use crate::compiler::Ty;
+        i.alias == "io" && i.name == "read_int" && i.parameters.is_empty() && i.returns == Ty::Int
+    }
+
+    fn read_int(&mut self) -> Result<crate::compiler::Val,String> {
+        use crate::compiler::{Bytes,HostImports,Import,Ty,Val};
+        let read=Import{alias:"io".into(),name:"read".into(),parameters:vec![Ty::Int],returns:Ty::Bytes};
+        let mut token=Vec::new();
+        loop {
+            // Every physical read goes through the same bounded stream
+            // capability. No read-ahead: consuming one terminating ASCII
+            // delimiter leaves all subsequent bytes for raw io.read.
+            let Val::Bytes(chunk)=self.streams.invoke(&read,&[Val::Int(1)])? else {
+                return Err("invalid stdin read result".into());
+            };
+            let Some(&byte)=chunk.as_slice().first() else {
+                if token.is_empty() {return Err("stdin integer missing: end of input".into());}
+                break;
+            };
+            if matches!(byte, b'\t'..=b'\r' | b' ') {
+                if token.is_empty(){continue;}
+                break;
+            }
+            if token.len()>=Self::MAX_INTEGER_TOKEN_BYTES {
+                return Err("stdin integer token exceeds 256-byte limit".into());
+            }
+            token.push(byte);
+        }
+        // Use the very same checked ASCII-decimal parser and TextWork
+        // budget as local int.parse, not another string/sentinel parser.
+        // This internal operation is part of the explicit read_int contract;
+        // it does not grant undeclared guest imports.
+        let parse=crate::collections::standard_import("int.parse").ok_or("decimal parser unavailable")?;
+        self.local.invoke(&parse,&[Val::Bytes(Bytes::new(&token)?)])
+    }
+}
+
+impl crate::compiler::HostImports for StdioEffects<'_> {
+    fn supports(&self,i:&crate::compiler::Import)->bool {
+        self.local.supports(i) || self.streams.supports(i) ||
+            (Self::read_int_import(i) && self.streams.reader.is_some())
+    }
+    fn invoke(&mut self,i:&crate::compiler::Import,args:&[crate::compiler::Val])->Result<crate::compiler::Val,String>{
+        if self.local.supports(i) { return self.local.invoke(i,args); }
+        if self.streams.supports(i) { return self.streams.invoke(i,args); }
+        if Self::read_int_import(i) && self.streams.reader.is_some() && args.is_empty() {
+            return self.read_int();
+        }
+        Err("ungranted stdio capability".into())
+    }
+    fn begin_vec_iteration(&mut self,value:&crate::compiler::Val)->Result<(),String>{
+        self.local.begin_vec_iteration(value)
+    }
+    fn end_vec_iteration(&mut self,value:&crate::compiler::Val)->Result<(),String>{
+        self.local.end_vec_iteration(value)
+    }
+}
+
+/// Explicit stdio invocation with the existing bounded byte/call limits.
+/// A fresh local-only arena shares the invocation's checked host dispatch;
+/// no file paths, graph capability, network or system access are exposed.
+/// Input is not rollbackable. Guest stdout is staged through success,
+/// but final publication to a real external stream can fail partially.
+pub fn run_stdio(
+    program:&crate::compiler::Program,
+    mut input:Option<&mut dyn Read>,
+    output:&mut dyn Write,
+)->Result<crate::compiler::Val,String>{
+    use crate::compiler::{Ty,Val};
+    if program.ty()==Ty::Ref {
+        return Err("local container handles cannot escape invocation".into());
+    }
+    let mut staged=Vec::new();
+    // run_with_host checks ALL exact imports before invoking the guest.
+    let value=program.run_with_host(&mut StdioEffects{
+        streams:StreamEffects::new(input.as_mut().map(|reader| reader as &mut dyn Read),Some(&mut staged),128*1024,1024),
+        local:crate::collections::Arena::default(),
+    })?;
+    if matches!(value,Val::Ref(_)) {
+        return Err("local container handles cannot escape invocation".into());
+    }
+    if !staged.is_empty(){
+        output.write_all(&staged).and_then(|_|output.flush())
+            .map_err(|e|format!("stdout publication failed (output may be partial): {e}"))?;
+    }
+    Ok(value)
+}
+
 /// A bounded file invocation. Guest output is staged until a successful
 /// return, then published with the same no-overwrite operation as packages.
 pub fn run_io_file(program: &crate::compiler::Program, input: &std::path::Path, output: &std::path::Path) -> Result<crate::compiler::Val,String> {

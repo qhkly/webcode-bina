@@ -28,6 +28,7 @@ pub mod verify;
 pub mod wml;
 
 pub mod compiler;
+pub mod collections;
 pub mod app;
 
 pub mod editor;

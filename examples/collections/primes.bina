@@ -1,0 +1,18 @@
+fn divisible(n:Int,divisor:Int)->Bool {
+    let remainder:Int=while (r:Int=n; r>=divisor) {
+        next: r-divisor
+    };
+    remainder==0
+}
+fn is_prime(n:Int)->Bool {
+    if n<2 {false} else {
+        let d:Int=while (candidate:Int=2; candidate*candidate<=n && divisible(n,candidate)==false) {
+            next: candidate+1
+        };
+        d*d>n
+    }
+}
+fn main()->Bool {
+    is_prime(2) && is_prime(97) && is_prime(1)==false &&
+    is_prime(91)==false && is_prime(100)==false
+}

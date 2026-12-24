@@ -308,6 +308,11 @@ impl<'a> Lower<'a> {
                     let condition = self.sub(n, "condition", depth)?;
                     let step = self.sub(n, "body", depth)?;
                     if !self.type_rule(2, &[condition.ty(), step.ty()], &[ty], || condition.ty() == Ty::Bool && step.ty() == ty)? {
+                        if condition.ty() != Ty::Bool {
+                            self.error_nodes.push(self.get(n, "condition")?);
+                        } else if step.ty() != ty {
+                            self.error_nodes.push(self.get(n, "body")?);
+                        }
                         return Err("type error: invalid while condition or state update".into());
                     }
                     Ok((condition, step))

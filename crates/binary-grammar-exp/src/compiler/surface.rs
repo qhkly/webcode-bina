@@ -847,7 +847,10 @@ impl Parser<'_> {
                     ],
                 )
             }
-            "while" if self.tokens.get(self.pos + 1).is_some_and(|t| t == ":") => {
+            "while" if self.tokens.get(self.pos + 1).is_some_and(|t| t == ":")
+                || (self.peek()=="(" && self.tokens.get(self.pos + 2).is_some_and(|t| t==":")) => {
+                let parenthesized=self.peek()=="(";
+                if parenthesized {self.expect("(")?;}
                 let name = self.take()?;
                 if !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
                     || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -876,7 +879,12 @@ impl Parser<'_> {
                 self.bindings.push((name, binding.clone()));
                 let parts = (|| -> R<(String, String)> {
                     let condition = self.expr(0)?;
+                    if parenthesized {self.expect(")")?;}
                     self.expect("{")?;
+                    // Optional explicit next-state label; same expression and graph.
+                    if self.peek()=="next" && self.tokens.get(self.pos+1).is_some_and(|t|t==":") {
+                        self.expect("next")?; self.expect(":")?;
+                    }
                     let step = self.expr(0)?;
                     self.expect("}")?;
                     Ok((condition, step))

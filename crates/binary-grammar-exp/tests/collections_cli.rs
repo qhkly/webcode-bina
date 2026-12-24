@@ -1,0 +1,150 @@
+use binary_grammar_exp::compiler::{
+    check_source, check_source_diagnostic, compile_package, load_compiled_package, source_to_graph,
+    Val,
+};
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Output},
+    sync::atomic::{AtomicUsize, Ordering},
+};
+static SERIAL: AtomicUsize = AtomicUsize::new(0);
+struct Temp(PathBuf);
+impl Temp {
+    fn new() -> Self {
+        let p = std::env::temp_dir().join(format!(
+            "bina-collections-test-{}-{}",
+            std::process::id(),
+            SERIAL.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&p).unwrap();
+        Self(p)
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn cli(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_bina"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+fn ok(o: Output, expected: &str) {
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), expected);
+}
+fn err(o: Output, expected: &str) {
+    assert!(!o.status.success());
+    assert!(o.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains(expected),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+#[test]
+fn explicit_next_is_identical_graph_package_and_native_execution() {
+    let old = "fn main()->Int{while i:Int=0;i<42{i+1}}";
+    let sugar = "fn main()->Int{while (i:Int=0;i<42){next: i+1}}";
+    assert_eq!(
+        source_to_graph(old).unwrap(),
+        source_to_graph(sugar).unwrap()
+    );
+    let old = check_source(old).unwrap();
+    let new = check_source(sugar).unwrap();
+    assert_eq!(old.run().unwrap(), Val::Int(42));
+    let package = compile_package(&new).unwrap();
+    assert_eq!(compile_package(&old).unwrap(), package);
+    assert_eq!(
+        load_compiled_package(&package).unwrap().run().unwrap(),
+        Val::Int(42)
+    );
+    assert_eq!(
+        check_source_diagnostic(sugar).unwrap().run().unwrap(),
+        Val::Int(42)
+    );
+    assert_eq!(
+        check_source("fn next(x:Int)->Int{x+1} fn main()->Int{while i:Int=0;i<42{next(i)}}")
+            .unwrap()
+            .run()
+            .unwrap(),
+        Val::Int(42)
+    );
+    let malformed = "fn main()->Int{while (i:Int=0;i<42){next: true}}";
+    let d = check_source_diagnostic(malformed).err().unwrap();
+    let span = d.span.unwrap();
+    assert_eq!(&malformed[span.start_byte..span.end_byte], "true");
+    let t = Temp::new();
+    let p = t.0.join("sugar.bina");
+    fs::write(&p, sugar).unwrap();
+    ok(cli(&["run", p.to_str().unwrap()]), "42");
+    let exe = t.0.join(if cfg!(windows) { "sugar.exe" } else { "sugar" });
+    let built = cli(&["build", p.to_str().unwrap(), exe.to_str().unwrap()]);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    ok(Command::new(exe).output().unwrap(), "42");
+}
+#[test]
+fn local_vector_examples_and_host_boundary() {
+    let t = Temp::new();
+    let p = t.0.join("vec.bina");
+    let file = p.to_str().unwrap();
+    fs::write(
+        &p,
+        include_str!("../../../examples/collections/brackets.bina"),
+    )
+    .unwrap();
+    ok(cli(&["run-collections", file]), "true");
+    err(cli(&["run", file]), "unresolved package imports");
+    fs::write(
+        &p,
+        include_str!("../../../examples/collections/primes.bina"),
+    )
+    .unwrap();
+    ok(cli(&["run", file]), "true");
+    let imports="import vec.new()->Ref; import vec.push(v:Ref,x:Int)->Bool; import vec.pop(v:Ref)->Int; import vec.len(v:Ref)->Int; import vec.get(v:Ref,i:Int)->Int; import vec.set(v:Ref,i:Int,x:Int)->Bool;";
+    for (body,expected) in [
+        ("fn main()->Int{let v:Ref=vec.new();let x:Bool=vec.push(v,7);let y:Bool=vec.push(v,9);let z:Bool=vec.set(v,0,42);let a:Int=vec.pop(v);vec.get(v,0)+a}","51"),
+        ("fn main()->Int{let a:Ref=vec.new();let b:Ref=vec.new();let x:Bool=vec.push(a,1);vec.len(b)}","0"),
+        ("fn main()->Int{let a:Ref=vec.new();let alias:Ref=a;let x:Bool=vec.push(alias,8);vec.get(a,0)}","8"),
+    ] {fs::write(&p,format!("{imports}{body}")).unwrap();ok(cli(&["run-collections",file]),expected);}
+    for (body, expected) in [
+        (
+            "fn main()->Int{vec.pop(vec.new())}",
+            "pop from empty vector",
+        ),
+        (
+            "fn main()->Int{vec.get(vec.new(),0-1)}",
+            "vector index out of bounds",
+        ),
+        (
+            "fn main()->Bool{vec.set(vec.new(),0,1)}",
+            "vector index out of bounds",
+        ),
+        ("fn main()->Ref{vec.new()}", "handles cannot escape"),
+        ("fn main()->Int{vec.get(1,0)}", "type error"),
+    ] {
+        fs::write(&p, format!("{imports}{body}")).unwrap();
+        err(cli(&["run-collections", file]), expected);
+    }
+    fs::write(
+        &p,
+        "import refs.input(i:Int)->Ref;fn main()->Int{let x:Ref=refs.input(1);0}",
+    )
+    .unwrap();
+    err(
+        cli(&["run-collections", file]),
+        "ungranted host import refs.input",
+    );
+    fs::write(&p, "import vec.new()->Int;fn main()->Int{vec.new()}").unwrap();
+    err(
+        cli(&["run-collections", file]),
+        "ungranted host import vec.new",
+    );
+}

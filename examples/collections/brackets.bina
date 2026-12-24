@@ -1,0 +1,28 @@
+import vec.new()->Ref;
+import vec.len(v:Ref)->Int;
+import vec.push(v:Ref,value:Int)->Bool;
+import vec.pop(v:Ref)->Int;
+
+fn balanced(text:Bytes)->Bool {
+    let stack:Ref=vec.new();
+    let end:Int=byte_len(text);
+    let pos:Int=while (i:Int=0; i>=0 && i<end) {
+        next: let c:Int=byte_at(text,i);
+        if c==40 || c==91 || c==123 {
+            let ok:Bool=vec.push(stack,c);
+            if ok {i+1} else {0-1}
+        } else {
+            if c==41 || c==93 || c==125 {
+                if vec.len(stack)==0 {0-1} else {
+                    let opening:Int=vec.pop(stack);
+                    if (opening==40 && c==41) || (opening==91 && c==93) || (opening==123 && c==125) {i+1} else {0-1}
+                }
+            } else {i+1}
+        }
+    };
+    pos==end && vec.len(stack)==0
+}
+fn main()->Bool {
+    balanced("([{}])") && balanced("") && balanced("a(b[c])") &&
+    balanced("([)]")==false && balanced(")")==false && balanced("(((")==false && balanced("{]")==false
+}

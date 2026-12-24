@@ -587,3 +587,34 @@ creates two distinct orders, counts pending orders, settles them in a
 single transaction and verifies identity and state after reopening the
 store. If a later write exhausts its budget, neither update is published.
 This is a local simulation, not a real payment system.
+
+### Explicit cross-collection relationships
+
+A relationship is a typed reference property, not a foreign-key number or
+duplicated value. A trusted host can call
+`run_typed_collections_references` with 1–32 explicit collection grants
+in one transaction. The older single-collection entry point delegates
+to it. Each grant retains its own write flag. The same edge, handle,
+slot, call and write limits apply across the combined scope; duplicate
+roots and overlapping members fail closed. A visible relationship target
+does not thereby authorize reading or modifying that target's fields.
+
+The guest uses existing `refs.get`, `refs.find`, `refs.count` and
+`refs.select` on the combined authorized scope: for example, it finds a
+customer by tier, finds orders pointing to the customer, and follows an
+order's customer reference to read that customer's tier. No new query
+grammar, separate object mapping, SQL engine or implicit join is needed.
+A global property query matches granted objects with the selected field;
+a field shared by multiple classes participates across those classes.
+
+`order_relationships` is a bounded disk-backed demonstration: the host
+seeds a customer/order graph and grants read-only customer and writable
+order collections. The Bina source selects the unique authorized VIP
+customer and marks only that customer's orders paid, in one atomic local
+simulation. A second VIP outside the customer scope is not discovered.
+This is not a general join optimizer, indexed search, multi-VIP batch,
+schema-language declaration, or production payment implementation.
+Tests cover forward/reverse traversal, ungranted targets, read-only
+fields, overlapping grants, shared work limits, rollback after a staged
+write, reopen and repeat without a new commit. Runtime scanning remains
+linear in the bounded granted slots; no extra durable index is introduced.

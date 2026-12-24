@@ -385,12 +385,34 @@ pub fn run_typed_collection_references(
     max_calls: usize,
     max_writes: usize,
 ) -> R<(Val, Option<CommitInfo>)> {
+    run_typed_collections_references(
+        program, store, revision, vocabulary, extra_handles, &[grant],
+        max_edges, max_calls, max_writes,
+    )
+}
+
+/// Run against explicitly granted collections in one transaction. A relationship
+/// is an ordinary reference value; it never implicitly grants access to the
+/// referenced object's fields. Duplicate roots/members are rejected so that
+/// overlapping read-only and writable grants have no ordering ambiguity.
+pub fn run_typed_collections_references(
+    program: &Program,
+    store: &mut Store,
+    revision: u64,
+    vocabulary: Vocabulary,
+    extra_handles: &[NodeId],
+    scopes: &[CollectionGrant],
+    max_edges: usize,
+    max_calls: usize,
+    max_writes: usize,
+) -> R<(Val, Option<CommitInfo>)> {
     if revision != store.commits()
         || extra_handles.len() > MAX_HANDLES
         || max_edges > MAX_EDGES
         || max_calls > MAX_CALLS
         || max_writes > MAX_CALLS
-        || grant.class == grant.root
+        || scopes.is_empty()
+        || scopes.len() > 32
     {
         return Err("stale revision or collection budget".into());
     }
@@ -415,54 +437,65 @@ pub fn run_typed_collection_references(
         cache: BTreeMap::new(),
     };
     validate_vocabulary(&mut reader, vocabulary)?;
-    reader.semantic_node(grant.root)?;
-    reader.semantic_node(grant.class)?;
-    let mut fields = BTreeSet::new();
-    for fact in reader.facts(grant.class)? {
-        if fact.predicate == vocabulary.has_field && !fields.insert(fact.value) {
-            return Err("ambiguous collection field declaration".into());
-        }
-    }
-    if fields.is_empty() || fields.len() > 32 {
-        return Err("collection requires 1..32 declared fields".into());
-    }
-    for &field in &fields {
-        reader.semantic_node(field)?;
-        if [
-            vocabulary.instance_of,
-            vocabulary.has_field,
-            vocabulary.value_type,
-        ]
-        .contains(&field)
-        {
-            return Err("collection field is a schema predicate".into());
-        }
-        reader.required(field, vocabulary.value_type)?;
-        include(field)?;
-    }
-    let members = reader.outgoing(grant.root)?;
-    if members
-        .len()
-        .checked_mul(fields.len())
-        .is_none_or(|n| n > MAX_HANDLES)
-    {
-        return Err("collection grant budget".into());
-    }
+    let mut roots = BTreeSet::new();
+    let mut owners = BTreeSet::new();
     let mut grants = Vec::new();
-    for owner in members {
-        reader.semantic_node(owner)?;
-        if reader.required(owner, vocabulary.instance_of)?.value != grant.class {
-            return Err("collection contains a member of the wrong class".into());
+    for &grant in scopes {
+        if grant.class == grant.root || !roots.insert(grant.root) {
+            return Err("invalid or duplicate collection root".into());
         }
-        include(owner)?;
+        reader.semantic_node(grant.root)?;
+        reader.semantic_node(grant.class)?;
+        let mut fields = BTreeSet::new();
+        for fact in reader.facts(grant.class)? {
+            if fact.predicate == vocabulary.has_field && !fields.insert(fact.value) {
+                return Err("ambiguous collection field declaration".into());
+            }
+        }
+        if fields.is_empty() || fields.len() > 32 {
+            return Err("collection requires 1..32 declared fields".into());
+        }
         for &field in &fields {
-            let (view, _) = reader.property(vocabulary, owner, field)?;
-            include(view.value)?;
-            grants.push(FieldGrant {
-                owner,
-                field,
-                writable: grant.writable,
-            });
+            reader.semantic_node(field)?;
+            if [
+                vocabulary.instance_of,
+                vocabulary.has_field,
+                vocabulary.value_type,
+            ]
+            .contains(&field)
+            {
+                return Err("collection field is a schema predicate".into());
+            }
+            reader.required(field, vocabulary.value_type)?;
+            include(field)?;
+        }
+        let members = reader.outgoing(grant.root)?;
+        if members
+            .len()
+            .checked_mul(fields.len())
+            .and_then(|n| n.checked_add(grants.len()))
+            .is_none_or(|n| n > MAX_HANDLES)
+        {
+            return Err("collection grant budget".into());
+        }
+        for owner in members {
+            if !owners.insert(owner) {
+                return Err("overlapping collection membership".into());
+            }
+            reader.semantic_node(owner)?;
+            if reader.required(owner, vocabulary.instance_of)?.value != grant.class {
+                return Err("collection contains a member of the wrong class".into());
+            }
+            include(owner)?;
+            for &field in &fields {
+                let (view, _) = reader.property(vocabulary, owner, field)?;
+                include(view.value)?;
+                grants.push(FieldGrant {
+                    owner,
+                    field,
+                    writable: grant.writable,
+                });
+            }
         }
     }
     let remaining = reader.remaining;

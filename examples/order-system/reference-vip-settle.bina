@@ -1,0 +1,20 @@
+import refs.named(name:Bytes)->Ref;
+import refs.find(field:Bytes,value:Ref)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+
+fn main()->Int {
+    let vip:Ref=refs.named("vip");
+    let customer:Ref=refs.find("tier",vip);
+    let field:Ref=refs.named("customer");
+    let paid:Ref=refs.named("paid");
+    while i:Int=0;i<refs.count(field,customer) {
+        let order:Ref=refs.select(field,customer,i);
+        let related:Ref=refs.get(order,"customer");
+        let verified:Bool=refs.get(related,"tier")==vip;
+        let ok:Bool=if verified {refs.set(order,"status",paid)} else {false};
+        if ok {i+1} else {i}
+    }
+}

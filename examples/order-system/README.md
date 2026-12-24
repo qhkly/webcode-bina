@@ -38,3 +38,28 @@ object identities and actual disk reopen. The current demonstration is
 bounded to a small explicitly authorized collection; indexing, general
 relationship queries, sort/aggregate and production concurrency are
 future work.
+
+## Cross-object relationships without SQL
+
+The related-order example grants two collections, not a list of manually
+mapped object IDs. Its Bina program reads Customer.tier through a typed
+Order.customer reference, queries orders pointing at the unique
+authorized VIP customer and updates Order.status atomically.
+
+```sh
+cargo build --locked -p binary-grammar-exp --example order_relationships
+# Use a new empty directory.
+target/debug/examples/order_relationships ./related-orders init
+target/debug/examples/order_relationships ./related-orders pending # 4
+target/debug/examples/order_relationships ./related-orders settle-vip # 2
+target/debug/examples/order_relationships ./related-orders pending # 2
+target/debug/examples/order_relationships ./related-orders settle-vip # 2, no new commit
+cargo test --locked -p binary-grammar-exp --example order_relationships
+```
+
+The two unrelated orders remain pending, and customer properties are
+read-only. The result of settle-vip is the number of matching orders
+processed, not a count of new commits. The sample has one authorized VIP
+customer and one additional hidden VIP; it intentionally exercises
+scope and does not simulate a real payment. See
+`reference-vip-settle.bina`.

@@ -1727,3 +1727,71 @@ fn property_query_scope_budget_and_type_checks() -> Result<(), String> {
     assert_eq!(inspect_property(&f.store, rev, f.vocabulary, owner, field, 1000)?.value, old);
     Ok(())
 }
+
+#[test]
+fn collection_scope_derives_objects_and_fields_from_one_class() -> Result<(), String> {
+    use binary_grammar_exp::typed_reference_io::{run_typed_collection_references, CollectionGrant};
+    let mut f = fixture(None);
+    let [first, field, old, _, wrong] = f.handles;
+    let root = durable_root(&mut f.store);
+    let rev = f.store.commits();
+    let create = compiler::check_source(include_str!(
+        "../../../examples/order-system/reference-create-named.bina"
+    ))?;
+    let created = run_typed_scoped_creation(
+        &create, &mut f.store, rev, f.vocabulary, &f.handles, &[],
+        CreateGrant { class: f.class, root }, 2000, 4, 0,
+    )?;
+    let second = created.handles[5];
+    let rev = f.store.commits();
+    let mut grant = CollectionGrant { root, class: f.class, writable: false };
+    let query = compiler::check_source(&format!(
+        r#"{FIND} fn main()->Ref{{refs.find("amount",refs.named("200"))}}"#
+    ))?;
+    // No member, field or current value handles are manually supplied.
+    let (found, commit) = run_typed_collection_references(
+        &query, &mut f.store, rev, f.vocabulary, &[], grant, 4000, 20, 0,
+    )?;
+    assert_eq!(found, Val::Ref(second));
+    assert!(commit.is_none());
+    let hidden = compiler::check_source(&format!(
+        r#"{FIND} fn main()->Ref{{refs.find("amount",refs.named("100"))}}"#
+    ))?;
+    let before = f.store.export_checkpoint().unwrap();
+    let err = run_typed_collection_references(
+        &hidden, &mut f.store, rev, f.vocabulary, &[old], grant, 4000, 20, 0,
+    ).unwrap_err();
+    assert!(err.contains("no matching object"), "{err}");
+    let update = compiler::check_source(include_str!(
+        "../../../examples/order-system/reference-find.bina"
+    ))?;
+    let err = run_typed_collection_references(
+        &update, &mut f.store, rev, f.vocabulary, &[old], grant, 4000, 30, 1,
+    ).unwrap_err();
+    assert!(err.contains("read-only"), "{err}");
+    let err = run_typed_collection_references(
+        &query, &mut f.store, rev, f.vocabulary, &[], grant, 1, 20, 0,
+    ).unwrap_err();
+    assert!(err.contains("edge budget"), "{err}");
+    assert_eq!(f.store.export_checkpoint().unwrap(), before);
+    grant.writable = true;
+    let (found, commit) = run_typed_collection_references(
+        &update, &mut f.store, rev, f.vocabulary, &[old], grant, 4000, 30, 1,
+    )?;
+    assert_eq!(found, Val::Ref(second));
+    assert_eq!(commit.unwrap().commit_id, rev + 1);
+    assert_eq!(inspect_property(&f.store, rev + 1, f.vocabulary, second, field, 1000)?.value, old);
+    assert_eq!(inspect_property(&f.store, rev + 1, f.vocabulary, first, field, 1000)?.value, old);
+    // A heterogeneous root cannot silently widen the grant.
+    let mut b = f.store.builder();
+    b.connect(root, wrong);
+    f.store.commit(&b.build()).unwrap();
+    let rev = f.store.commits();
+    let before = f.store.export_checkpoint().unwrap();
+    let err = run_typed_collection_references(
+        &hidden, &mut f.store, rev, f.vocabulary, &[], grant, 4000, 20, 0,
+    ).unwrap_err();
+    assert!(err.contains("wrong class"), "{err}");
+    assert_eq!(f.store.export_checkpoint().unwrap(), before);
+    Ok(())
+}

@@ -43,3 +43,16 @@ The regression test injects valid-checksum invalid transactions and verifies
 the exact checkpoint (including allocator, symbols and revision), truncation
 and subsequent append/reopen. This is record-level recovery validation,
 not a guarantee of atomic multi-file snapshot publication.
+
+## Bina 本身即查询语言
+
+Bina 的对象、属性、类和关系与持久化使用同一图模型。数据库查询不要求
+另写 SQL，也不要求将对象转换成关系表；应优先发展语言自身的对象构造、
+按属性定位、关联遍历、筛选、排序、聚合及原子事务。SQL 仅是未来外部
+关系数据库对接的可选兼容机制，并非 Bina 的核心语义。
+
+当前实验已验证：在受限的集合与类授权下，运行时从图中的类声明和集合
+成员直接派生字段和对象访问；按属性找到唯一对象、修改后持久化、重启
+恢复同一身份，错误时完整回滚。见 [参考语义](REFERENCES.md)。
+多结果与组合查询、索引、语言级集合语法、类结构演化和商城真实集成尚待
+验证，不视为已完成的生产级数据库。

@@ -37,6 +37,16 @@ pub struct CreateGrant {
     pub root: NodeId,
 }
 
+/// Authority over a bounded, homogeneous durable collection. Its membership
+/// is the root's direct outgoing edges, and its fields are the class's graph
+/// declarations, not a second schema or list of object grants.
+#[derive(Clone, Copy, Debug)]
+pub struct CollectionGrant {
+    pub root: NodeId,
+    pub class: NodeId,
+    pub writable: bool,
+}
+
 /// Semantic read result: the caller never needs the internal binding ID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PropertyView {
@@ -357,6 +367,108 @@ pub fn run_typed_references(
         max_writes,
     )?;
     Ok((result.value, result.commit))
+}
+
+/// Derive object and field access from one explicit collection capability.
+/// Additional handles are supplied by the trusted host (e.g. assignment
+/// values); collection members, declared fields and their current values are
+/// visible by virtue of the grant. No unrelated root or graph is searched.
+/// Both discovery and execution consume the same bounded edge budget.
+pub fn run_typed_collection_references(
+    program: &Program,
+    store: &mut Store,
+    revision: u64,
+    vocabulary: Vocabulary,
+    extra_handles: &[NodeId],
+    grant: CollectionGrant,
+    max_edges: usize,
+    max_calls: usize,
+    max_writes: usize,
+) -> R<(Val, Option<CommitInfo>)> {
+    if revision != store.commits()
+        || extra_handles.len() > MAX_HANDLES
+        || max_edges > MAX_EDGES
+        || max_calls > MAX_CALLS
+        || max_writes > MAX_CALLS
+        || grant.class == grant.root
+    {
+        return Err("stale revision or collection budget".into());
+    }
+    let mut handles = extra_handles.to_vec();
+    let mut seen: BTreeSet<_> = handles.iter().copied().collect();
+    if seen.len() != handles.len() {
+        return Err("duplicate collection handles".into());
+    }
+    let mut include = |node| -> R<()> {
+        if seen.insert(node) {
+            if handles.len() >= MAX_HANDLES {
+                return Err("collection handle budget".into());
+            }
+            handles.push(node);
+        }
+        Ok(())
+    };
+    let mut reader = Reader {
+        policy: None,
+        graph: store.graph(),
+        remaining: max_edges,
+        cache: BTreeMap::new(),
+    };
+    validate_vocabulary(&mut reader, vocabulary)?;
+    reader.semantic_node(grant.root)?;
+    reader.semantic_node(grant.class)?;
+    let mut fields = BTreeSet::new();
+    for fact in reader.facts(grant.class)? {
+        if fact.predicate == vocabulary.has_field && !fields.insert(fact.value) {
+            return Err("ambiguous collection field declaration".into());
+        }
+    }
+    if fields.is_empty() || fields.len() > 32 {
+        return Err("collection requires 1..32 declared fields".into());
+    }
+    for &field in &fields {
+        reader.semantic_node(field)?;
+        if [
+            vocabulary.instance_of,
+            vocabulary.has_field,
+            vocabulary.value_type,
+        ]
+        .contains(&field)
+        {
+            return Err("collection field is a schema predicate".into());
+        }
+        reader.required(field, vocabulary.value_type)?;
+        include(field)?;
+    }
+    let members = reader.outgoing(grant.root)?;
+    if members
+        .len()
+        .checked_mul(fields.len())
+        .is_none_or(|n| n > MAX_HANDLES)
+    {
+        return Err("collection grant budget".into());
+    }
+    let mut grants = Vec::new();
+    for owner in members {
+        reader.semantic_node(owner)?;
+        if reader.required(owner, vocabulary.instance_of)?.value != grant.class {
+            return Err("collection contains a member of the wrong class".into());
+        }
+        include(owner)?;
+        for &field in &fields {
+            let (view, _) = reader.property(vocabulary, owner, field)?;
+            include(view.value)?;
+            grants.push(FieldGrant {
+                owner,
+                field,
+                writable: grant.writable,
+            });
+        }
+    }
+    let remaining = reader.remaining;
+    run_typed_references(
+        program, store, revision, vocabulary, &handles, &grants, remaining, max_calls, max_writes,
+    )
 }
 
 /// As above, optionally allow one durable instance creation. The guest

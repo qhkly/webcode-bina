@@ -546,7 +546,24 @@ grants new read or write authority.
 This is the first unique-property lookup on the checked reference
 runtime, not a general ORM query engine or native executable feature.
 No independent relational table, mapping file, index or storage format
-is introduced. The class-level collection scope, multi-result queries,
-indexing, ergonomic field syntax and schema evolution remain open.
+is introduced. Multi-result queries, indexing, ergonomic field syntax and schema
+evolution remain open.
 The `reference-find.bina` regression exercises construction, query,
 update, duplicate rejection, rollback, scoped access, and disk reopen.
+
+### Collection-level authority and automatic member discovery
+
+The hosted runtime now supports one explicit `CollectionGrant` for a
+durable root and a class. The root's direct outgoing edges are the
+collection membership; fields come from the class's existing
+`has-field` declarations. The runtime derives member, field and current
+value references from the graph. The trusted host no longer needs to
+list every object or repeat each field grant; any additional assignment
+values are explicitly supplied. Read-only and writable scopes are
+distinct. Unknown, mixed-class or malformed members fail closed, and
+the discovery work consumes the same edge budget as the execution.
+The underlying typed reference transaction remains authoritative.
+
+This demonstrates object querying without SQL or a second ORM mapping.
+It is an explicit bounded collection capability in the hosted runtime,
+not yet automatic global class enumeration or a public query service.

@@ -83,6 +83,8 @@ pub(super) enum Expr {
     Call(NodeId, Ty, Vec<Expr>),
     Let(NodeId, Box<Expr>, Box<Expr>),
     While(NodeId, Box<Expr>, Box<Expr>, Box<Expr>),
+    // item, accumulator, exact len/get imports, source, initial, step.
+    ArrayFold(NodeId, NodeId, NodeId, NodeId, Box<Expr>, Box<Expr>, Box<Expr>),
     Bin(Op, Box<Expr>, Box<Expr>),
     ByteLen(Box<Expr>),
     ByteSlice(Box<Expr>, Box<Expr>, Box<Expr>),
@@ -213,6 +215,52 @@ impl ExecutionStats {
     }
 }
 impl Expr {
+    pub(super) fn check_fold_imports(&self, imports: &BTreeMap<NodeId,Import>) -> R<()> {
+        use std::collections::BTreeSet;
+        fn bare(mut e:&Expr)->&Expr {
+            while let Expr::Located(_,inner)=e { e=inner; }
+            e
+        }
+        fn known_array(e:&Expr,imports:&BTreeMap<NodeId,Import>,known:&BTreeSet<NodeId>)->bool {
+            match bare(e) {
+                Expr::Ref(id,Ty::Ref)=>known.contains(id),
+                Expr::Call(id,Ty::Ref,_)=>imports.get(id)==crate::collections::standard_import("array.new").as_ref(),
+                _=>false,
+            }
+        }
+        fn walk(e:&Expr,imports:&BTreeMap<NodeId,Import>,known:&mut BTreeSet<NodeId>)->R<()> {
+            match e {
+                Expr::ArrayFold(_,_,len,get,a,b,c) => {
+                    for (id,name) in [(len,"array.len"),(get,"array.get")] {
+                        if imports.get(id)!=crate::collections::standard_import(name).as_ref() {
+                            return Err("array fold requires exact standard array imports".into());
+                        }
+                    }
+                    if !matches!(bare(a),Expr::Ref(..)) || !known_array(a,imports,known) {
+                        return Err("array fold requires a local fixed Array from array.new (not Vec or unknown Ref)".into());
+                    }
+                    walk(a,imports,known)?; walk(b,imports,known)?; walk(c,imports,known)?;
+                }
+                Expr::Located(_,a)|Expr::ByteLen(a) => walk(a,imports,known)?,
+                Expr::Call(_,_,args) => for a in args { walk(a,imports,known)?; },
+                Expr::Let(id,init,body)=>{
+                    walk(init,imports,known)?;
+                    let is_array=known_array(init,imports,known);
+                    if is_array { known.insert(*id); }
+                    let result=walk(body,imports,known);
+                    if is_array { known.remove(id); }
+                    result?;
+                }
+                Expr::Bin(_,a,b)=>{walk(a,imports,known)?;walk(b,imports,known)?;}
+                Expr::If(a,b,c)|Expr::While(_,a,b,c)|Expr::ByteSlice(a,b,c)=>{
+                    walk(a,imports,known)?; walk(b,imports,known)?; walk(c,imports,known)?;
+                }
+                Expr::Lit(_)|Expr::Ref(..)=>{}
+            }
+            Ok(())
+        }
+        walk(self,imports,&mut BTreeSet::new())
+    }
     fn kind(&self) -> &'static str {
         match self {
             Self::Located(_, expr) => expr.kind(),
@@ -220,6 +268,7 @@ impl Expr {
             Self::Ref(..) => "reference",
             Self::Let(..) => "let",
             Self::While(..) => "while",
+            Self::ArrayFold(..) => "array_fold",
             Self::Lit(..) => "literal",
             Self::If(..) => "if",
             Self::Bin(..) => "binary",
@@ -242,7 +291,7 @@ impl Expr {
                 a.collect_nodes(nodes);
                 b.collect_nodes(nodes);
             }
-            Self::If(a, b, c) | Self::While(_, a, b, c) | Self::ByteSlice(a, b, c) => {
+            Self::If(a, b, c) | Self::While(_, a, b, c) | Self::ByteSlice(a, b, c) | Self::ArrayFold(_,_,_,_,a,b,c) => {
                 a.collect_nodes(nodes);
                 b.collect_nodes(nodes);
                 c.collect_nodes(nodes);
@@ -263,6 +312,9 @@ impl Expr {
             Self::Let(_,a,b) | Self::Bin(_,a,b) => {
                 a.call_targets(out); b.call_targets(out);
             }
+            Self::ArrayFold(_,_,len,get,a,b,c) => {
+                out.extend([*len,*get]); a.call_targets(out); b.call_targets(out); c.call_targets(out);
+            }
             Self::If(a,b,c) | Self::While(_,a,b,c) | Self::ByteSlice(a,b,c) => {
                 a.call_targets(out); b.call_targets(out); c.call_targets(out);
             }
@@ -282,6 +334,10 @@ impl Expr {
                 a.remap_calls(ids)?;
                 b.remap_calls(ids)?;
             }
+            Self::ArrayFold(_,_,len,get,a,b,c) => {
+                *len=*ids.get(len).ok_or("unlinked array len")?; *get=*ids.get(get).ok_or("unlinked array get")?;
+                a.remap_calls(ids)?; b.remap_calls(ids)?; c.remap_calls(ids)?;
+            }
             Self::If(a, b, c) | Self::While(_, a, b, c) | Self::ByteSlice(a, b, c) => {
                 a.remap_calls(ids)?;
                 b.remap_calls(ids)?;
@@ -298,7 +354,7 @@ impl Expr {
             Self::Ref(_, ty) => *ty,
             Self::Call(_, ty, _) => *ty,
             Self::Let(_, _, body) => body.ty(),
-            Self::While(_, init, _, _) => init.ty(),
+            Self::While(_, init, _, _) | Self::ArrayFold(_,_,_,_,_,init,_) => init.ty(),
             Self::Lit(Val::Int(_)) => Ty::Int,
             Self::Lit(Val::Bool(_)) => Ty::Bool,
             Self::Lit(Val::Bytes(_)) => Ty::Bytes,
@@ -438,6 +494,45 @@ impl Expr {
                 env.insert(*id, value);
                 let result = body.eval(env, functions, depth, fuel, debug, profile, host);
                 env.remove(id);
+                result
+            }
+            Self::ArrayFold(item, acc, len_target, get_target, source, init, step) => {
+                let check = |id: &NodeId, name: &str| {
+                    let expected = crate::collections::standard_import(name);
+                    !functions.contains_key(id) && host.as_ref().and_then(|h|h.imports.get(id)) == expected.as_ref()
+                };
+                if !check(len_target, "array.len") || !check(get_target, "array.get") {
+                    return Err("array fold requires exact standard array imports".into());
+                }
+                let source_val = source.eval(env, functions, depth, fuel, debug, profile, host)?;
+                let initial = init.eval(env, functions, depth, fuel, debug, profile, host)?;
+                if item == acc || env.contains_key(item) || env.contains_key(acc) {
+                    return Err("duplicate active fold binding".into());
+                }
+                let read = |target: NodeId, args: &[Val], fuel: &mut usize, host: &mut Option<HostContext<'_>>| -> R<Val> {
+                    if depth >= MAX_DEPTH || *fuel == 0 { return Err("call budget exceeded".into()); }
+                    *fuel -= 1;
+                    let h=host.as_mut().ok_or("host grant absent")?;
+                    let import=h.imports.get(&target).ok_or("array fold import missing")?;
+                    let value=h.capabilities.invoke(import,args)?;
+                    if !value_has_type(&value,import.returns) { return Err("host result type mismatch".into()); }
+                    Ok(value)
+                };
+                let Val::Int(len)=read(*len_target, &[source_val.clone()], fuel, host)? else { return Err("array length type".into()); };
+                if len < 0 { return Err("invalid array length".into()); }
+                env.insert(*acc,initial);
+                let result=(||{
+                    for index in 0..len {
+                        if *fuel == 0 { return Err("loop budget exceeded".into()); }
+                        *fuel -= 1;
+                        let value=read(*get_target,&[source_val.clone(),Val::Int(index)],fuel,host)?;
+                        env.insert(*item,value);
+                        let next=step.eval(env,functions,depth,fuel,debug,profile,host)?;
+                        env.insert(*acc,next);
+                    }
+                    env.get(acc).cloned().ok_or("unbound fold state".into())
+                })();
+                env.remove(item); env.remove(acc);
                 result
             }
             Self::While(id, init, condition, step) => {
@@ -584,6 +679,7 @@ impl Expr {
                 init.rust_for(native),
                 body.rust_for(native)
             ),
+            Self::ArrayFold(..) => "panic!(\"array fold unsupported in native\")".into(),
             Self::While(id, init, condition, step) => format!(
                 "{{ let mut binding_{0} = {1}; while {2} {{ if *fuel == 0 {{ panic!(\"loop budget exceeded\"); }} *fuel -= 1; binding_{0} = {3}; }} binding_{0} }}",
                 id.0, init.rust_for(native), condition.rust_for(native), step.rust_for(native)
@@ -861,7 +957,7 @@ impl Executable {
                 Expr::Bin(Op::Div|Op::Rem,_,_) => true,
                 Expr::Located(_,a)|Expr::ByteLen(a)=>uses(a),
                 Expr::Let(_,a,b)|Expr::Bin(_,a,b)=>uses(a)||uses(b),
-                Expr::If(a,b,c)|Expr::While(_,a,b,c)|Expr::ByteSlice(a,b,c)=>uses(a)||uses(b)||uses(c),
+                Expr::If(a,b,c)|Expr::While(_,a,b,c)|Expr::ByteSlice(a,b,c)|Expr::ArrayFold(_,_,_,_,a,b,c)=>uses(a)||uses(b)||uses(c),
                 Expr::Call(_,_,args)=>args.iter().any(uses),
                 Expr::Lit(_)|Expr::Ref(..)=>false,
             }
@@ -877,7 +973,7 @@ impl Executable {
                 Expr::Located(_, a) | Expr::ByteLen(a) => uses(a,ty),
                 Expr::Call(_, _, args) => args.iter().any(|a|uses(a,ty)),
                 Expr::Let(_, a, b) | Expr::Bin(_, a, b) => uses(a,ty) || uses(b,ty),
-                Expr::If(a, b, c) | Expr::ByteSlice(a, b, c) | Expr::While(_, a, b, c) => uses(a,ty) || uses(b,ty) || uses(c,ty),
+                Expr::If(a, b, c) | Expr::ByteSlice(a, b, c) | Expr::While(_, a, b, c) | Expr::ArrayFold(_,_,_,_,a,b,c) => uses(a,ty) || uses(b,ty) || uses(c,ty),
                 _ => false,
             }
         }

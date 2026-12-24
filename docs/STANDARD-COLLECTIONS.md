@@ -272,3 +272,54 @@ package execution, verify no imports for ordinary scalar/byte programs, and
 check unknown names/diagnostics, explicit signature mismatch, mixed hosts,
 wrong types, Ref escape and native refusal. Nominal container types, general
 generics, native ABI and foreach are separate work.
+
+### Fixed Array fold (ordinary hosted source and checked IR)
+
+A fixed Array created locally with `array.new` can be traversed without
+manually maintaining an index or a separate mutable accumulator:
+
+```bina
+fn main()->Int {
+    let values=array.new(3,4);
+    let changed:Bool=array.set(values,1,5);
+    for item in values with total:Int=0 { next: total+item }
+}
+```
+
+The result is 13. `item` (Int) and `total` (Int, Bool or Bytes) are
+lexical bindings within the body. The initial expression is evaluated
+once, before the loop; the `next:` expression must return the same
+accumulator type. Its final value is the expression result. Empty arrays
+return the initial value. A Bool accumulator becoming false never
+implicitly breaks the loop. The fixed Array is traversed left to right;
+length is read once and the present element value is read exactly once
+per iteration. Mutating an element through a checked alias is allowed,
+so future iterations see its then-current value. This is not a snapshot.
+It cannot resize the fixed Array.
+
+This narrow feature deliberately requires a local binding demonstrably
+created by the exact standard `array.new` import (or a lexically proven
+alias). Vec, unknown Ref and references returned from arbitrary functions
+are not guessed to be Arrays. Both graph lowering and checked-IR decoding
+validate origin and exact len/get imports; the host independently checks
+the actual handle kind. The graph uses the additive `array-fold` op and
+BINAIR01 reserves new checked expression opcode 11: old opcodes and
+legacy packages retain their existing encoding, old readers reject the
+new opcode. The runtime maintains the iteration index and accumulator
+directly: no temporary collection, no recursion, no copied input.
+Traversal is O(N) plus the actual work of the body; loop and host-read
+fuel are both charged against existing invocation limits. Native objects,
+strict Bina-owned writer/type policy and general foreach/Vec iteration
+are not supported by this increment.
+
+The earlier alternative of emulating this with a one-cell hidden Array
+would consume user container capacity and obscure ownership; recursion
+would exhaust the existing call-depth budget; treating a Boolean step
+as a break would change ordinary fold semantics. This specialized,
+checked expression is deliberately smaller and safer than adding
+arbitrary mutable states. The test suite checks source, stored graph and
+checked package parity, alias writes, nested/scoped folds, type errors,
+unproven Ref/Vec, forged same-signature import identity, empty input,
+all iterations with false accumulator, exact invocation counts, and
+fuel exhaustion. Run the executable fixture with
+`bina run examples/collections/array-fold.bina` (13).

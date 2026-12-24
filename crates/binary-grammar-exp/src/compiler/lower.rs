@@ -322,6 +322,43 @@ impl<'a> Lower<'a> {
                 let actual = [condition.ty(), step.ty()];
                 self.typed(Expr::While(id, Box::new(init.expr), Box::new(condition.expr), Box::new(step.expr)), 2, &actual, &[ty])
             }
+            "array-fold" => {
+                if self.type_policy.is_some() { return Err("strict Bina type policy does not support array fold".into()); }
+                let item=self.get(n,"item")?; let acc=self.get(n,"binding")?;
+                if item==acc || self.bindings.contains_key(&item)||self.bindings.contains_key(&acc){
+                    return Err("duplicate active fold binding".into());
+                }
+                if self.label(self.get(item,"type")?)?!="IntType" { return Err("array fold item must be Int".into()); }
+                let ty=match self.label(self.get(acc,"type")?)?.as_str(){
+                    "IntType"=>Ty::Int,"BoolType"=>Ty::Bool,"BytesType"=>Ty::Bytes,
+                    _=>return Err("array fold accumulator must be Int, Bool or Bytes".into()),
+                };
+                let len=self.get(n,"fold-len")?; let get=self.get(n,"fold-get")?;
+                for (id,name) in [(len,"array.len"),(get,"array.get")] {
+                    let expected=crate::collections::standard_import(name).ok_or("unknown array import")?;
+                    let (params,ret)=self.signatures.get(&id).ok_or("missing array fold import")?;
+                    if self.label(id)?!=format!("import:{name}") ||
+                       self.label(self.get(id,"op")?)?!="package-import" ||
+                       params.iter().map(|(_,t)|*t).collect::<Vec<_>>()!=expected.parameters || *ret!=expected.returns {
+                        return Err("array fold requires exact standard array imports".into());
+                    }
+                }
+                let source=self.sub(n,"fold-source",depth)?;
+                let init=self.sub(n,"init",depth)?;
+                if source.ty()!=Ty::Ref || init.ty()!=ty {
+                    self.error_nodes.push(self.get(n,if source.ty()!=Ty::Ref {"fold-source"} else {"init"})?);
+                    return Err("invalid array fold source or initializer type".into());
+                }
+                self.bindings.insert(item,Ty::Int); self.bindings.insert(acc,ty);
+                let step=self.sub(n,"body",depth);
+                self.bindings.remove(&acc);self.bindings.remove(&item);
+                let step=step?;
+                if step.ty()!=ty {
+                    self.error_nodes.push(self.get(n,"body")?);
+                    return Err("array fold step must return the accumulator type".into());
+                }
+                Ok(TypedExpr{expr:Expr::ArrayFold(item,acc,len,get,Box::new(source.expr),Box::new(init.expr),Box::new(step.expr)),ty})
+            }
             "call" => {
                 let id = self.get(n, "target")?;
                 if id == self.resolve("main")? {
@@ -511,6 +548,8 @@ impl<'a> Lower<'a> {
                 if !f.params.is_empty() {
                     return Err("main must have no parameters".into());
                 }
+                f.body.check_fold_imports(&imports)?;
+                for f in functions.values() { f.body.check_fold_imports(&imports)?; }
                 return Ok(Executable {
                     main: f.body,
                     functions,
@@ -535,6 +574,7 @@ impl<'a> Lower<'a> {
                 }
             }
         }
+        expr.expr.check_fold_imports(&BTreeMap::new())?;
         Ok(Executable {
             main: expr.expr,
             functions: BTreeMap::new(),

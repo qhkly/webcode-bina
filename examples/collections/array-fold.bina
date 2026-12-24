@@ -1,0 +1,5 @@
+fn main()->Int {
+    let values=array.new(3,4);
+    let updated:Bool=array.set(values,1,5);
+    for item in values with total:Int=0 { next: total+item }
+}

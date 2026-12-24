@@ -496,3 +496,61 @@ fn prelude_never_overrides_explicit_contract_or_grants_other_hosts() {
         "import vec.new()->Int;fn main()->Int{let v=vec.new();1}",
     ] { assert!(check_source_diagnostic(bad).is_err(),"{bad}"); }
 }
+
+#[test]
+fn fixed_array_fold_source_graph_and_checked_packages() {
+    let cases=[
+        (include_str!("../../../examples/collections/array-fold.bina"),"13"),
+        ("fn main()->Int{let a=array.new(0,7);for x in a with sum:Int=19{next:sum+x}}","19"),
+        ("fn main()->Bool{let a=array.new(3,7);for x in a with ok:Bool=true{next:false}}","false"),
+        ("fn main()->Int{let a=array.new(3,2);let alias:Ref=a;for x in alias with sum:Int=0{next:let changed:Bool=array.set(a,2,9);sum+x}}","13"),
+        ("fn main()->Int{let a=array.new(3,2);let b=array.new(2,5);for x in a with sum:Int=0{next:sum+(for y in b with subtotal:Int=0{next:subtotal+x+y})}}","42"),
+        ("fn main()->Int{let a=array.new(2,4);let x:Int=100;let sum:Int=20;let result:Int=for x in a with sum:Int=sum{next:sum+x};x+sum+result}","148"),
+        ("fn main()->Bytes{let a=array.new(2,65);for x in a with bytes:Bytes=\"\"{next:byte_push(bytes,x)}}","0x4141"),
+    ];
+    for (code,expected) in cases {
+        let checked=check_source(code).unwrap_or_else(|e|panic!("{code}: {e}"));
+        let t=Temp::new();
+        let src=t.0.join("fold.bina");let graph=t.0.join("fold.bnet");
+        let package=t.0.join("fold.bpk");let direct=t.0.join("direct.bpk");
+        fs::write(&src,code).unwrap();
+        let file=src.to_str().unwrap();
+        ok(cli(&["run",file]),expected);
+        let bytes=compile_package(&checked).unwrap();
+        assert!(load_compiled_package(&bytes).is_ok());
+        fs::write(&direct,bytes).unwrap();
+        ok(cli(&["run",direct.to_str().unwrap()]),expected);
+        assert!(cli(&["store-file",file,graph.to_str().unwrap()]).status.success());
+        assert!(cli(&["package-compile-ir",graph.to_str().unwrap(),package.to_str().unwrap()]).status.success());
+        ok(cli(&["run",package.to_str().unwrap()]),expected);
+    }
+}
+#[test]
+fn fixed_array_fold_rejects_unknown_kind_step_binding_and_budget() {
+    fn fails(o:Output,expected:&str){let error=String::from_utf8_lossy(&o.stderr);assert!(!o.status.success() && error.contains(expected),"{error}");}
+    for (code,reason) in [
+        ("fn main()->Int{let a=vec.new();for x in a with sum:Int=0{next:sum+x}}","local fixed Array"),
+        ("fn go(a:Ref)->Int{for x in a with sum:Int=0{next:sum+x}} fn main()->Int{go(array.new(2,3))}","local fixed Array"),
+        ("fn main()->Int{let a=array.new(3,4);for x in a with sum:Int=0{next:true}}","step must return"),
+        ("fn main()->Int{let a=array.new(3,4);for x in a with x:Int=0{next:x}}","duplicate array fold"),
+        ("fn main()->Int{let a=array.new(3,4);for x in a with sum:Int=x{next:sum+x}}","unknown variable"),
+        ("import array.len(a:Ref)->Bool; fn main()->Int{let a=array.new(3,4);for x in a with sum:Int=0{next:x+sum}}","exact standard array imports"),
+    ] {
+        let e=check_source(code).err().expect("expected rejection");
+        assert!(e.contains(reason),"{reason}: {e}");
+    }
+    let wrong="fn main()->Int{let a=array.new(3,4);for x in a with sum:Int=0{next:true}}";
+    let diagnostic=check_source_diagnostic(wrong).err().unwrap();
+    let span=diagnostic.span.unwrap();
+    assert_eq!(&wrong[span.start_byte..span.end_byte],"true");
+    let t=Temp::new();
+    let p=t.0.join("limit.bina");
+    let code="fn main()->Int{let a=array.new(3000,1);for x in a with sum:Int=0{next:sum+x}}";
+    fs::write(&p,code).unwrap();
+    fails(cli(&["run",p.to_str().unwrap()]),"budget exceeded");
+    let bytes=compile_package(&check_source(code).unwrap()).unwrap();
+    let error=binary_grammar_exp::collections::run_compiled(&bytes,false).unwrap_err();
+    assert!(error.contains("budget exceeded"),"{error}");
+    let p2=t.0.join("native");
+    fails(cli(&["build",p.to_str().unwrap(),p2.to_str().unwrap()]),"unresolved package imports");
+}

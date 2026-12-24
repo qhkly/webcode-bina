@@ -402,6 +402,29 @@ pub fn run_compiled(bytes: &[u8], explicit: bool) -> R<Val> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn array_fold_reads_every_item_once_even_with_false_bool_accumulator() {
+        #[derive(Default)]
+        struct Counted { arena:Arena, counts:std::collections::BTreeMap<String,usize> }
+        impl HostImports for Counted {
+            fn supports(&self,i:&Import)->bool{self.arena.supports(i)}
+            fn invoke(&mut self,i:&Import,args:&[Val])->R<Val>{
+                *self.counts.entry(format!("{}.{}",i.alias,i.name)).or_default()+=1;
+                self.arena.invoke(i,args)
+            }
+        }
+        let p=crate::compiler::check_source("fn main()->Bool{let a=array.new(5,2);for item in a with value:Bool=false{next:false}}").unwrap();
+        let mut h=Counted::default();
+        assert_eq!(p.run_with_host(&mut h).unwrap(),Val::Bool(false));
+        assert_eq!(h.counts,[
+            ("array.new".into(),1),("array.len".into(),1),("array.get".into(),5)
+        ].into_iter().collect());
+        let bytes=crate::compiler::compile_package(&p).unwrap();
+        let q=crate::compiler::load_compiled_package(&bytes).unwrap();
+        let mut h2=Counted::default();
+        assert_eq!(q.run_with_host(&mut h2).unwrap(),Val::Bool(false));
+        assert_eq!(h.counts,h2.counts);
+    }
     fn import(name: &str, parameters: Vec<Ty>, returns: Ty) -> Import {
         Import {
             alias: "vec".into(),

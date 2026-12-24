@@ -897,6 +897,47 @@ impl Parser<'_> {
                     ],
                 )
             }
+            "for" if self.tokens.get(self.pos+1).is_some_and(|t| t=="in") => {
+                if self.audit==Some(true) { return Err("strict Bina frontend does not support array fold".into()); }
+                let item_name=self.take()?;
+                self.expect("in")?;
+                let source_name=self.take()?;
+                let source_binding=self.resolve_local(&source_name)?.ok_or("array fold requires a local fixed Array")?;
+                let source=self.node("refop",&[("binding_role",source_binding)]);
+                self.expect("with")?;
+                let acc_name=self.take()?;
+                let valid_name=|name:&str| !name.is_empty() && !name.as_bytes()[0].is_ascii_digit() &&
+                    name.chars().all(|c|c.is_ascii_alphanumeric()||c=='_') &&
+                    !["let","if","else","true","false","fn","main","Int","Bool","Bytes","Ref"].contains(&name);
+                if item_name==acc_name || !valid_name(&item_name)||!valid_name(&acc_name) {
+                    return Err("invalid or duplicate array fold binding".into());
+                }
+                self.expect(":")?;
+                let ty=match self.take()?.as_str(){
+                    "Int"=>"type_int","Bool"=>"type_bool","Bytes"=>"type_bytes",
+                    _=>return Err("array fold accumulator must be Int, Bool or Bytes".into()),
+                };
+                self.expect("=")?;
+                let init=self.expr(0)?;
+                self.expect("{")?; self.expect("next")?; self.expect(":")?;
+                let item=format!("binding{}",self.nodes.len());
+                self.nodes.push(format!(r#"node {item} label "variable:{item_name}""#));
+                self.facts.push(format!("{item} type_role type_int"));
+                let acc=format!("binding{}",self.nodes.len());
+                self.nodes.push(format!(r#"node {acc} label "variable:{acc_name}""#));
+                self.facts.push(format!("{acc} type_role {ty}"));
+                self.bindings.push((item_name,item.clone()));
+                self.bindings.push((acc_name,acc.clone()));
+                let step=self.expr(0);
+                self.bindings.pop(); self.bindings.pop();
+                let step=step?; self.expect("}")?;
+                self.calls.insert("array.len".into()); self.calls.insert("array.get".into());
+                self.node("array_fold_op",&[
+                    ("item_role",item),("binding_role",acc),("fold_len",Self::target("array.len")),
+                    ("fold_get",Self::target("array.get")),("fold_source",source),
+                    ("init_role",init),("body",step),
+                ])
+            }
             "while" if self.tokens.get(self.pos + 1).is_some_and(|t| t == ":")
                 || (self.peek()=="(" && self.tokens.get(self.pos + 2).is_some_and(|t| t==":")) => {
                 let parenthesized=self.peek()=="(";
@@ -1349,6 +1390,9 @@ fn graph_from_tokens_audited_impl<'a>(
         if p.facts.iter().any(|f| f.ends_with(&format!(" {id}"))) {
             out.push_str(&format!("node {id} label \"{label}\"\n"));
         }
+    }
+    if p.facts.iter().any(|f| f.ends_with(" array_fold_op")) {
+        out.push_str("node array_fold_op label \"array-fold\"\nnode fold_len label \"fold-len\"\nnode fold_get label \"fold-get\"\nnode fold_source label \"fold-source\"\n");
     }
     if p.facts.iter().any(|f| f.ends_with(" byte_slice_op")) {
         out.push_str("node byte_slice_op label \"byte_slice\"\nnode slice_start label \"start\"\nnode slice_end label \"end\"\n");

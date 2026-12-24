@@ -154,6 +154,13 @@ impl Writer {
                 self.expr(a, depth + 1, budget)?;
                 self.expr(b, depth + 1, budget)?;
             }
+            Expr::ArrayFold(item,acc,len,get,source,init,step) => {
+                self.u8(11);
+                for id in [item,acc,len,get] { self.id(*id); }
+                self.expr(source,depth+1,budget)?;
+                self.expr(init,depth+1,budget)?;
+                self.expr(step,depth+1,budget)?;
+            }
             Expr::While(id, init, condition, step) => {
                 self.u8(9);
                 self.id(*id);
@@ -292,6 +299,7 @@ impl BinaWriter<'_, '_> {
             }
             Expr::If(c,a,b) => { self.record(12,&[])?; vec![c,a,b] }
             Expr::ByteLen(a) => { self.record(13,&[])?; vec![a] }
+            Expr::ArrayFold(..) => return Err("strict Bina record writer does not support array fold".into()),
             Expr::While(id,init,c,step) => {
                 self.record(14,&id.0.to_be_bytes())?;
                 vec![init,c,step]
@@ -612,6 +620,14 @@ fn normalize(e: &mut Expr, globals: &mut CanonicalIds<'_>, locals: &mut Canonica
             *id = locals.step(0,old)?;
             normalize(b, globals, locals)?;
             locals.step(2,old)?;
+        }
+        Expr::ArrayFold(item,acc,len,get,source,init,step) => {
+            *len=globals.step(1,*len)?; *get=globals.step(1,*get)?;
+            normalize(source,globals,locals)?; normalize(init,globals,locals)?;
+            let old_item=*item; let old_acc=*acc;
+            *item=locals.step(0,old_item)?; *acc=locals.step(0,old_acc)?;
+            normalize(step,globals,locals)?;
+            locals.step(2,old_acc)?; locals.step(2,old_item)?;
         }
         Expr::While(id, init, condition, step) => {
             normalize(init, globals, locals)?;
@@ -943,6 +959,20 @@ impl<'a> Reader<'a> {
                 }
                 Expr::ByteSlice(Box::new(a), Box::new(b), Box::new(c))
             }
+            11 => {
+                let item=self.id()?; let acc=self.id()?; let len=self.id()?; let get=self.id()?;
+                let source=self.expr(env,sigs,depth+1)?;
+                let init=self.expr(env,sigs,depth+1)?;
+                if source.ty()!=Ty::Ref || init.ty()==Ty::Ref || item==acc ||
+                    env.contains_key(&item) || env.contains_key(&acc) {
+                    return Err("invalid IR array fold state".into());
+                }
+                env.insert(item,Ty::Int); env.insert(acc,init.ty());
+                let step=self.expr(env,sigs,depth+1)?;
+                env.remove(&item); env.remove(&acc);
+                if step.ty()!=init.ty() { return Err("invalid IR array fold step type".into()); }
+                Expr::ArrayFold(item,acc,len,get,Box::new(source),Box::new(init),Box::new(step))
+            }
             _ => return Err("unknown IR opcode".into()),
         };
         Ok(e)
@@ -1047,6 +1077,8 @@ fn decode_impl(
     if r.pos != bytes.len() {
         return Err("trailing compiled IR bytes".into());
     }
+    main.check_fold_imports(&imports)?;
+    for f in functions.values() { f.body.check_fold_imports(&imports)?; }
     Ok(Executable {
         main,
         functions,
@@ -1091,6 +1123,29 @@ pub(super) fn relocate_expression(
 #[cfg(test)]
 mod native_identity_tests {
     use super::*;
+
+    #[test]
+    fn checked_array_fold_rejects_forged_import_and_unproven_source() -> R<()> {
+        let src="fn main()->Int{let v=vec.new();let a=array.new(3,4);for x in a with sum:Int=0{next:sum+x}}";
+        let mut p=super::super::check_source(src)?;
+        let good=encode(&p.0)?;
+        assert!(decode(&good).is_ok());
+        let import=p.0.imports.values_mut().find(|i|i.alias=="array" && i.name=="len").unwrap();
+        import.alias="vec".into(); // Same signature, wrong capability.
+        let forged=encode(&p.0)?;
+        assert!(decode(&forged).err().unwrap().contains("exact standard array imports"));
+        let mut p=super::super::check_source(src)?;
+        fn bare(e:&mut Expr)->&mut Expr {
+            match e {Expr::Located(_,inner)=>bare(inner),_=>e}
+        }
+        let Expr::Let(vec_id,_,rest)=bare(&mut p.0.main) else {panic!("outer let")};
+        let Expr::Let(_,_,rest)=bare(rest) else {panic!("inner let")};
+        let Expr::ArrayFold(_,_,_,_,source,_,_)=bare(rest) else {panic!("fold")};
+        *source=Box::new(Expr::Ref(*vec_id,Ty::Ref));
+        let forged=encode(&p.0)?;
+        assert!(decode(&forged).err().unwrap().contains("local fixed Array"));
+        Ok(())
+    }
 
     #[test]
     fn native_export_canonicalizes_sparse_function_ids() -> R<()> {

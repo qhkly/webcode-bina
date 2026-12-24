@@ -1,0 +1,6 @@
+fn main()->Int {
+    let values=array.new(4,3);
+    let alias:Ref=values;
+    let count:Int=for item in alias { array.set(values,3,item+1) };
+    count*10+array.get(values,3)
+}

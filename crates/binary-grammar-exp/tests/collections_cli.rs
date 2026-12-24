@@ -554,3 +554,42 @@ fn fixed_array_fold_rejects_unknown_kind_step_binding_and_budget() {
     let p2=t.0.join("native");
     fails(cli(&["build",p.to_str().unwrap(),p2.to_str().unwrap()]),"unresolved package imports");
 }
+
+#[test]
+fn fixed_array_foreach_source_graph_checked_and_no_implicit_break() {
+    let cases=[
+        (include_str!("../../../examples/collections/array-foreach.bina"),"45"),
+        ("fn main()->Int{let a=array.new(4,7);let count:Int=for x in a{let changed:Bool=array.set(a,3,x+1);false};count*10+array.get(a,3)}","49"),
+        ("fn main()->Int{let a=array.new(0,7);for x in a{array.set(a,0,x)}}","0"),
+        ("fn main()->Int{let a=array.new(3,4);for x in a{false}}","3"),
+        ("fn main()->Int{let a=array.new(2,4);for x in a{byte_push(\"\",x)}}","2"),
+        ("fn main()->Int{let a=array.new(2,4);let b=array.new(3,2);for x in a{for y in b{x+y}}}","2"),
+        ("fn main()->Int{let a=array.new(3,4);let x:Int=10;let c:Int=for x in a{x+1};x+c}","13"),
+        ("fn main()->Int{let a=array.new(2,4);for x in a with sum:Int=0{next:sum+(for y in a{x+y})}}","4"),
+    ];
+    for (code,expected) in cases {
+        let checked=check_source(code).unwrap_or_else(|e|panic!("{code}: {e}"));
+        let t=Temp::new();let src=t.0.join("foreach.bina");let graph=t.0.join("foreach.bnet");
+        let package=t.0.join("foreach.bpk");let direct=t.0.join("direct.bpk");
+        fs::write(&src,code).unwrap();
+        let file=src.to_str().unwrap();
+        ok(cli(&["run",file]),expected);
+        fs::write(&direct,compile_package(&checked).unwrap()).unwrap();
+        ok(cli(&["run",direct.to_str().unwrap()]),expected);
+        assert!(cli(&["store-file",file,graph.to_str().unwrap()]).status.success());
+        assert!(cli(&["package-compile-ir",graph.to_str().unwrap(),package.to_str().unwrap()]).status.success());
+        ok(cli(&["run",package.to_str().unwrap()]),expected);
+    }
+    for (code,reason) in [
+        ("fn main()->Int{let a=vec.new();for x in a{x}}","local fixed Array"),
+        ("fn f(a:Ref)->Int{for x in a{x}}fn main()->Int{f(array.new(3,4))}","local fixed Array"),
+        ("fn main()->Int{let a=array.new(3,4);for x in a{a}}","body must return a scalar"),
+        ("fn main()->Int{let a=array.new(3,4);let c:Int=for x in a{x};x}","unknown variable"),
+        ("import array.get(a:Ref,i:Int)->Bool;fn main()->Int{let a=array.new(3,4);for x in a{x}}","exact standard array imports"),
+    ] {
+        let e=check_source(code).err().expect("expected rejection");assert!(e.contains(reason),"{reason}: {e}");
+    }
+    let wrong="fn main()->Int{let a=array.new(3,4);for x in a{a}}";
+    let span=check_source_diagnostic(wrong).err().unwrap().span.unwrap();
+    assert_eq!(&wrong[span.start_byte..span.end_byte],"a");
+}

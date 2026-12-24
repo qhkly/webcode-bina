@@ -309,7 +309,7 @@ new opcode. The runtime maintains the iteration index and accumulator
 directly: no temporary collection, no recursion, no copied input.
 Traversal is O(N) plus the actual work of the body; loop and host-read
 fuel are both charged against existing invocation limits. Native objects,
-strict Bina-owned writer/type policy and general foreach/Vec iteration
+strict Bina-owned writer/type policy and dynamic Vec iteration
 are not supported by this increment.
 
 The earlier alternative of emulating this with a one-cell hidden Array
@@ -323,3 +323,37 @@ unproven Ref/Vec, forged same-signature import identity, empty input,
 all iterations with false accumulator, exact invocation counts, and
 fuel exhaustion. Run the executable fixture with
 `bina run examples/collections/array-fold.bina` (13).
+
+### Ordinary fixed Array foreach
+
+When no explicit accumulated state is needed, use the simpler form:
+
+```bina
+fn main()->Int {
+    let values=array.new(4,3);
+    let alias:Ref=values;
+    let count:Int=for item in alias { array.set(values,3,item+1) };
+    count*10+array.get(values,3)
+}
+```
+
+Expected 45: each of the four elements is visited, including the last
+element after earlier writes. The body executes exactly once per item,
+and its scalar result (Int, Bool or Bytes) is deliberately ignored. The
+expression returns the number of completed visits (Int), or 0 when
+empty. False is not a break. Errors fail the evaluation, rather than
+returning a partial success count. No general mutation, break or
+continue is implied. The body may perform existing checked local Array
+operations; aliases and current-value semantics are the same as fold.
+The item is lexical to that body.
+
+The source graph has an explicit `array-foreach` operation (with internal
+count/discard identities inaccessible to source code), which lowers to
+the already validated ArrayFold plus a scalar let to discard the body
+result and increment the count. This requires no new bytecode opcode,
+hidden container, copying, recursion, or new host permissions.
+The previously generated pure and fold package bytes remain unchanged.
+Array origin, lifetime, host and fuel rules remain identical. Unknown
+Ref, Vec and Ref-valued bodies are rejected in this initial hosted
+subset; native and strict Bina-owned compilation remain unsupported.
+Run `bina run examples/collections/array-foreach.bina` (45).

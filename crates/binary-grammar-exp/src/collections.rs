@@ -413,17 +413,22 @@ mod tests {
                 self.arena.invoke(i,args)
             }
         }
-        let p=crate::compiler::check_source("fn main()->Bool{let a=array.new(5,2);for item in a with value:Bool=false{next:false}}").unwrap();
-        let mut h=Counted::default();
-        assert_eq!(p.run_with_host(&mut h).unwrap(),Val::Bool(false));
-        assert_eq!(h.counts,[
-            ("array.new".into(),1),("array.len".into(),1),("array.get".into(),5)
-        ].into_iter().collect());
-        let bytes=crate::compiler::compile_package(&p).unwrap();
-        let q=crate::compiler::load_compiled_package(&bytes).unwrap();
-        let mut h2=Counted::default();
-        assert_eq!(q.run_with_host(&mut h2).unwrap(),Val::Bool(false));
-        assert_eq!(h.counts,h2.counts);
+        for (source,expect) in [
+            ("fn main()->Bool{let a=array.new(5,2);for item in a with value:Bool=false{next:false}}",Val::Bool(false)),
+            ("fn main()->Int{let a=array.new(5,2);for item in a{false}}",Val::Int(5)),
+        ]{
+            let p=crate::compiler::check_source(source).unwrap();
+            let mut h=Counted::default();
+            assert_eq!(p.run_with_host(&mut h).unwrap(),expect);
+            assert_eq!(h.counts,[
+                ("array.new".into(),1),("array.len".into(),1),("array.get".into(),5)
+            ].into_iter().collect());
+            let bytes=crate::compiler::compile_package(&p).unwrap();
+            let q=crate::compiler::load_compiled_package(&bytes).unwrap();
+            let mut h2=Counted::default();
+            assert_eq!(q.run_with_host(&mut h2).unwrap(),expect);
+            assert_eq!(h.counts,h2.counts);
+        }
     }
     fn import(name: &str, parameters: Vec<Ty>, returns: Ty) -> Import {
         Import {

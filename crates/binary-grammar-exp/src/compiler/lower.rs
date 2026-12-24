@@ -322,7 +322,8 @@ impl<'a> Lower<'a> {
                 let actual = [condition.ty(), step.ty()];
                 self.typed(Expr::While(id, Box::new(init.expr), Box::new(condition.expr), Box::new(step.expr)), 2, &actual, &[ty])
             }
-            "array-fold" => {
+            "array-fold" | "array-foreach" => {
+                let foreach=op=="array-foreach";
                 if self.type_policy.is_some() { return Err("strict Bina type policy does not support array fold".into()); }
                 let item=self.get(n,"item")?; let acc=self.get(n,"binding")?;
                 if item==acc || self.bindings.contains_key(&item)||self.bindings.contains_key(&acc){
@@ -344,15 +345,38 @@ impl<'a> Lower<'a> {
                     }
                 }
                 let source=self.sub(n,"fold-source",depth)?;
-                let init=self.sub(n,"init",depth)?;
+                let init=if foreach {
+                    if ty!=Ty::Int { return Err("array foreach count must be Int".into()); }
+                    TypedExpr{expr:Expr::Lit(Val::Int(0)),ty:Ty::Int}
+                } else { self.sub(n,"init",depth)? };
                 if source.ty()!=Ty::Ref || init.ty()!=ty {
                     self.error_nodes.push(self.get(n,if source.ty()!=Ty::Ref {"fold-source"} else {"init"})?);
                     return Err("invalid array fold source or initializer type".into());
                 }
-                self.bindings.insert(item,Ty::Int); self.bindings.insert(acc,ty);
+                let discard=if foreach {
+                    let id=self.get(n,"fold-discard")?;
+                    if id==item || id==acc || self.bindings.contains_key(&id) {
+                        return Err("duplicate active foreach internal binding".into());
+                    }
+                    Some(id)
+                } else { None };
+                self.bindings.insert(item,Ty::Int);
+                if !foreach { self.bindings.insert(acc,ty); }
                 let step=self.sub(n,"body",depth);
-                self.bindings.remove(&acc);self.bindings.remove(&item);
+                if !foreach { self.bindings.remove(&acc); }
+                self.bindings.remove(&item);
                 let step=step?;
+                // Lower to the same fixed Array fold; body evaluates exactly
+                // once, its scalar result is discarded, count increments.
+                if let Some(id)=discard {
+                    if step.ty()==Ty::Ref {
+                        self.error_nodes.push(self.get(n,"body")?);
+                        return Err("array foreach body must return a scalar, not Ref".into());
+                    }
+                    let count=Expr::Bin(Op::Add,Box::new(Expr::Ref(acc,Ty::Int)),Box::new(Expr::Lit(Val::Int(1))));
+                    let step=Expr::Let(id,Box::new(step.expr),Box::new(count));
+                    return Ok(TypedExpr{expr:Expr::ArrayFold(item,acc,len,get,Box::new(source.expr),Box::new(init.expr),Box::new(step)),ty});
+                }
                 if step.ty()!=ty {
                     self.error_nodes.push(self.get(n,"body")?);
                     return Err("array fold step must return the accumulator type".into());

@@ -10,6 +10,8 @@ import { open, execute, reserve } from './sqlite-mall.mjs';
 const here = fileURLToPath(new URL('.', import.meta.url));
 const manifest = JSON.parse(readFileSync(join(here, '../agent-tasks/tasks.json'), 'utf8'));
 const steps = manifest.host_tasks.find(t => t.id === 'native-mall').steps;
+const appBina = resolve(process.env.BINA_CLI ?? join(here, '../../target/debug/bina'));
+const declaration = join(here, '../order-system/mall.bapp');
 const bina = resolve(process.env.BINA_MALL_HOST ?? join(here, '../../target/debug/examples/native_mall'));
 function check(command, args, expected) {
     const r = spawnSync(command, args, { encoding: 'utf8', timeout: 15000 });
@@ -22,9 +24,10 @@ test('same public CLI contract, separate fresh process per step', () => {
         for (const step of steps) {
             const args = [step.action, ...step.args];
             check(bina, [join(root, 'bina'), ...args], step.expected);
+            check(appBina, ['app', declaration, join(root, 'app'), ...args], step.expected);
             check(process.execPath, [join(here, 'sqlite-mall.mjs'), join(root, 'sqlite'), ...args], step.expected);
         }
-        console.log(JSON.stringify({ completedPerImplementation: steps.length }));
+        console.log(JSON.stringify({ completedPerImplementation: steps.length, implementations: 3 }));
     } finally { rmSync(root, { recursive: true, force: true }); }
 });
 test('SQLite late failure rolls back order and stock; verify durable exact unit relations', () => {

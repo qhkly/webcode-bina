@@ -120,3 +120,14 @@ possible **without weakening typed grants, rollback or durability**.
 Re-run these same contracts and count the total application code afterward.
 That is a concrete way to turn the existing graph model into practical ORM
 value, rather than treating the lack of SQL alone as success.
+
+### Follow-up: declarative local Bina app
+
+The original two-way count above is the frozen comparison before the
+generic adapter. The [declarative application](DECLARATIVE-APP.md) now
+uses 19 declaration records + 52 Bina business/query lines, **71 application
+lines, no per-application Rust source**, while a reusable host adapter
+is separately implemented in Rust. The same comparison test now invokes
+all three entries against the same 14-step fixture. This is a measured
+improvement for this example, not evidence that all Bina applications
+are shorter than all SQL applications.

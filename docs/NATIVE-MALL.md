@@ -113,3 +113,6 @@ request, read/write, atomic rollback and restart semantics before
 comparison.
 
 For a conventional implementation of the same contract and a full code-cost comparison, see [Mall comparison](MALL-COMPARISON.md).
+
+The same fixture now also runs through the [declarative application entry](DECLARATIVE-APP.md),
+without an app-specific Rust host.

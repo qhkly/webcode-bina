@@ -1,0 +1,17 @@
+import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+fn count(field:Ref,product:Ref,available:Ref,i:Int,n:Int)->Int {
+    if i==n { 0 } else {
+        let rest:Int=count(field,product,available,i+1,n);
+        let unit:Ref=refs.select(field,product,i);
+        if refs.get(unit,"stock-status")==available { rest+1 } else { rest }
+    }
+}
+fn main()->Int {
+    let field:Ref=refs.named("stock-product");
+    let product:Ref=refs.input(1);
+    count(field,product,refs.named("available"),0,refs.count(field,product))
+}

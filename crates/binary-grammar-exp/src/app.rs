@@ -1,0 +1,458 @@
+//! Small local application declaration adapter. The existing graph is the only
+//! persisted schema/data representation; this is a checked bootstrap and grant
+//! configuration, not a second ORM or an authorization service.
+use crate::{
+    compiler::{self, Ty, Val},
+    grammar::{FactSpec, World},
+    persist,
+    typed_reference_io::{
+        run_typed_collection_creation, run_typed_collections_references, CollectionGrant,
+        CreateGrant, Vocabulary,
+    },
+};
+use binary_core::NodeId;
+use binary_storage::Store;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Read,
+    path::Path,
+};
+
+type R<T> = Result<T, String>;
+const MAX_DECLARATION: usize = 64 * 1024;
+const VOCAB: [&str; 3] = ["instance-of", "has-field", "value-type"];
+type Fields = BTreeMap<String, String>;
+#[derive(Debug)]
+struct Object {
+    class: String,
+    values: Fields,
+}
+#[derive(Debug)]
+struct Collection {
+    class: String,
+    members: Vec<String>,
+}
+#[derive(Debug)]
+struct Operation {
+    source: String,
+    args: Vec<String>,
+    constants: Vec<String>,
+    scopes: Vec<(String, bool)>,
+    create: Option<String>,
+    writes: usize,
+    output: Output,
+}
+#[derive(Debug)]
+enum Output {
+    Int(String),
+    Enum(BTreeMap<i64, String>),
+}
+#[derive(Debug)]
+pub struct App {
+    fingerprint: String,
+    classes: BTreeMap<String, Fields>,
+    objects: BTreeMap<String, Object>,
+    collections: BTreeMap<String, Collection>,
+    operations: BTreeMap<String, Operation>,
+}
+fn name(s: &str) -> R<String> {
+    if s.is_empty()
+        || s.len() > 80
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(format!("invalid declaration name {s}"));
+    }
+    if binary_symbol::normalize(s).starts_with("bapp-v1-") {
+        return Err("reserved application fingerprint namespace".into());
+    }
+    Ok(s.into())
+}
+fn read_bounded(path: &Path, max: usize) -> R<String> {
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut data = Vec::new();
+    file.take((max + 1) as u64)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.len() > max {
+        return Err("app input file too large".into());
+    }
+    String::from_utf8(data).map_err(|_| "app input must be UTF-8".into())
+}
+fn pair(s: &str, separator: char) -> R<(String, String)> {
+    let (key, value) = s
+        .split_once(separator)
+        .ok_or_else(|| format!("expected key{separator}value"))?;
+    Ok((name(key)?, name(value)?))
+}
+fn put<K: Ord, V>(map: &mut BTreeMap<K, V>, key: K, val: V) -> R<()> {
+    if map.insert(key, val).is_some() {
+        return Err("duplicate declaration".into());
+    }
+    Ok(())
+}
+fn list(s: &str) -> R<Vec<String>> {
+    if s == "-" {
+        return Ok(Vec::new());
+    }
+    s.split(',').map(name).collect()
+}
+fn fields(tokens: &[&str], separator: char) -> R<Fields> {
+    let mut result = BTreeMap::new();
+    for token in tokens {
+        let (key, value) = pair(token, separator)?;
+        put(&mut result, key, value)?;
+    }
+    Ok(result)
+}
+fn output(s: &str) -> R<Output> {
+    if let Some(mapping) = s.strip_prefix("result=") {
+        let mut result = BTreeMap::new();
+        for entry in mapping.split(',') {
+            let (key, value) = entry.split_once(':').ok_or("invalid result mapping")?;
+            put(
+                &mut result,
+                key.parse::<i64>().map_err(|_| "invalid result code")?,
+                name(value)?,
+            )?;
+        }
+        Ok(Output::Enum(result))
+    } else {
+        Ok(Output::Int(name(s)?))
+    }
+}
+impl App {
+    pub fn parse(text: &str) -> R<Self> {
+        if text.len() > MAX_DECLARATION {
+            return Err("app declaration too large".into());
+        }
+        let mut app = Self {
+            fingerprint: format!("bapp-v1-{:x}", Sha256::digest(text.as_bytes())),
+            classes: BTreeMap::new(),
+            objects: BTreeMap::new(),
+            collections: BTreeMap::new(),
+            operations: BTreeMap::new(),
+        };
+        let mut lines = text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| !line.trim().is_empty() && !line.trim_start().starts_with('#'));
+        if lines.next().map(|(_, l)| l.trim()) != Some("bapp 1") {
+            return Err("expected bapp 1".into());
+        }
+        for (index, line) in lines {
+            let tokens: Vec<_> = line.split_whitespace().collect();
+            let parsed = (|| -> R<()> {
+                match tokens.as_slice() {
+                    ["class", label, rest @ ..] => {
+                        put(&mut app.classes, name(label)?, fields(rest, ':')?)
+                    }
+                    ["object", class, label, rest @ ..] => put(
+                        &mut app.objects,
+                        name(label)?,
+                        Object {
+                            class: name(class)?,
+                            values: fields(rest, '=')?,
+                        },
+                    ),
+                    ["objects", class, labels @ ..] if !labels.is_empty() => {
+                        for label in labels {
+                            put(
+                                &mut app.objects,
+                                name(label)?,
+                                Object {
+                                    class: name(class)?,
+                                    values: BTreeMap::new(),
+                                },
+                            )?;
+                        }
+                        Ok(())
+                    }
+                    ["collection", label, class, members @ ..] => put(
+                        &mut app.collections,
+                        name(label)?,
+                        Collection {
+                            class: name(class)?,
+                            members: members.iter().map(|x| name(x)).collect::<R<_>>()?,
+                        },
+                    ),
+                    ["op", label, source, args, constants, grants, create, writes, result] => {
+                        let stem = source
+                            .strip_suffix(".bina")
+                            .ok_or("expected local .bina source")?;
+                        name(stem)?;
+                        let mut scopes = Vec::new();
+                        for grant in grants.split(',') {
+                            let (root, mode) = pair(grant, ':')?;
+                            let writable = match mode.as_str() {
+                                "r" => false,
+                                "w" => true,
+                                _ => return Err("expected r or w grant".into()),
+                            };
+                            scopes.push((root, writable));
+                        }
+                        let writes = writes
+                            .parse::<usize>()
+                            .map_err(|_| "invalid write budget")?;
+                        if writes > 64 {
+                            return Err("write budget exceeds app limit".into());
+                        }
+                        put(
+                            &mut app.operations,
+                            name(label)?,
+                            Operation {
+                                source: source.to_string(),
+                                args: list(args)?,
+                                constants: list(constants)?,
+                                scopes,
+                                create: if *create == "-" {
+                                    None
+                                } else {
+                                    Some(name(create)?)
+                                },
+                                writes,
+                                output: output(result)?,
+                            },
+                        )
+                    }
+                    _ => Err("invalid app declaration record".into()),
+                }
+            })();
+            parsed.map_err(|e| format!("app line {}: {e}", index + 1))?;
+        }
+        app.validate()?;
+        Ok(app)
+    }
+    fn validate(&self) -> R<()> {
+        let mut names = BTreeSet::new();
+        let mut unique = |label: &str| -> R<()> {
+            if !names.insert(binary_symbol::normalize(label)) {
+                return Err(format!("duplicate graph name {label}"));
+            }
+            Ok(())
+        };
+        for label in VOCAB {
+            unique(label)?;
+        }
+        unique(&self.fingerprint)?;
+        for (class, fields) in &self.classes {
+            unique(class)?;
+            for (field, ty) in fields {
+                unique(field)?;
+                if !self.classes.contains_key(ty) {
+                    return Err(format!("unknown field type {ty}"));
+                }
+            }
+        }
+        for (label, obj) in &self.objects {
+            unique(label)?;
+            let fields = self.classes.get(&obj.class).ok_or("unknown object class")?;
+            if !fields.keys().eq(obj.values.keys()) {
+                return Err(format!("incomplete or unknown fields on {label}"));
+            }
+            for (field, target) in &obj.values {
+                if self.objects.get(target).map(|x| &x.class) != fields.get(field) {
+                    return Err(format!("wrong field value type on {label}.{field}"));
+                }
+            }
+        }
+        let mut members = BTreeSet::new();
+        for (label, collection) in &self.collections {
+            unique(label)?;
+            if !self.classes.contains_key(&collection.class) {
+                return Err("unknown collection class".into());
+            }
+            for member in &collection.members {
+                if !members.insert(member) {
+                    return Err("overlapping collection members".into());
+                }
+                if self.objects.get(member).map(|x| &x.class) != Some(&collection.class) {
+                    return Err(format!("wrong collection member type {member}"));
+                }
+            }
+        }
+        for (label, op) in &self.operations {
+            if label == "init" {
+                return Err("reserved operation init".into());
+            }
+            if op.args.iter().any(|a| !self.classes.contains_key(a)) {
+                return Err("unknown input class".into());
+            }
+            if op.constants.iter().any(|a| !self.objects.contains_key(a)) {
+                return Err("unknown constant object".into());
+            }
+            let mut roots = BTreeSet::new();
+            for (root, _) in &op.scopes {
+                if !roots.insert(root) || !self.collections.contains_key(root) {
+                    return Err("unknown or duplicate collection scope".into());
+                }
+            }
+            if op.create.as_ref().is_some_and(|root| !roots.contains(root)) {
+                return Err("create outside operation scope".into());
+            }
+        }
+        if self.operations.is_empty() {
+            return Err("app has no operations".into());
+        }
+        Ok(())
+    }
+    pub fn initialize(&self, store: &mut Store) -> R<()> {
+        if store.commits() != 0 {
+            return Err("store already initialized".into());
+        }
+        let mut world = World::new();
+        let [instance, has_field, value_type] = VOCAB.map(|s| world.intern(s));
+        world.intern(&self.fingerprint);
+        for (class, fields) in &self.classes {
+            world.intern(class);
+            for field in fields.keys() {
+                world.intern(field);
+            }
+        }
+        for label in self.objects.keys().chain(self.collections.keys()) {
+            world.intern(label);
+        }
+        for (class, fields) in &self.classes {
+            let c = world.intern(class);
+            for (field, ty) in fields {
+                let f = world.intern(field);
+                let t = world.intern(ty);
+                world.assert_fact_raw(FactSpec::new(c, has_field, f));
+                world.assert_fact_raw(FactSpec::new(f, value_type, t));
+            }
+        }
+        for (label, obj) in &self.objects {
+            let o = world.intern(label);
+            let c = world.intern(&obj.class);
+            world.assert_fact_raw(FactSpec::new(o, instance, c));
+            for (field, value) in &obj.values {
+                let f = world.intern(field);
+                let v = world.intern(value);
+                world.assert_fact_raw(FactSpec::new(o, f, v));
+            }
+        }
+        for (root, collection) in &self.collections {
+            let r = world.intern(root);
+            for member in &collection.members {
+                let m = world.intern(member);
+                world.graph.connect(r, m).map_err(|e| e.to_string())?;
+            }
+        }
+        // The graph facts and membership edges share one installation commit.
+        persist::install(store, &world).map_err(|e| e.to_string())
+    }
+    fn id(store: &Store, label: &str) -> R<NodeId> {
+        store
+            .symbols()
+            .resolve(label)
+            .ok_or_else(|| format!("unknown graph symbol {label}"))
+    }
+    pub fn execute(
+        &self,
+        store: &mut Store,
+        root: &Path,
+        operation: &str,
+        args: &[String],
+    ) -> R<String> {
+        Self::id(store, &self.fingerprint)
+            .map_err(|_| "store is not bound to this app declaration")?;
+        let op = self
+            .operations
+            .get(operation)
+            .ok_or("unknown app operation")?;
+        if args.len() != op.args.len() {
+            return Err("wrong app input count".into());
+        }
+        let mut extra = Vec::new();
+        for (arg, class) in args.iter().zip(&op.args) {
+            if self.objects.get(arg).map(|o| &o.class) != Some(class) {
+                return Err("wrong or unknown app input type".into());
+            }
+            extra.push(Self::id(store, arg)?);
+        }
+        for constant in &op.constants {
+            extra.push(Self::id(store, constant)?);
+        }
+        let [instance_of, has_field, value_type] = VOCAB.map(|n| Self::id(store, n));
+        let vocabulary = Vocabulary {
+            instance_of: instance_of?,
+            has_field: has_field?,
+            value_type: value_type?,
+        };
+        let scopes = op
+            .scopes
+            .iter()
+            .map(|(root, writable)| {
+                Ok(CollectionGrant {
+                    root: Self::id(store, root)?,
+                    class: Self::id(store, &self.collections[root].class)?,
+                    writable: *writable,
+                })
+            })
+            .collect::<R<Vec<_>>>()?;
+        let root = root.canonicalize().map_err(|e| e.to_string())?;
+        let file = root
+            .join(&op.source)
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        if file.parent() != Some(root.as_path()) {
+            return Err("app source outside declaration directory".into());
+        }
+        let source = read_bounded(&file, compiler::MAX_SOURCE_BYTES)?;
+        let program = compiler::check_source(&source)?;
+        if program.ty() != Ty::Int {
+            return Err("app operation must return Int".into());
+        }
+        let revision = store.commits();
+        let value = if let Some(root) = &op.create {
+            let create = CreateGrant {
+                root: Self::id(store, root)?,
+                class: Self::id(store, &self.collections[root].class)?,
+            };
+            run_typed_collection_creation(
+                &program, store, revision, vocabulary, &extra, &scopes, create, 16384, 4096,
+                op.writes,
+            )?
+            .value
+        } else {
+            run_typed_collections_references(
+                &program, store, revision, vocabulary, &extra, &scopes, 16384, 4096, op.writes,
+            )?
+            .0
+        };
+        let Val::Int(n) = value else {
+            return Err("app Int invariant violated".into());
+        };
+        Ok(match &op.output {
+            Output::Int(key) => format!(r#"{{"{key}":{n}}}"#),
+            Output::Enum(values) => match values.get(&n) {
+                Some(label) => format!(r#"{{"result":"{label}"}}"#),
+                // Never report a post-commit output mapping miss as a failed transaction.
+                None => format!(r#"{{"result_code":{n}}}"#),
+            },
+        })
+    }
+}
+pub fn run_cli(declaration: &Path, dir: &Path, operation: &str, args: &[String]) -> R<String> {
+    let app = App::parse(&read_bounded(declaration, MAX_DECLARATION)?)?;
+    let mut store = Store::open(dir).map_err(|e| e.to_string())?;
+    if operation == "init" {
+        if !args.is_empty() {
+            return Err("init takes no inputs".into());
+        }
+        app.initialize(&mut store)?;
+        return Ok(r#"{"result":"initialized"}"#.into());
+    }
+    app.execute(
+        &mut store,
+        declaration
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new(".")),
+        operation,
+        args,
+    )
+}

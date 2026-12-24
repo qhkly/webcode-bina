@@ -17,7 +17,14 @@ fn main() -> std::process::ExitCode {
 fn cli() -> R<()> {
     let a: Vec<_> = env::args().skip(1).collect();
     if a.len() < 2 {
-        return Err("usage: bina check|run|graph|build <file.bina|file.wml|file.bnet|store-dir> [output]; bina store <file.bina|file.wml> <new-dir>; bina store-file <program> <new.bnet>; bina inspect <store-dir|file.bnet>; bina propose-int <store-dir> <statement-id> <expected-object-id> <value> <new-dir>; bina check-json <source.bina|source.bpl>".into());
+        return Err("usage: bina check|run|graph|build <file.bina|file.wml|file.bnet|store-dir> [output]; bina store <file.bina|file.wml> <new-dir>; bina store-file <program> <new.bnet>; bina inspect <store-dir|file.bnet>; bina propose-int <store-dir> <statement-id> <expected-object-id> <value> <new-dir>; bina check-json <source.bina|source.bpl>; bina app <declaration.bapp> <store-dir> <operation> [inputs]".into());
+    }
+    if a[0] == "app" {
+        let [_, declaration, dir, operation, args @ ..] = a.as_slice() else {
+            return Err("usage: bina app <declaration.bapp> <store-dir> <operation> [inputs]".into());
+        };
+        println!("{}", binary_grammar_exp::app::run_cli(Path::new(declaration), Path::new(dir), operation, args)?);
+        return Ok(());
     }
     if a[0] == "check-json" {
         if a.len() != 2 {return Err("usage: bina check-json <source.bina|source.bpl>".into());}

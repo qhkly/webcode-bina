@@ -1,0 +1,10 @@
+import keys.input(index:Int)->Bytes;
+import keys.exists(value:Bytes)->Bool;
+import keys.lookup(value:Bytes)->Ref;
+fn main()->Int {
+    let a:Bytes=keys.input(1);
+    let b:Bytes=keys.input(2);
+    if keys.exists(a) && keys.exists(b) {
+        if keys.lookup(a)==keys.lookup(b) {1} else {0}
+    } else {0}
+}

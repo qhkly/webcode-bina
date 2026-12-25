@@ -48,6 +48,62 @@ impl Key128 {
     }
 }
 
+/// Opt-in bounded text interpretation of the existing exact 128-bit layout.
+/// The first byte is the UTF-8 byte length, followed by text and zero padding.
+/// No hash or extra authoritative data is used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ValueEncoding {
+    Key128,
+    Text15,
+}
+impl ValueEncoding {
+    pub(crate) fn parse_input(self, raw: &str) -> R<Key128> {
+        match self {
+            Self::Key128 => Key128::parse(raw),
+            Self::Text15 => {
+                let hex = raw.strip_prefix("text:").ok_or("text input needs text: followed by lowercase UTF-8 hex")?;
+                if hex.is_empty() || hex.len() > 30 || hex.len() % 2 != 0
+                    || !hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                {
+                    return Err("text input must have 1..15 UTF-8 bytes in lowercase hex".into());
+                }
+                let bytes = Bytes::from_hex(hex)?;
+                self.encode(bytes.as_slice())
+            }
+        }
+    }
+    fn encode(self, raw: &[u8]) -> R<Key128> {
+        match self {
+            Self::Key128 => Key128::from_bytes(raw),
+            Self::Text15 => {
+                if raw.is_empty() || raw.len() > 15 || raw.contains(&0) || std::str::from_utf8(raw).is_err() {
+                    return Err("text value must be 1..15 valid non-NUL UTF-8 bytes".into());
+                }
+                let mut data = [0; 16];
+                data[0] = raw.len() as u8;
+                data[1..=raw.len()].copy_from_slice(raw);
+                Ok(Key128(data))
+            }
+        }
+    }
+    fn decode(self, key: &Key128) -> R<&[u8]> {
+        match self {
+            Self::Key128 => Ok(&key.0),
+            Self::Text15 => {
+                let n = key.0[0] as usize;
+                if !(1..=15).contains(&n) {
+                    return Err("invalid stored text length".into());
+                }
+                let raw = &key.0[1..=n];
+                if self.encode(raw)? != *key {
+                    return Err("noncanonical stored text padding".into());
+                }
+                Ok(raw)
+            }
+        }
+    }
+}
+
 /// Trusted bootstrap only. The chain order defines every position and value,
 /// rather than a mutable label -> byte dictionary. It is shared by domains.
 pub(crate) fn stage_key_kind(builder: &mut ChangeSetBuilder) -> NodeId {
@@ -255,11 +311,13 @@ impl ValueOverlay {
 /// constructor fields permitted to receive its input values.
 pub(crate) struct ValueBinding {
     pub(crate) grant: ValueGrant,
+    pub(crate) encoding: ValueEncoding,
     pub(crate) inputs: Vec<Key128>,
     pub(crate) fields: BTreeSet<NodeId>,
 }
 pub(crate) struct PreparedValues {
     overlay: ValueOverlay,
+    encoding: ValueEncoding,
     inputs: Vec<Key128>,
     pub(crate) fields: BTreeSet<NodeId>,
     pub(crate) instance_of: NodeId,
@@ -274,8 +332,13 @@ impl PreparedValues {
         {
             return Err("invalid typed value binding".into());
         }
+        let overlay = ValueOverlay::prepare(store, binding.grant)?;
+        for key in overlay.view.values.keys().chain(binding.inputs.iter()) {
+            binding.encoding.decode(key)?;
+        }
         Ok(Self {
-            overlay: ValueOverlay::prepare(store, binding.grant)?,
+            overlay,
+            encoding: binding.encoding,
             inputs: binding.inputs,
             fields: binding.fields,
             instance_of,
@@ -316,10 +379,10 @@ impl PreparedValues {
             .ok()
             .and_then(|i| i.checked_sub(1))
             .ok_or("invalid key input index")?;
-        Bytes::new(&self.inputs.get(i).ok_or("invalid key input index")?.0)
+        Bytes::new(self.encoding.decode(self.inputs.get(i).ok_or("invalid key input index")?)?)
     }
     pub(crate) fn key(&self, b: &Bytes) -> R<Key128> {
-        let key = Key128::from_bytes(b.as_slice())?;
+        let key = self.encoding.encode(b.as_slice())?;
         if !self.inputs.contains(&key) {
             return Err("key not granted as an input".into());
         }
@@ -610,6 +673,42 @@ fn main()->Int {
             edges,
             symbols,
         }
+    }
+    #[test]
+    fn text15_identity_roundtrips_exact_bytes_and_rejects_noncanonical_input() {
+        let e = ValueEncoding::Text15;
+        for raw in ["a", "tea cup", "茶", "🙂", "é", "e\u{301}", "123456789012345"] {
+            let key = e.encode(raw.as_bytes()).unwrap();
+            assert_eq!(e.decode(&key).unwrap(), raw.as_bytes());
+            let wire = format!("text:{}", raw.as_bytes().iter().map(|b|format!("{b:02x}")).collect::<String>());
+            assert_eq!(e.parse_input(&wire).unwrap(), key);
+        }
+        assert_ne!(e.encode("é".as_bytes()).unwrap(),e.encode("e\u{301}".as_bytes()).unwrap());
+        for bad in ["text:", "text:0", "text:FF", "text:ff", "text:00", "text:61zz", "text:31323334353637383930313233343536", KEY_A] {
+            assert!(e.parse_input(bad).is_err(), "{bad}");
+        }
+        let mut noncanonical=e.encode(b"a").unwrap();
+        noncanonical.0[15]=1;
+        assert!(e.decode(&noncanonical).is_err());
+    }
+    #[test]
+    fn text15_typed_domain_rejects_noncanonical_graph_value_before_effects() {
+        let f=Fixture::new();
+        let mut s=f.open();
+        let write=grant(&s,false,1);
+        let read=grant(&s,false,0);
+        let e=ValueEncoding::Text15;
+        let good=e.encode("茶".as_bytes()).unwrap();
+        let mut bad=e.encode(b"a").unwrap();
+        bad.0[15]=1;
+        // A structurally valid legacy key layout but invalid canonical text.
+        run_value_program(&prog(WRITE), &mut s, write, &[bad]).unwrap();
+        let before=snapshot(&s);
+        let binding=ValueBinding{grant:read,encoding:e,inputs:vec![good],fields:BTreeSet::new()};
+        let error=PreparedValues::prepare(&s,binding,read.kind).err().unwrap();
+        assert!(error.contains("noncanonical stored text padding"),"{error}");
+        assert_eq!(snapshot(&s),before);
+        assert!(ValueOverlay::prepare(&s,read).unwrap().lookup(bad).is_some());
     }
     #[test]
     fn independent_bina_value_identity_is_exact_durable_and_scoped() {

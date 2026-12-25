@@ -9,7 +9,7 @@ mod interface;
 pub mod publication;
 use crate::reference_io::SessionMemory;
 use crate::typed_reference_io::{run_typed_collection_impl,run_typed_collection_with_values,AuthorityCache};
-use crate::value_domain::{ValueBinding,ValueGrant,Key128,install_layout};
+use crate::value_domain::{ValueBinding,ValueGrant,ValueEncoding,install_layout};
 use crate::{
     compiler::{self, Ty, Val},
     grammar::{FactSpec, World},
@@ -69,7 +69,7 @@ struct ArtifactBinding{
 #[derive(Clone)]
 struct ArtifactIdentity{receipt_anchor:NodeId,key:String,dependency_hash:Vec<u8>}
 #[derive(Debug)]
-struct ValueDomainDecl{kind:String,scope:String}
+struct ValueDomainDecl{kind:String,scope:String,encoding:ValueEncoding}
 #[derive(Debug)]
 struct ValueUseDecl{domain:String,quota:usize,fields:BTreeSet<String>}
 fn value_members(root:&str)->String{format!("bval-members-{root}")}
@@ -192,7 +192,8 @@ impl App {
                         app.interface_command=Some((name(operation)?,digest.to_string()));
                         Ok(())
                     },
-                    ["value-domain",root,kind,scope] => put(&mut app.value_domains,name(root)?,ValueDomainDecl{kind:name(kind)?,scope:name(scope)?}),
+                    ["value-domain",root,kind,scope] => put(&mut app.value_domains,name(root)?,ValueDomainDecl{kind:name(kind)?,scope:name(scope)?,encoding:ValueEncoding::Key128}),
+                    ["text-domain",root,kind,scope] => put(&mut app.value_domains,name(root)?,ValueDomainDecl{kind:name(kind)?,scope:name(scope)?,encoding:ValueEncoding::Text15}),
                     ["value-use",operation,domain,quota,targets] => {
                         let quota=quota.parse::<usize>().map_err(|_|"invalid value quota")?;
                         let listed=list(targets)?;
@@ -344,6 +345,9 @@ impl App {
         // A value-domain interface is allowed only as an explicitly marked
         // command pilot. Ordinary services still refuse it; every dynamic
         // method requires an explicit semantic revision and typed wire shape.
+        if self.interface.is_some() && self.value_domains.values().any(|d|d.encoding==ValueEncoding::Text15){
+            return Err("text domains are local only; no remote interface".into());
+        }
         if !self.value_domains.is_empty(){
             if !self.artifacts.is_empty(){return Err("value-domain native artifacts are not supported".into());}
             if self.interface.is_some() {
@@ -354,7 +358,11 @@ impl App {
                 }
             }
         }
+        let mut kind_encodings=BTreeMap::new();
         for (root,d) in &self.value_domains {
+            if kind_encodings.insert(&d.kind,d.encoding).is_some_and(|previous|previous!=d.encoding){
+                return Err("value kind cannot mix key and text encodings".into());
+            }
             unique(root)?;
             unique(&value_members(root))?;
             if !self.classes.get(&d.kind).is_some_and(|fields|fields.is_empty())||
@@ -572,7 +580,7 @@ impl App {
         let mut key_inputs=Vec::new();
         for (arg, class) in args.iter().zip(&op.args) {
             if domain.is_some_and(|d|d.kind==*class){
-                key_inputs.push(Key128::parse(arg)?);
+                key_inputs.push(domain.ok_or("missing value domain")?.encoding.parse_input(arg)?);
                 continue;
             }
             if self.objects.get(arg).map(|o| &o.class) != Some(class) {
@@ -622,7 +630,7 @@ impl App {
         }
         let revision = store.commits();
         let value = if let Some(u)=use_values {
-            let binding=ValueBinding{grant:self.resolve_value_grant(store,u)?,
+            let binding=ValueBinding{grant:self.resolve_value_grant(store,u)?,encoding:domain.ok_or("missing value domain")?.encoding,
                 inputs:key_inputs,fields:u.fields.iter().map(|f|Self::id(store,f)).collect::<R<_>>()?};
             let create=op.create.as_ref().map(|root| -> R<CreateGrant>{Ok(CreateGrant{root:Self::id(store,root)?,class:Self::id(store,&self.collections[root].class)?})}).transpose()?;
             let result=run_typed_collection_with_values(&program,store,revision,vocabulary,&extra,&scopes,create,op.create_limit,

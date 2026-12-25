@@ -1,0 +1,33 @@
+import refs.named(name:Bytes)->Ref;
+import refs.input(index:Int)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+fn mask(product:Ref)->Int {
+    if product==refs.named("tea-leaf") {1} else {
+        if product==refs.named("tea-set") {2} else {
+            if product==refs.named("cup-set") {4} else {
+                if product==refs.named("herbal-tea") {8} else {
+                    if product==refs.named("herbal-gift") {16} else {
+                        let known:Bool=assert(product==refs.named("cup-organic"),"unknown listing");
+                        32
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn scan(field:Ref,root:Ref,key:Ref,i:Int,n:Int)->Int {
+    if i==n {0} else {
+        let product:Ref=refs.select(field,root,i);
+        let shown:Bool=refs.get(product,"visibility")==refs.named("visible");
+        let matched:Bool=refs.get(product,"primary-word")==key || refs.get(product,"secondary-word")==key;
+        (if shown && matched {mask(product)} else {0})+scan(field,root,key,i+1,n)
+    }
+}
+fn main()->Int {
+    let field:Ref=refs.named("catalog-owner");
+    let root:Ref=refs.named("catalog-root");
+    scan(field,root,refs.input(1),0,refs.count(field,root))
+}

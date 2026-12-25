@@ -6,8 +6,14 @@ pub(super) struct ReadService {
     root: PathBuf,
     allowed: BTreeSet<String>,
     publication_epoch: Option<u64>,
+    // Absent in all ordinary HTTP and Unix read services.
+    pilot: Option<CommandPilot>,
 }
 use std::path::PathBuf;
+struct CommandPilot {
+    name: String,
+    program: compiler::Program,
+}
 impl ReadService {
     pub(super) fn open(declaration: &Path, dir: &Path, operations: &[String]) -> R<Self> {
         let app = App::parse(&read_bounded(declaration, MAX_DECLARATION)?)?;
@@ -49,7 +55,53 @@ impl ReadService {
             root,
             allowed,
             publication_epoch,
+            pilot: None,
         })
+    }
+    /// Explicit local-only pilot. Read publication management remains
+    /// read-only: a managed Store cannot bypass it via this experimental mode.
+    pub(super) fn open_pilot(
+        declaration: &Path,
+        dir: &Path,
+        command: &str,
+        reads: &[String],
+    ) -> R<Self> {
+        let mut service = Self::open(declaration, dir, reads)?;
+        if service.publication_epoch.is_some() {
+            return Err("command pilot disabled for managed publication".into());
+        }
+        let (declared, digest) = service
+            .app
+            .interface_command
+            .as_ref()
+            .ok_or("no declared local command")?;
+        if command != declared {
+            return Err("command pilot must select the declared command".into());
+        }
+        service
+            .app
+            .checked_public_method(&service.store, declared)?;
+        let root = service
+            .root
+            .canonicalize()
+            .map_err(|_| "command source directory")?;
+        let path = root
+            .join(&service.app.operations[declared].source)
+            .canonicalize()
+            .map_err(|_| "command source missing")?;
+        if path.parent() != Some(root.as_path()) {
+            return Err("command source outside declaration directory".into());
+        }
+        let source = read_bounded(&path, compiler::MAX_SOURCE_BYTES)?;
+        if format!("{:x}", Sha256::digest(source.as_bytes())) != *digest {
+            return Err("command source digest mismatch".into());
+        }
+        let program = checked_app_program(&source, &path.to_string_lossy())?;
+        service.pilot = Some(CommandPilot {
+            name: declared.clone(),
+            program,
+        });
+        Ok(service)
     }
     pub(super) fn len(&self) -> usize {
         self.allowed.len()
@@ -59,8 +111,11 @@ impl ReadService {
     }
     pub(super) fn describe(&self) -> R<String> {
         let service = self.app.interface.as_deref().ok_or("no native interface")?;
-        let methods = self
-            .allowed
+        let mut visible = self.allowed.clone();
+        if let Some(pilot) = &self.pilot {
+            visible.insert(pilot.name.clone());
+        }
+        let methods = visible
             .iter()
             .map(|name| self.app.checked_public_method(&self.store, name))
             .collect::<R<Vec<_>>>()?;
@@ -85,12 +140,41 @@ impl ReadService {
         version: &str,
         args: &[String],
     ) -> R<(&str, R<String>)> {
-        if self.app.interface.as_deref() != Some(service) || !self.allowed.contains(operation) {
+        let command = self
+            .pilot
+            .as_ref()
+            .is_some_and(|pilot| pilot.name == operation);
+        if self.app.interface.as_deref() != Some(service)
+            || (!self.allowed.contains(operation) && !command)
+        {
             return Ok(("denied", Err("operation not authorized".into())));
         }
         let method = self.app.checked_public_method(&self.store, operation)?;
         if method.version != version {
             return Ok(("version", Err("version mismatch".into())));
+        }
+        if command {
+            let pilot = self.pilot.as_ref().expect("command pilot");
+            let before = self.store.commits();
+            let result = self
+                .app
+                .execute_inner(
+                    &mut self.store,
+                    &self.root,
+                    operation,
+                    args,
+                    None,
+                    Some(&pilot.program),
+                    None,
+                )
+                .map_err(|_| "command rejected; check batch status".into());
+            // One root command: either no change (including a replay), or exactly
+            // one commit. A reported execution failure must never mask a commit.
+            let after = self.store.commits();
+            if after < before || after - before > 1 || (result.is_err() && after != before) {
+                return Err("command commit invariant violated".into());
+            }
+            return Ok((pilot.name.as_str(), result));
         }
         self.invoke(operation, args)
     }

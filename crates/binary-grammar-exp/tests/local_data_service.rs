@@ -229,6 +229,14 @@ fn http_start(f: &Fixture, token: &str) -> (Worker, String) {
     http_start_ops(f, token, &["stock"])
 }
 fn http_start_ops(f: &Fixture, token: &str, operations: &[&str]) -> (Worker, String) {
+    http_start_mode(f, token, operations, None)
+}
+fn http_start_mode(
+    f: &Fixture,
+    token: &str,
+    operations: &[&str],
+    pilot: Option<&str>,
+) -> (Worker, String) {
     let log = f.root.join("http-audit");
     let previous = fs::read_to_string(&log).unwrap_or_default().len();
     let err = fs::OpenOptions::new()
@@ -236,14 +244,30 @@ fn http_start_ops(f: &Fixture, token: &str, operations: &[&str]) -> (Worker, Str
         .append(true)
         .open(&log)
         .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_bina"));
+    command
+        .arg(if pilot.is_some() {
+            "app-serve-http-command-pilot"
+        } else {
+            "app-serve-http-local"
+        })
+        .arg(&f.app)
+        .arg(&f.store)
+        .arg("0");
+    if let Some(op) = pilot {
+        command.arg(op);
+    }
     let mut w = Worker(
-        Command::new(env!("CARGO_BIN_EXE_bina"))
-            .arg("app-serve-http-local")
-            .arg(&f.app)
-            .arg(&f.store)
-            .arg("0")
+        command
             .args(operations)
-            .env("BINA_QUERY_TOKEN", token)
+            .env(
+                if pilot.is_some() {
+                    "BINA_COMMAND_PILOT_TOKEN"
+                } else {
+                    "BINA_QUERY_TOKEN"
+                },
+                token,
+            )
             .stdout(Stdio::null())
             .stderr(err)
             .spawn()
@@ -896,4 +920,414 @@ fn persistent_publication_evolves_same_store_without_business_migration() {
         .unwrap();
     reject(broken, "publication root invalid");
     assert_eq!(graph_counts(&f), before);
+}
+
+const PILOT_SERVICE: &str = "receipt-mall-pilot";
+const PILOT_ARGS: &str = "&arg=batch-a&arg=tea&arg=req-a&arg=cup&arg=req-b";
+
+fn command_fixture() -> Fixture {
+    let mut f = Fixture::new();
+    let dir = f.app.parent().unwrap();
+    for name in [
+        "mall-command-pilot.bapp",
+        "reference-mall-purchase.bina",
+        "reference-mall-batch-status.bina",
+        "reference-mall-reserve-receipt-single.bina",
+        "reference-mall-stock.bina",
+        "reference-mall-orders.bina",
+    ] {
+        fs::copy(dir.join(name), f.root.join(name)).unwrap();
+    }
+    f.app = f.root.join("mall-command-pilot.bapp");
+    ok(f.cli(&["init"]));
+    f
+}
+
+fn start_pilot(f: &Fixture, token: &str) -> (Worker, String) {
+    http_start_mode(
+        f,
+        token,
+        &["batch-status", "stock", "orders"],
+        Some("purchase"),
+    )
+}
+
+fn rejected_start(f: &Fixture, mode: &str, ops: &[&str], token: Option<&str>, message: &str) {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_bina"));
+    c.arg(mode)
+        .arg(&f.app)
+        .arg(&f.store)
+        .arg("0")
+        .args(ops)
+        .env_remove("BINA_COMMAND_PILOT_TOKEN")
+        .env("BINA_QUERY_TOKEN", ephemeral_token());
+    if let Some(token) = token {
+        c.env("BINA_COMMAND_PILOT_TOKEN", token);
+    }
+    // A regression that accidentally starts the service must not hang the suite.
+    let mut child = Worker(
+        c.stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let t = Instant::now();
+    let status = loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            t.elapsed() < Duration::from_secs(3),
+            "unexpected listener startup"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    let mut err = String::new();
+    child
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut err)
+        .unwrap();
+    assert!(!status.success() && err.contains(message), "{err}");
+    assert!(!err.contains("BINA_HTTP_READY"), "{err}");
+}
+
+fn pilot_call(
+    addr: &str,
+    token: &str,
+    operation: &str,
+    version: &str,
+    args: &str,
+) -> (u16, String) {
+    call(addr, token, PILOT_SERVICE, operation, version, args)
+}
+
+fn pilot_revision(addr: &str, token: &str) -> u64 {
+    let (status, body) = http(addr, Some(token), None);
+    assert_eq!(status, 200);
+    body.split_once("\"revision\":")
+        .unwrap()
+        .1
+        .trim_end_matches('}')
+        .parse()
+        .unwrap()
+}
+
+fn durable_shape(
+    f: &Fixture,
+) -> (
+    u64,
+    u64,
+    Vec<binary_core::NodeId>,
+    Vec<(binary_core::NodeId, binary_core::NodeId)>,
+) {
+    let store = binary_storage::Store::open(&f.store).unwrap();
+    let mut nodes = store.graph().nodes().collect::<Vec<_>>();
+    let mut edges = store.graph().links().collect::<Vec<_>>();
+    nodes.sort();
+    edges.sort();
+    (store.commits(), store.graph().next_id(), nodes, edges)
+}
+
+#[test]
+fn local_versioned_command_lost_reply_resolves_by_durable_batch_receipt() {
+    let f = command_fixture();
+    let before = durable_shape(&f);
+    let query_token = ephemeral_token();
+    let token = ephemeral_token();
+    rejected_start(
+        &f,
+        "app-serve-http-local",
+        &["purchase"],
+        None,
+        "unique read-only operations",
+    );
+    rejected_start(
+        &f,
+        "app-serve-http-command-pilot",
+        &["purchase", "batch-status"],
+        None,
+        "BINA_COMMAND_PILOT_TOKEN required",
+    );
+    rejected_start(
+        &f,
+        "app-serve-http-command-pilot",
+        &["reserve", "batch-status"],
+        Some(&token),
+        "select the declared command",
+    );
+    let (reader, addr) = http_start_ops(&f, &query_token, &["batch-status"]);
+    let desc = describe(&addr, &query_token).1;
+    assert!(!desc.contains("\"method\":\"purchase\""));
+    assert_eq!(
+        pilot_call(&addr, &query_token, "purchase", &"0".repeat(64), PILOT_ARGS).0,
+        403
+    );
+    drop(reader);
+    assert_eq!(durable_shape(&f), before);
+
+    let (worker, addr) = start_pilot(&f, &token);
+    let (status, desc) = describe(&addr, &token);
+    assert_eq!(status, 200);
+    assert!(desc.contains("\"local_command_pilot\":true"));
+    assert!(
+        !desc.contains("buyer-a")
+            && !desc.contains("batch-v1")
+            && !desc.contains("biface-command-source")
+    );
+    let purchase = method_version(&desc, "purchase");
+    let batch_status = method_version(&desc, "batch-status");
+    let stock = method_version(&desc, "stock");
+    let orders = method_version(&desc, "orders");
+    let revision = pilot_revision(&addr, &token);
+    assert_eq!(revision, before.0);
+    assert_eq!(
+        pilot_call(&addr, &token, "batch-status", &batch_status, "&arg=batch-a"),
+        (200, r#"{"result":"unknown"}"#.into())
+    );
+    assert_eq!(
+        pilot_call(&addr, &query_token, "purchase", &purchase, PILOT_ARGS).0,
+        401
+    );
+    assert_eq!(
+        http(&addr, Some(&token), Some("operation=purchase&arg=batch-a")).0,
+        409
+    );
+    assert_eq!(
+        pilot_call(&addr, &token, "purchase", &stock, PILOT_ARGS).0,
+        409
+    );
+    assert_eq!(
+        pilot_call(&addr, &token, "reserve", &purchase, "&arg=tea&arg=req-a").0,
+        403
+    );
+    assert_eq!(
+        pilot_call(
+            &addr,
+            &token,
+            "purchase",
+            &purchase,
+            "&arg=batch-other&arg=tea&arg=req-a&arg=cup&arg=req-b"
+        )
+        .0,
+        400
+    );
+    assert_eq!(
+        pilot_call(
+            &addr,
+            &token,
+            "purchase",
+            &purchase,
+            "&arg=tea&arg=tea&arg=req-a&arg=cup&arg=req-b"
+        )
+        .0,
+        400
+    );
+    assert_eq!(pilot_revision(&addr, &token), revision);
+
+    // A real independent Python process sends a complete request and closes
+    // without ever reading a response. Its process exits before recovery query.
+    // Token is provided only by environment, never process argv.
+    let client=Command::new("python3").arg("-c").arg(r#"
+import os,socket,sys
+addr,version=sys.argv[1:3]
+host,port=addr.rsplit(':',1)
+body='service=receipt-mall-pilot&operation=purchase&version='+version+'&arg=batch-a&arg=tea&arg=req-a&arg=cup&arg=req-b'
+request=('POST /v1/call HTTP/1.1\r\nHost: '+addr+'\r\nAuthorization: Bearer '+os.environ['BINA_COMMAND_PILOT_TOKEN']+'\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: '+str(len(body))+'\r\n\r\n'+body)
+s=socket.create_connection((host,int(port)),timeout=3)
+s.sendall(request.encode('ascii'))
+s.shutdown(socket.SHUT_WR)
+s.close()
+"#).arg(&addr).arg(&purchase).env("BINA_COMMAND_PILOT_TOKEN",&token).output().unwrap();
+    assert!(
+        client.status.success(),
+        "{}",
+        String::from_utf8_lossy(&client.stderr)
+    );
+    assert!(client.stdout.is_empty());
+    assert_eq!(
+        pilot_call(&addr, &token, "batch-status", &batch_status, "&arg=batch-a"),
+        (200, r#"{"result":"committed"}"#.into())
+    );
+    assert_eq!(pilot_revision(&addr, &token), revision + 1);
+    for _ in 0..2 {
+        assert_eq!(
+            pilot_call(&addr, &token, "purchase", &purchase, PILOT_ARGS),
+            (200, r#"{"orders":2}"#.into())
+        );
+    }
+    assert_eq!(
+        pilot_call(&addr, &token, "stock", &stock, "&arg=tea"),
+        (200, r#"{"stock":1}"#.into())
+    );
+    assert_eq!(
+        pilot_call(&addr, &token, "stock", &stock, "&arg=cup"),
+        (200, r#"{"stock":0}"#.into())
+    );
+    assert_eq!(
+        pilot_call(&addr, &token, "orders", &orders, ""),
+        (200, r#"{"orders":2}"#.into())
+    );
+    assert_eq!(
+        pilot_call(
+            &addr,
+            &token,
+            "purchase",
+            &purchase,
+            "&arg=batch-a&arg=tea&arg=req-c&arg=cup&arg=req-d"
+        ),
+        (400, r#"{"error":"command_rejected"}"#.into())
+    );
+    // Second-item shortage after staging tea must roll back that first item.
+    assert_eq!(
+        pilot_call(
+            &addr,
+            &token,
+            "purchase",
+            &purchase,
+            "&arg=batch-b&arg=tea&arg=req-c&arg=cup&arg=req-d"
+        )
+        .0,
+        400
+    );
+    assert_eq!(
+        pilot_call(&addr, &token, "batch-status", &batch_status, "&arg=batch-b"),
+        (200, r#"{"result":"unknown"}"#.into())
+    );
+    assert_eq!(
+        pilot_call(&addr, &token, "stock", &stock, "&arg=tea"),
+        (200, r#"{"stock":1}"#.into())
+    );
+    assert_eq!(pilot_revision(&addr, &token), revision + 1);
+    drop(worker);
+    let committed = durable_shape(&f);
+    assert_eq!(committed.0, revision + 1);
+    assert_eq!(
+        ok(f.cli(&["batch-status", "batch-a"])),
+        r#"{"result":"committed"}"#
+    );
+    let (worker, addr) = start_pilot(&f, &token);
+    assert_eq!(describe(&addr, &token).1, desc);
+    assert_eq!(
+        pilot_call(&addr, &token, "batch-status", &batch_status, "&arg=batch-a"),
+        (200, r#"{"result":"committed"}"#.into())
+    );
+    assert_eq!(
+        pilot_call(&addr, &token, "purchase", &purchase, PILOT_ARGS),
+        (200, r#"{"orders":2}"#.into())
+    );
+    assert_eq!(pilot_revision(&addr, &token), revision + 1);
+    drop(worker);
+    assert_eq!(durable_shape(&f), committed);
+    let audit = fs::read_to_string(f.root.join("http-audit")).unwrap();
+    assert!(audit.contains("operation=purchase outcome=ok"));
+    for private in [&token, &query_token, "batch-a", "req-a", "req-b", "buyer-a"] {
+        assert!(!audit.contains(private), "audit leaked private argument");
+    }
+}
+
+#[test]
+fn local_command_pilot_pins_source_serializes_clients_and_respects_publication() {
+    let f = command_fixture();
+    let token = ephemeral_token();
+    let before = durable_shape(&f);
+    let source = f.root.join("reference-mall-purchase.bina");
+    let original = fs::read(&source).unwrap();
+    fs::write(&source, b"fn main()->Int {99}").unwrap();
+    rejected_start(
+        &f,
+        "app-serve-http-command-pilot",
+        &["purchase", "batch-status"],
+        Some(&token),
+        "source digest mismatch",
+    );
+    fs::write(&source, &original).unwrap();
+    let (worker, addr) = start_pilot(&f, &token);
+    let desc = describe(&addr, &token).1;
+    let version = method_version(&desc, "purchase");
+    // Active service holds the verified Program, not a fresh mutable source.
+    fs::write(&source, b"fn main()->Int {99}").unwrap();
+    let launch = || {
+        Command::new("python3").arg("-c").arg(r#"
+import os,sys,urllib.request,urllib.parse
+addr,version=sys.argv[1:3]
+params=[('service','receipt-mall-pilot'),('operation','purchase'),('version',version)]
+params += [('arg',value) for value in ('batch-a','tea','req-a','cup','req-b')]
+request=urllib.request.Request('http://'+addr+'/v1/call',data=urllib.parse.urlencode(params).encode('ascii'),headers={'Authorization':'Bearer '+os.environ['BINA_COMMAND_PILOT_TOKEN'],'Content-Type':'application/x-www-form-urlencoded'})
+with urllib.request.urlopen(request,timeout=4) as answer:
+    assert answer.status==200
+    print(answer.read().decode('utf-8'))
+"#).arg(&addr).arg(&version).env("BINA_COMMAND_PILOT_TOKEN",&token).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+    };
+    let a = launch();
+    let b = launch();
+    for result in [a.wait_with_output().unwrap(), b.wait_with_output().unwrap()] {
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&result.stdout).trim(),
+            r#"{"orders":2}"#
+        );
+    }
+    assert_eq!(pilot_revision(&addr, &token), before.0 + 1);
+    drop(worker);
+    let committed = durable_shape(&f);
+    rejected_start(
+        &f,
+        "app-serve-http-command-pilot",
+        &["purchase", "batch-status"],
+        Some(&token),
+        "source digest mismatch",
+    );
+    fs::write(&source, &original).unwrap();
+    assert_eq!(durable_shape(&f), committed);
+    // Read publication never grants a command. Pilot refuses a managed Store.
+    let p = publication(&f, Some(0), &["batch-status"]);
+    assert!(p.status.success(), "{}", String::from_utf8_lossy(&p.stderr));
+    let published = durable_shape(&f);
+    rejected_start(
+        &f,
+        "app-serve-http-command-pilot",
+        &["purchase", "batch-status"],
+        Some(&token),
+        "disabled for managed publication",
+    );
+    assert_eq!(durable_shape(&f), published);
+}
+
+#[test]
+fn local_command_marker_is_required_in_authoritative_interface_graph() {
+    let f = command_fixture();
+    let token = ephemeral_token();
+    let (worker, addr) = start_pilot(&f, &token);
+    let version = method_version(&describe(&addr, &token).1, "purchase");
+    drop(worker);
+    let mut store = binary_storage::Store::open(&f.store).unwrap();
+    let authority = store
+        .symbols()
+        .resolve(&format!("biface-authority-{version}"))
+        .unwrap();
+    let marker = store
+        .symbols()
+        .resolve("biface-local-command-pilot")
+        .unwrap();
+    assert!(store.graph().exists(authority, marker));
+    let mut delta = store.builder();
+    delta.disconnect(authority, marker);
+    store.commit(&delta.build()).unwrap();
+    drop(store);
+    let corrupt = durable_shape(&f);
+    rejected_start(
+        &f,
+        "app-serve-http-command-pilot",
+        &["purchase", "batch-status"],
+        Some(&token),
+        "interface graph shape mismatch",
+    );
+    assert_eq!(durable_shape(&f), corrupt);
 }

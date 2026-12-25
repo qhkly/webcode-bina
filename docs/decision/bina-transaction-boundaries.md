@@ -123,3 +123,64 @@ directly for the two durable original Order IDs and batch bindings.
 Final candidate regression after receipt implementation `065b721`: Rust workspace
 exit 0 (**334 passed, 0 failed, 8 ignored**); Node agent cold-bundle check
 exit 0, 1/1. No production Rust code changed in this slice.
+
+### One versioned command across processes — isolated loopback pilot
+
+A single client-to-data-service command can carry a whole atomic application
+transaction. The separate fictional `mall-command-pilot.bapp` is bound to a
+new Store. Its Bina declaration specifies one `interface-command purchase
+<sha256-of-Bina-source>`, an explicit interface semantic revision, nominal
+argument types, fixed constants/domain, collection rights, and the existing
+two-create/two-write quota. The command marker and exact source digest are
+bound into the authoritative interface relationship graph and the command
+version. They do not change ordinary read method hashes. The service verifies
+the graph and declaration, verifies the checked Bina source against its
+digest, and pins the checked Program for the lifetime of the process. It
+does not execute client-supplied code. An altered file cannot replace the
+active program or start a fresh service under the old digest; a different
+command definition requires a new explicitly bound declaration/version.
+This is not general live schema migration.
+
+The ordinary HTTP and Unix services still accept **only reads**, including
+if a declaration contains the pilot marker. The distinct
+`app-serve-http-command-pilot` is an explicit test-mode startup requiring
+exactly the declared command, a read-only allowlist, and its own ephemeral
+`BINA_COMMAND_PILOT_TOKEN` (not the ordinary query token). It binds only
+127.0.0.1 with existing bounded request framing, deadlines, operation
+validation and short token lifetime. A Store with managed read publication
+cannot start the pilot, so withdrawal cannot be bypassed. Discovery exposes
+only the permitted methods and identifies the command as
+`local_command_pilot: true`; private grants/digests and request arguments
+are not exposed. Only the versioned `/v1/call` can execute the single
+command. Unversioned queries, unknown writes, wrong tokens/services/
+versions/types/domains and malformed requests are rejected.
+
+One request calls the pre-existing Bina root method and one Store commit;
+a replay may perform zero commits. No transaction handle is left alive
+over HTTP. Responses occur after execution; a failed connection does not
+mean the command failed. In that case the client may query batch-status
+and repeat the original exact request, never fabricate a new request ID.
+An execution rejection is redacted; a client uncertain about the result
+checks the durable batch record. This remains **one Store/one atomic
+transaction, across two processes**. It is not distributed atomic commit,
+multiple Store coordination, production remote writes, TLS, end-user
+multi-tenant login or payment processing. The pilot uses a single locally
+configured bearer and a Bina domain constant, not a general identity
+provider. Do not enable it for real accounts or public networking.
+
+Evidence on macOS ARM64: existing local-data-service integration suite
+9/9 and dedicated interface marker/version test 1/1. A separate Python
+client sent a complete HTTP command and closed without ever reading its
+reply. A subsequent client discovered committed status, inventory tea=1,
+cup=0 and two orders, revision +1. Same request returned the same result
+without a second commit, including after service termination and restart.
+A new batch failing on the second product left the first inventory
+untouched and status unknown; wrong credentials, domain, method, version
+and argument types did not change revision. Two independent Python
+processes issued the same command concurrently and both received the
+original two-order result while the Store advanced once. Source mismatch
+and missing authoritative graph marker were rejected before listener
+startup. Ordinary HTTP remained read-only even on the command declaration,
+and managed publication prevented pilot startup. Durable graph nodes,
+edges, allocator and revisions were compared on reopening, and the audit
+contained neither credentials nor private business arguments.

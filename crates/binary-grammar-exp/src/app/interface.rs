@@ -14,6 +14,7 @@ pub(super) struct Method {
     output: String,
     edges: BTreeMap<String, BTreeSet<String>>,
     member: String,
+    local_command: bool,
 }
 pub(super) fn root(service: &str) -> String {
     format!("biface-service-{service}")
@@ -30,7 +31,13 @@ fn add(edges: &mut BTreeMap<String, BTreeSet<String>>, a: String, b: String) {
     edges.entry(a).or_default().insert(b);
 }
 impl Method {
-    fn make(service: &str, name: &str, revision: &str, op: &Operation) -> R<Self> {
+    fn make(
+        service: &str,
+        name: &str,
+        revision: &str,
+        op: &Operation,
+        command_digest: Option<&str>,
+    ) -> R<Self> {
         if op.scopes.len() > 64 || op.constants.len() > 64 {
             return Err("public interface authority budget".into());
         }
@@ -80,6 +87,9 @@ impl Method {
         if op.create_limit > 1 {
             parts.extend(["create-quota".into(), op.create_limit.to_string()]);
         }
+        if let Some(digest) = command_digest {
+            parts.extend(["local-command-pilot".into(), digest.into()]);
+        }
         let version = hash_parts(parts);
         let member = format!(
             "biface-method-{}",
@@ -96,6 +106,18 @@ impl Method {
         }
         let authority = format!("biface-authority-{version}");
         add(&mut edges, signature.clone(), authority.clone());
+        if let Some(digest) = command_digest {
+            add(
+                &mut edges,
+                authority.clone(),
+                "biface-local-command-pilot".into(),
+            );
+            add(
+                &mut edges,
+                authority.clone(),
+                format!("biface-command-source-{digest}"),
+            );
+        }
         for (i, (scope, write)) in op.scopes.iter().enumerate() {
             let grant = format!("biface-grant-{version}-{i}");
             add(&mut edges, authority.clone(), grant.clone());
@@ -158,6 +180,7 @@ impl Method {
             output,
             edges,
             member,
+            local_command: command_digest.is_some(),
         })
     }
     pub(super) fn graph_identity(&self) -> &str {
@@ -171,8 +194,13 @@ impl Method {
             .map(|(i, t)| format!("{{\"position\":{i},\"type\":\"{t}\"}}"))
             .collect::<Vec<_>>()
             .join(",");
+        let command = if self.local_command {
+            ",\"local_command_pilot\":true"
+        } else {
+            ""
+        };
         format!(
-            "{{\"method\":\"{}\",\"version\":\"{}\",\"revision\":\"{}\",\"params\":[{params}],\"return\":{}}}",
+            "{{\"method\":\"{}\",\"version\":\"{}\",\"revision\":\"{}\",\"params\":[{params}],\"return\":{}{command}}}",
             self.name, self.version, self.revision, self.output
         )
     }
@@ -352,6 +380,10 @@ impl App {
                         .map(String::as_str)
                         .unwrap_or("1"),
                     o,
+                    self.interface_command
+                        .as_ref()
+                        .filter(|(command, _)| command == n)
+                        .map(|(_, digest)| digest.as_str()),
                 )
             })
             .collect()
@@ -391,6 +423,10 @@ impl App {
                 .map(String::as_str)
                 .unwrap_or("1"),
             op,
+            self.interface_command
+                .as_ref()
+                .filter(|(command, _)| command == name)
+                .map(|(_, digest)| digest.as_str()),
         )?;
         m.validate_graph(store, service)?;
         m.decode_public(store)
@@ -458,5 +494,47 @@ mod tests {
             App::parse(&base.replace("interface mall-public", "interface biface-internal"))
                 .is_err()
         );
+    }
+    #[test]
+    fn pilot_command_marker_and_source_are_part_of_version() {
+        let sample = include_str!("../../../../examples/order-system/mall-command-pilot.bapp");
+        let get = |raw: &str, name: &str| {
+            App::parse(raw)
+                .unwrap()
+                .interface_methods()
+                .unwrap()
+                .into_iter()
+                .find(|m| m.name == name)
+                .unwrap()
+        };
+        let actual = get(sample, "purchase");
+        let marker = sample
+            .lines()
+            .find(|l| l.starts_with("interface-command "))
+            .unwrap();
+        let ordinary = sample.replace(marker, "");
+        assert_ne!(actual.version, get(&ordinary, "purchase").version);
+        assert!(!get(&ordinary, "purchase").local_command);
+        assert!(actual.local_command);
+        let altered = sample.replace(
+            marker,
+            &format!("interface-command purchase {}", "1".repeat(64)),
+        );
+        assert_ne!(actual.version, get(&altered, "purchase").version);
+        assert_eq!(
+            get(sample, "stock").version,
+            get(&ordinary, "stock").version
+        );
+        for invalid in [
+            sample.replace("interface-version purchase 1", ""),
+            sample.replace(
+                marker,
+                &format!("interface-command stock {}", "1".repeat(64)),
+            ),
+            format!("{sample}\n{marker}\n"),
+            sample.replace(marker, "interface-command purchase invalid"),
+        ] {
+            assert!(App::parse(&invalid).is_err());
+        }
     }
 }

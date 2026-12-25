@@ -95,6 +95,11 @@ fn cli() -> R<()> {
         let port=port.parse::<u16>().map_err(|_|"invalid loopback port")?;
         return binary_grammar_exp::app::http_service::serve(Path::new(declaration),Path::new(dir),port,operations);
     }
+    if a[0] == "app-serve-http-command-pilot" {
+        let [_,declaration,dir,port,command,reads @ ..]=a.as_slice() else{return Err("usage: bina app-serve-http-command-pilot <declaration> <store> <loopback-port> <declared-command> <readonly-operation>...".into());};
+        let port=port.parse::<u16>().map_err(|_|"invalid loopback port")?;
+        return binary_grammar_exp::app::http_service::serve_command_pilot(Path::new(declaration),Path::new(dir),port,command,reads);
+    }
     if a[0] == "app-session" {
         let (declaration,dir,shadow,hot,cache,compile)=match a.as_slice(){
             [_,declaration,dir]=>(declaration,dir,false,false,false,false),

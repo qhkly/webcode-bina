@@ -72,6 +72,7 @@ pub struct App {
     fingerprint: String,
     interface:Option<String>,
     interface_versions:BTreeMap<String,String>,
+    interface_command:Option<(String,String)>,
     classes: BTreeMap<String, Fields>,
     objects: BTreeMap<String, Object>,
     collections: BTreeMap<String, Collection>,
@@ -154,6 +155,7 @@ impl App {
             fingerprint: format!("bapp-v1-{:x}", Sha256::digest(text.as_bytes())),
             interface:None,
             interface_versions:BTreeMap::new(),
+            interface_command:None,
             classes: BTreeMap::new(),
             objects: BTreeMap::new(),
             collections: BTreeMap::new(),
@@ -173,6 +175,13 @@ impl App {
                 match tokens.as_slice() {
                     ["interface",label] => {if app.interface.is_some(){return Err("duplicate interface identity".into());}app.interface=Some(name(label)?);Ok(())},
                     ["interface-version",operation,version] => put(&mut app.interface_versions,name(operation)?,name(version)?),
+                    ["interface-command",operation,digest] => {
+                        if app.interface_command.is_some() || digest.len()!=64 || !digest.bytes().all(|b|b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                            return Err("one local command and lowercase sha256 source digest required".into());
+                        }
+                        app.interface_command=Some((name(operation)?,digest.to_string()));
+                        Ok(())
+                    },
                     ["class", label, rest @ ..] => {
                         put(&mut app.classes, name(label)?, fields(rest, ':')?)
                     }
@@ -344,6 +353,14 @@ impl App {
             }
         }
         if !self.interface_versions.is_empty()&&(self.interface.is_none()||self.interface_versions.keys().any(|name|!self.operations.contains_key(name))){return Err("interface version requires declared interface and operation".into());}
+        if let Some((command,_))=&self.interface_command {
+            let op=self.operations.get(command).ok_or("undeclared interface command")?;
+            if self.interface.is_none() || !self.interface_versions.contains_key(command)
+                || ["status","init","quit"].contains(&command.as_str())
+                || op.writes==0 || !op.scopes.iter().any(|(_,w)|*w) {
+                return Err("interface command requires explicit version and bounded write grant".into());
+            }
+        }
         self.interface_methods()?;
         if self.operations.is_empty() {
             return Err("app has no operations".into());

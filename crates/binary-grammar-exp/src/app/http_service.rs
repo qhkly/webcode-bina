@@ -209,11 +209,39 @@ fn audit(principal: &str, op: &str, outcome: &str) {
 /// Bearer is an ephemeral 32-byte random hex token supplied in the process
 /// environment, never a URL, argv, or audit field. No TLS; hard loopback binding.
 pub fn serve(declaration: &Path, store: &Path, port: u16, operations: &[String]) -> R<()> {
-    let token = std::env::var("BINA_QUERY_TOKEN").map_err(|_| "BINA_QUERY_TOKEN required")?;
+    serve_inner(declaration, store, port, operations, None)
+}
+/// Experimental, explicit, one-command loopback mode. Uses a different token
+/// environment name so ordinary query credentials cannot silently authorize it.
+pub fn serve_command_pilot(
+    declaration: &Path,
+    store: &Path,
+    port: u16,
+    command: &str,
+    reads: &[String],
+) -> R<()> {
+    serve_inner(declaration, store, port, reads, Some(command))
+}
+fn serve_inner(
+    declaration: &Path,
+    store: &Path,
+    port: u16,
+    operations: &[String],
+    pilot: Option<&str>,
+) -> R<()> {
+    let variable = if pilot.is_some() {
+        "BINA_COMMAND_PILOT_TOKEN"
+    } else {
+        "BINA_QUERY_TOKEN"
+    };
+    let token = std::env::var(variable).map_err(|_| format!("{variable} required"))?;
     if token.len() != 64 || !token.bytes().all(|v| v.is_ascii_hexdigit()) {
-        return Err("BINA_QUERY_TOKEN must be 64 hex characters".into());
+        return Err(format!("{variable} must be 64 hex characters"));
     }
-    let mut service = ReadService::open(declaration, store, operations)?;
+    let mut service = match pilot {
+        Some(command) => ReadService::open_pilot(declaration, store, command, operations)?,
+        None => ReadService::open(declaration, store, operations)?,
+    };
     let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
         .map_err(|e| format!("loopback listen: {e}"))?;
     let host = listener
@@ -222,8 +250,9 @@ pub fn serve(declaration: &Path, store: &Path, port: u16, operations: &[String])
         .to_string();
     let started = Instant::now();
     eprintln!(
-        "BINA_HTTP_READY address={host} read_operations={}",
-        service.len()
+        "BINA_HTTP_READY address={host} read_operations={} command_pilot={}",
+        service.len(),
+        pilot.is_some()
     );
     for peer in listener.incoming() {
         let mut s = peer.map_err(|_| "accept failed")?;
@@ -277,6 +306,8 @@ pub fn serve(declaration: &Path, store: &Path, port: u16, operations: &[String])
                                 Rejection(403, "operation_not_authorized")
                             } else if op == "version" {
                                 Rejection(409, "version_mismatch")
+                            } else if pilot == Some(op) {
+                                Rejection(400, "command_rejected")
                             } else {
                                 Rejection(400, "query_rejected")
                             },

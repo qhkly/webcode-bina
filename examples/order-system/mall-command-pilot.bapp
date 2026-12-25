@@ -1,0 +1,40 @@
+bapp 1
+# Named nominal types and their exact field contracts.
+class Product
+class RequestIdentity
+class BatchDomain
+class BatchVersion
+class BatchSlot
+class BatchIdentity batch-domain:BatchDomain
+class StockState
+class OrderState
+class StockUnit stock-product:Product stock-status:StockState
+class Order order-product:Product unit:StockUnit request:RequestIdentity order-status:OrderState order-batch:BatchIdentity batch-slot:BatchSlot batch-version:BatchVersion
+objects Product tea cup
+objects RequestIdentity req-a req-b req-c req-d
+objects BatchDomain buyer-a buyer-b system
+objects BatchVersion batch-v1 batch-v2
+objects BatchSlot first second single
+object BatchIdentity batch-a batch-domain=buyer-a
+object BatchIdentity batch-b batch-domain=buyer-a
+object BatchIdentity batch-other batch-domain=buyer-b
+object BatchIdentity no-batch batch-domain=system
+collection batches BatchIdentity batch-a batch-b batch-other
+objects StockState available reserved
+objects OrderState open
+object StockUnit tea-one stock-product=tea stock-status=available
+object StockUnit tea-two stock-product=tea stock-status=available
+object StockUnit cup-one stock-product=cup stock-status=available
+collection stock StockUnit tea-one tea-two cup-one
+collection orders Order
+# op name source input-types constants scopes create-scope write-budget output
+op stock reference-mall-stock.bina Product available stock:r,orders:r - 0 stock
+op orders reference-mall-orders.bina - open stock:r,orders:r - 0 orders
+op reserve reference-mall-reserve-receipt-single.bina Product,RequestIdentity available,reserved,open,no-batch,single,batch-v1 stock:w,orders:r orders 1 result=0:sold-out,1:created,2:already-created,3:request-conflict
+op purchase reference-mall-purchase.bina BatchIdentity,Product,RequestIdentity,Product,RequestIdentity available,reserved,open,buyer-a,batch-v1,first,second batches:r,stock:w,orders:r orders:2 2 orders
+op batch-status reference-mall-batch-status.bina BatchIdentity buyer-a,batch-v1,batch-v2,first,second batches:r,stock:r,orders:r - 0 result=0:unknown,1:committed
+
+# Local experiment only; cannot be exposed by ordinary read services.
+interface receipt-mall-pilot
+interface-version purchase 1
+interface-command purchase 9c231e5d1a29b9e9ce5248704de448dd4d71a85b53f108d1f72eecc0d09a83f8

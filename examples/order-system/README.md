@@ -101,3 +101,23 @@ CLI, not a network identity or arbitrary idempotency-key issuing service.
 An independent order does not count as a batch receipt. See the
 [transaction decision](../../docs/decision/bina-transaction-boundaries.md)
 for the distinctions between persisted result, lock contention and failure.
+
+### Local cross-process command experiment (not production)
+
+`mall-command-pilot.bapp` adds one explicit versioned command to the
+receipt example. It must use a new fictional Store. The ordinary local
+read services still cannot execute it. For reproducibility, run the real
+isolated integration tests:
+
+```sh
+cargo test --locked -p binary-grammar-exp --test local_data_service local_versioned_command
+cargo test --locked -p binary-grammar-exp --test local_data_service local_command_pilot
+cargo test --locked -p binary-grammar-exp --test local_data_service local_command_marker
+```
+
+The tests start a loopback-only, separately authorized
+`app-serve-http-command-pilot` process on an ephemeral port, use real Python
+clients, and stop it. They demonstrate lost-reply recovery and exact
+replay, not distributed commit across databases. See the
+[transaction decision](../../docs/decision/bina-transaction-boundaries.md)
+for why this pilot remains separate from production read services.

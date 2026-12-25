@@ -231,3 +231,32 @@ fn scoped_scratch_is_generic_bounded_and_invocation_local() -> Result<(), String
     }
     Ok(())
 }
+
+#[test]
+fn projection_preserves_order_and_sees_staged_changes() -> Result<(), String> {
+    let mut store=Store::in_memory();
+    let handles=fixture(&mut store);
+    let grants=[SlotGrant{owner:handles[0],slot:handles[1],writable:true,targets:&handles[2..4]}];
+    let revision=store.commits();
+    let before=store.export_checkpoint().unwrap();
+    let imports="import refs.input(i:Int)->Ref; import refs.rows(f:Ref)->Int; import refs.snapshot(f:Ref,start:Int,capacity:Int)->Int; import refs.set(owner:Ref,field:Ref,value:Ref)->Bool; import scratch.alloc(n:Int)->Bool; import scratch.read(i:Int)->Int;";
+    let p=compiler::check_source(&format!("{imports} fn main()->Bool {{let a:Bool=scratch.alloc(2); let field:Ref=refs.input(2); let w:Bool=refs.set(refs.input(1),field,refs.input(4)); let n:Int=refs.snapshot(field,0,1); n==1 && refs.rows(field)==1 && scratch.read(0)==1 && scratch.read(1)==4 && w && a }}"))?;
+    let (value,commit)=run_references(&p,&mut store,revision,&handles,&grants,64,1)?;
+    assert_eq!(value,Val::Bool(true));
+    assert!(commit.is_some());
+    let revision=store.commits();
+    assert_ne!(before,store.export_checkpoint().unwrap());
+    let before=store.export_checkpoint().unwrap();
+    for body in [
+        "let a:Bool=scratch.alloc(1); refs.snapshot(refs.input(2),0,1)",
+        "let a:Bool=scratch.alloc(2); refs.snapshot(refs.input(2),0,0)",
+        "let a:Bool=scratch.alloc(2); refs.snapshot(refs.input(2),1,1)",
+        "let a:Bool=scratch.alloc(2); refs.snapshot(refs.input(2),-1,1)",
+        "let a:Bool=scratch.alloc(2); let w:Bool=refs.set(refs.input(1),refs.input(2),refs.input(3)); refs.snapshot(refs.input(2),0,0)",
+    ] {
+        let p=compiler::check_source(&format!("{imports} fn main()->Int {{{body}}}"))?;
+        assert!(run_references(&p,&mut store,revision,&handles,&grants,64,1).is_err(),"{body}");
+        assert_eq!(before,store.export_checkpoint().unwrap());
+    }
+    Ok(())
+}

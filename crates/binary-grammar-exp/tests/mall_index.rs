@@ -49,3 +49,38 @@ fn same_host_can_switch_actual_mall_layouts_on_existing_store() {
     assert_eq!(run(&a,&scan,&["orders"]),run(&b,&index,&["orders"]));
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn compact_stock_reservation_cannot_oversell() {
+    use std::process::Stdio;
+    let root=std::env::temp_dir().join(format!("bina-mall-index-race-{}",std::process::id()));
+    let _=std::fs::remove_dir_all(&root);
+    let app=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/order-system/mall-index.bapp");
+    for round in 0..5 {
+        let store=root.join(format!("round-{round}"));
+        std::fs::create_dir_all(&store).unwrap();
+        run(&app,&store,&["init"]);
+        let requests=["req-a","req-b","req-c","req-d"];
+        let jobs:Vec<_>=requests.iter().map(|req|Command::new(env!("CARGO_BIN_EXE_bina"))
+            .arg("app").arg(&app).arg(&store).args(["reserve","cup",req])
+            .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()).collect();
+        let results:Vec<_>=jobs.into_iter().map(|job|job.wait_with_output().unwrap()).collect();
+        let mut created=0;
+        for (out,request) in results.into_iter().zip(requests) {
+            let result=if out.status.success() {
+                String::from_utf8(out.stdout).unwrap()
+            } else {
+                assert!(String::from_utf8_lossy(&out.stderr).contains("writer.lock held"));
+                run(&app,&store,&["reserve","cup",request])
+            };
+            match result.trim() {
+                r#"{"result":"created"}"#=>created+=1,
+                r#"{"result":"sold-out"}"#=>(),
+                other=>panic!("unexpected response: {other}"),
+            }
+        }
+        assert_eq!(created,1);
+        assert_eq!(run(&app,&store,&["stock","cup"]).trim(),r#"{"stock":0}"#);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

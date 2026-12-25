@@ -18,6 +18,8 @@ Follow the [demand-driven structure evolution principle](docs/NORTH-STAR.md#dema
 
 Follow [the BOU and .bopt development targets](docs/decision/bina-optimization-units.md) for optimization identity, invalidation, artifact trust, atomic version switching, and later service/query boundaries. Do not present proposed capabilities as implemented; do not accept arbitrary native artifacts or add full-graph scans/whole database protocol families without a demonstrated need.
 
+Follow the [native Bina internal call contract target](docs/decision/bina-optimization-units.md#native-bina-call-contract--bina-原生内部调用规范-development-target--开发目标): the network is authoritative for stable service/method identity, typed signatures, versions and scoped authorization; discover and invoke verified versions dynamically, derive any external `.proto`/REST schema, keep transport separate, and optimize encoding only with evidence. Do not invent a second hand-maintained interface language or claim future goals are implemented.
+
 ## First-contact agent guide
 
 For writing Bina source, start with [the executable agent quickstart](docs/AGENT-QUICKSTART.md) and [the versioned teaching profile](docs/agent-profile.json). Do not infer unimplemented syntax or production capabilities. Run `node tools/agent-check.mjs` after building the documented CLI and three hosted examples; use `node --test tools/tests/agent-check.test.mjs` to verify the portable cold-start harness. These are public tasks under MITNC-1.0, not evidence of model training or out-of-sample generalization.

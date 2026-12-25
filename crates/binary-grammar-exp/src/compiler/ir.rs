@@ -529,10 +529,8 @@ impl Expr {
                     return Err("call budget exceeded".into());
                 }
                 *fuel -= 1;
-                if let Some(h)=host.as_mut(){if let Some(shadow)=h.shadow.as_mut(){
-                    let values=f.params.iter().filter_map(|(p,_)|callee.get(p).cloned()).collect::<Vec<_>>();
-                    if let Some(value)=shadow.try_native(*id,&values,fuel,h.capabilities){return Ok(Val::Int(value));}
-                    shadow.enter(*id,values.into_iter(),*fuel,h.capabilities.native_cache_view());
+                if let Some(h)=host.as_mut(){if h.shadow.is_some(){
+                    if let Some(value)=native_before_call(h,*id,f,&callee,fuel){return Ok(Val::Int(value));}
                 }}
                 if let Some(observer) = debug {
                     // Capture the caller after argument evaluation (which may
@@ -830,6 +828,16 @@ struct HostContext<'a> {
     capabilities: &'a mut dyn HostImports,
     shadow: Option<&'a mut super::native_shadow::NativeShadow>,
 }
+// Keep the optional compiled path off the recursive interpreter frame. This
+// matters for the existing wide-AST debug-stack budget even when host=None.
+#[inline(never)]
+fn native_before_call(h:&mut HostContext<'_>,id:NodeId,f:&Function,callee:&BTreeMap<NodeId,Val>,fuel:&mut usize)->Option<i64>{
+    let shadow=h.shadow.as_mut()?;
+    let values=f.params.iter().filter_map(|(p,_)|callee.get(p).cloned()).collect::<Vec<_>>();
+    if let Some(value)=shadow.try_native(id,&values,fuel,h.capabilities){return Some(value);}
+    shadow.enter(id,values.into_iter(),*fuel,h.capabilities.native_cache_view());None
+}
+
 fn value_has_type(value: &Val, ty: Ty) -> bool {
     matches!((value, ty), (Val::Int(_), Ty::Int) | (Val::Bool(_), Ty::Bool) | (Val::Bytes(_), Ty::Bytes) | (Val::Ref(_), Ty::Ref))
 }

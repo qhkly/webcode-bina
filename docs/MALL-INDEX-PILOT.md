@@ -71,3 +71,29 @@ Actual debug measurements, no limit changes. Same host SHA-256 4fd09187e6f103925
 The 1000-unit test creates all real persistent unit nodes in one store, partitions collection capabilities per product, and actually queries two scopes; 10-product case 100 units per scope, 100-product case 10 per scope. Only two products' operations are active in the fixture (remaining units and collections persist). It uses shorter nominal StockUnit class name S, preserving schema relationships; declarations 60,036 and 62,916 bytes fit unchanged 64KiB limit. Alternate domain first/warm/back measurements for the resident path: 69.774/0.783/7.478ms (1000/10) and 63.485/0.569/4.094ms (1000/100). Re-entering an earlier domain after another read reuses Bina memory; authorization may need one rebuild after revision changes. Scan path fails for 100 units in one product, not a timing win. Single unpartitioned 1000 remains rejected by property-edge budget; 10000 still rejected by declaration bound. No unbounded import or limits raised.
 
 The actual dominant warm gain above is safe host authorization memoization, also applied to original scan, not a claim of resident Bina map speed alone. Current small groups do not show reliable overall speed advantage, and cold costs are higher. Snapshot cloning and exact authority revalidation after committed mutations remain linear; the Bina hash bucket access itself is expected amortized constant lookup but end-to-end runtime is not. Common source functions in the two session sample files are duplicated pending source-module composition; both must be updated together. The optimized path is an experimental selectable implementation, never substituted automatically for the scan. For genuinely large single domains, design bounded segmented import and selective per-revision graph authority, then validate—not remove limits.
+
+### Measured break-even, not an automatic promotion threshold
+
+`python3 tools/mall-session-breakeven.py` and `python3 tools/mall-session-breakeven.py --projection` use the same fixed debug host SHA recorded above. Each size/path has three independent fresh stores and sessions, alternating path order, 100 warm reads, four actual reservations and an immediate post-write read after each. Every result is checked. The projection baseline is the real nonresident Bina compact scan from stage one (not a Rust hash table); the original recursive sample is unchanged. Both share the same host authority cache. The benchmark was run while the full regression suite was executing; timings are illustrative, not production SLOs.
+
+Below each first cost is the paired median extra first stock invocation (including source preparation); read savings are paired median warm-call differences, with observed pair range. Thresholds are estimated **number of warm reads, rounded up**. For mixed reads/writes, first-write and immediately following read cost are included; subsequent write savings and first post-write read are amortized over each write interval, replacing one ordinary warm read. The mixed estimate assumes the same stock workload persists (only four real reservations were measured; replenishment and sustained write-heavy workloads are not measured). A dash means not a credible finite estimate or that baseline is rejected, not that the index is infinitely fast.
+
+|units/products|baseline|extra first ms|warm saving ms (3 pair range)|read-only|100 reads/write|10 reads/write|1 read/write|
+|---|---|---:|---:|---:|---:|---:|---:|
+|10/1|original|49.308|-0.0412 (-0.0423…-0.0402)|—|—|—|—|
+|20/1|original|48.892|0.0412 (0.0354…0.0423)|1187|3920|2607|599|
+|30/1|original|49.305|0.1391 (0.1386…0.1399)|355|1319|2631|—|
+|32/1|original|call budget|—|—|—|—|—|
+|100/10|original|50.539|0.0052 (0.0005…0.0054)|—*|—|—|—|
+|100/5, 120/4, 128/4|original|query/call budget|—|—|—|—|—|
+|10/1|projection|37.441|0.0287 (-0.0877…0.0479)|—|—|—|—|
+|20/1|projection|39.563|0.1516 (0.1459…0.1627)|261|918|857|—|
+|30/1|projection|38.126|0.2573 (0.2518…0.2601)|149|532|493|260|
+|32/1|projection|36.918|0.2733 (0.2709…0.2736)|136|484|410|—|
+|100/1|projection|38.753|1.0731 (1.0065…1.1347)|37|121|97|34|
+|100/5|projection|39.283|0.4515 (0.4475…0.4572)|87|299|272|151|
+|100/10|projection|39.447|0.3999 (0.3789…0.4106)|99|342|292|107|
+|120/4|projection|38.161|0.6003 (0.5930…0.6088)|64|222|188|81|
+|128/4|projection|39.045|0.6501 (0.6487…0.6530)|61|206|185|92|
+
+* The original scan's raw 100/10 division gives ~9,665 reads, but the absolute savings are only 0.5–5.4 microseconds and should not be trusted as a stable deployment threshold (the previous session also measured no advantage). Prefer the fastest applicable baseline: for small domains this is the existing original scan; for domains where its legitimate execution budget rejects, the iterative projection is an applicable fallback. The observed crossover depends on total authorized scope size, per-product matches, read/write frequencies, source/authority cold costs, and the baseline; there is no one universal product count. No automatic transition is enabled. The 1000-unit test also now verifies exact results after two reservations, alternate domains, and process restart (mall_index 6/6).

@@ -52,12 +52,21 @@ enum Output {
     Enum(BTreeMap<i64, String>),
 }
 #[derive(Debug)]
+struct ArtifactBinding{
+    anchor:String,unit_field:String,unit_key_field:String,state_field:String,enabled_state:String,version_field:String,version_owner_field:String,
+    definition_field:String,digest_field:String,dependency_field:String,dependency_anchor_field:String,dependency_target_field:String,scope_field:String,
+    target_field:String,target:String,digest_prefix:String,sources:Vec<String>,
+}
+#[derive(Clone)]
+struct ArtifactIdentity{receipt_anchor:NodeId,key:String,dependency_hash:Vec<u8>}
+#[derive(Debug)]
 pub struct App {
     fingerprint: String,
     classes: BTreeMap<String, Fields>,
     objects: BTreeMap<String, Object>,
     collections: BTreeMap<String, Collection>,
     operations: BTreeMap<String, Operation>,
+    artifacts:BTreeMap<String,ArtifactBinding>,
 }
 fn name(s: &str) -> R<String> {
     if s.is_empty()
@@ -68,8 +77,8 @@ fn name(s: &str) -> R<String> {
     {
         return Err(format!("invalid declaration name {s}"));
     }
-    if binary_symbol::normalize(s).starts_with("bapp-v1-") {
-        return Err("reserved application fingerprint namespace".into());
+    if ["bapp-v1-","bopt-receipt-","bopt-payload-","bopt-compiler-"].iter().any(|prefix|binary_symbol::normalize(s).starts_with(prefix)) {
+        return Err("reserved application or artifact namespace".into());
     }
     Ok(s.into())
 }
@@ -137,6 +146,7 @@ impl App {
             objects: BTreeMap::new(),
             collections: BTreeMap::new(),
             operations: BTreeMap::new(),
+            artifacts:BTreeMap::new(),
         };
         let mut lines = text
             .lines()
@@ -181,6 +191,17 @@ impl App {
                             members: members.iter().map(|x| name(x)).collect::<R<_>>()?,
                         },
                     ),
+                    ["artifact",op,anchor,unit,unit_key,state,version,version_owner,definition,digest,dependency,dep_anchor,dep_target,scope,target_field,target,prefix,sources]=>{
+                        let (state_field,enabled_state)=pair(state,':')?;
+                        let sources=list(sources)?;
+                        if sources.is_empty()||sources.len()>8||sources.iter().collect::<BTreeSet<_>>().len()!=sources.len(){return Err("artifact dependency budget or duplicate".into());}
+                        put(&mut app.artifacts,name(op)?,ArtifactBinding{
+                            anchor:name(anchor)?,unit_field:name(unit)?,unit_key_field:name(unit_key)?,state_field,enabled_state,
+                            version_field:name(version)?,version_owner_field:name(version_owner)?,definition_field:name(definition)?,digest_field:name(digest)?,
+                            dependency_field:name(dependency)?,dependency_anchor_field:name(dep_anchor)?,dependency_target_field:name(dep_target)?,scope_field:name(scope)?,target_field:name(target_field)?,
+                            target:name(target)?,digest_prefix:name(prefix)?,sources,
+                        })
+                    }
                     ["op", label, source, args, constants, grants, create, writes, result] => {
                         let stem = source
                             .strip_suffix(".bina")
@@ -296,6 +317,16 @@ impl App {
                 return Err("create outside operation scope".into());
             }
         }
+        for (name,b) in &self.artifacts{
+            let op=self.operations.get(name).ok_or("unknown artifact operation")?;
+            if op.writes!=0||op.create.is_some()||op.scopes.iter().any(|(_,w)|*w)||!op.args.is_empty()
+                ||!op.constants.contains(&b.target)||!self.objects.contains_key(&b.anchor)
+                ||!self.objects.contains_key(&b.enabled_state)
+                ||!b.sources.iter().all(|n|self.operations.contains_key(n))
+                ||!b.sources.iter().any(|n|self.operations[n].source==op.source){
+                return Err("invalid read-only artifact binding".into());
+            }
+        }
         if self.operations.is_empty() {
             return Err("app has no operations".into());
         }
@@ -351,6 +382,36 @@ impl App {
             .symbols()
             .resolve(label)
             .ok_or_else(|| format!("unknown graph symbol {label}"))
+    }
+    // The declared paths are checked graph relations; the host does not
+    // know business or registry class names. Only exact identity/scope/state
+    // and source digest matches can mint a persistent executable receipt.
+    fn artifact_identity(&self,store:&Store,operation:&str,sources:&BTreeMap<String,String>)->R<ArtifactIdentity>{
+        let b=self.artifacts.get(operation).ok_or("no-artifact-binding")?;
+        let vocab=Vocabulary{instance_of:Self::id(store,VOCAB[0])?,has_field:Self::id(store,VOCAB[1])?,value_type:Self::id(store,VOCAB[2])?};
+        let get=|owner,field:&str|->R<NodeId>{
+            crate::typed_reference_io::inspect_property(store,store.commits(),vocab,owner,Self::id(store,field)?,512).map(|v|v.value)
+        };
+        let anchor=Self::id(store,&b.anchor)?;
+        let unit=get(anchor,&b.unit_field)?;
+        if get(unit,&b.unit_key_field)?!=anchor{return Err("unit-anchor-mismatch".into());}
+        if get(unit,&b.state_field)?!=Self::id(store,&b.enabled_state)?{return Err("unit-inactive".into());}
+        let scope=get(unit,&b.scope_field)?;
+        let target=get(scope,&b.target_field)?;
+        if target!=Self::id(store,&b.target)?{return Err("unit-scope-mismatch".into());}
+        let version=get(unit,&b.version_field)?;
+        let definition=get(version,&b.definition_field)?;
+        let dependency=get(version,&b.dependency_field)?;
+        if get(version,&b.version_owner_field)?!=unit||get(dependency,&b.dependency_anchor_field)?!=anchor||get(dependency,&b.dependency_target_field)?!=target{return Err("unit-dependency-mismatch".into());}
+        let digest=get(definition,&b.digest_field)?;
+        let mut hash=Sha256::new();
+        for name in &b.sources{let source=sources.get(name).ok_or("missing-artifact-source")?;
+            hash.update((source.len()as u64).to_le_bytes());hash.update(source.as_bytes());}
+        let dependency_hash=hash.finalize();
+        let exact=format!("{}{:x}",b.digest_prefix,dependency_hash);
+        if store.symbols().resolve(&exact)!=Some(digest){return Err("unit-source-mismatch".into());}
+        Ok(ArtifactIdentity{receipt_anchor:version,dependency_hash:dependency_hash.to_vec(),key:format!("{}:{}:{}:{}:{}:{}:{}:{}",
+            anchor.0,unit.0,scope.0,target.0,version.0,definition.0,dependency.0,digest.0)})
     }
     pub fn execute(
         &self,
@@ -528,7 +589,10 @@ pub fn run_session(declaration:&Path,dir:&Path,input:impl std::io::Read,output:i
 pub fn run_session_with_native_shadow(declaration:&Path,dir:&Path,input:impl std::io::Read,output:impl std::io::Write,native_shadow:bool)->R<()>{
     run_session_with_native_mode(declaration,dir,input,output,native_shadow,false)
 }
-pub fn run_session_with_native_mode(declaration: &Path, dir: &Path, input: impl std::io::Read, mut output: impl std::io::Write,native_shadow:bool,native_hot:bool) -> R<()> {
+pub fn run_session_with_native_mode(declaration:&Path,dir:&Path,input:impl std::io::Read,output:impl std::io::Write,native_shadow:bool,native_hot:bool)->R<()>{
+    run_session_with_native_cache(declaration,dir,input,output,native_shadow,native_hot,false,false)
+}
+pub fn run_session_with_native_cache(declaration: &Path, dir: &Path, input: impl std::io::Read, mut output: impl std::io::Write,native_shadow:bool,native_hot:bool,native_cache:bool,allow_native_compile:bool) -> R<()> {
     use std::io::{BufRead, BufReader};
     let app=App::parse(&read_bounded(declaration,MAX_DECLARATION)?)?;
     let root=declaration.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or_else(||Path::new(".")).canonicalize().map_err(|e|e.to_string())?;
@@ -547,6 +611,8 @@ pub fn run_session_with_native_mode(declaration: &Path, dir: &Path, input: impl 
     };
     let mut last=bundle()?.0;
     let mut programs:BTreeMap<String,compiler::Program>=BTreeMap::new();
+    let mut artifact_bindings:BTreeMap<String,(u64,Option<ArtifactIdentity>)>=BTreeMap::new();
+    let mut artifact_keys:BTreeMap<String,Option<String>>=BTreeMap::new();
     let mut store=Store::open(dir).map_err(|e|e.to_string())?;
     let mut memory=SessionBanks::default();
     let shadow_budget=std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(8));
@@ -566,17 +632,41 @@ pub fn run_session_with_native_mode(declaration: &Path, dir: &Path, input: impl 
             return Ok(());
         }
         let (now,sources)=bundle()?;
-        if now!=last {memory.clear(); authority.clear(); programs.clear(); last=now;}
+        if now!=last {memory.clear(); authority.clear(); programs.clear(); artifact_bindings.clear(); artifact_keys.clear(); last=now;}
         let result=if operation=="init" {
             if !args.is_empty(){return Err("init takes no inputs".into());}
             memory.clear(); authority.clear();
             app.initialize(&mut store).map(|_|r#"{"result":"initialized"}"#.to_owned())
         } else {
+            let artifact_identity=if native_cache&&app.artifacts.contains_key(operation){
+                let rev=store.commits();
+                if artifact_bindings.get(operation).is_none_or(|(old,_)|*old!=rev){
+                    let identity=app.artifact_identity(&store,operation,&sources).ok();
+                    artifact_bindings.insert(operation.to_owned(),(rev,identity));
+                }
+                let identity=artifact_bindings.get(operation).and_then(|(_,v)|v.clone());
+                let k=identity.as_ref().map(|v|v.key.clone());
+                if artifact_keys.get(operation)!=Some(&k){
+                    artifact_keys.insert(operation.to_owned(),k);
+                    programs.remove(operation);
+                    if identity.is_none(){eprintln!("BINA_BOPT fallback reason=inactive-or-mismatched-unit");}
+                }
+                identity
+            }else{None};
             if !programs.contains_key(operation){
                 let op=app.operations.get(operation).ok_or("unknown app operation")?;
                 let text=sources.get(operation).ok_or("missing app source")?;
                 let mut p=checked_app_program(text,&root.join(&op.source).to_string_lossy())?;
-                if native_shadow|| (native_hot&&op.writes==0&&op.create.is_none()&&op.scopes.iter().all(|(_,w)|!*w)){p.enable_native_shadow(shadow_budget.clone(),native_hot);}
+                let eligible=native_hot&&op.writes==0&&op.create.is_none()&&op.scopes.iter().all(|(_,w)|!*w);
+                if native_shadow||eligible&&(!native_cache||artifact_identity.is_some()){p.enable_native_shadow(shadow_budget.clone(),native_hot);}
+                if native_cache&&eligible&&args.is_empty(){
+                    if let Some(identity)=artifact_identity{
+                        // Receipt creation is explicit derived metadata, before
+                        // the business invocation opens its transactional builder.
+                        let anchor=App::id(&store,&app.fingerprint).map_err(|_|"store is not bound to this app declaration")?;
+                        p.prepare_native_artifact(&mut store,dir,anchor,identity.receipt_anchor,&identity.key,&app.fingerprint,operation,text,&identity.dependency_hash,allow_native_compile);
+                    }
+                }
                 programs.insert(operation.to_owned(),p);
             }
             app.execute_inner(&mut store,&root,operation,args,Some(&mut memory),programs.get(operation),Some(&mut authority))

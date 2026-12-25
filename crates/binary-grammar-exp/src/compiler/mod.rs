@@ -12,6 +12,7 @@ pub(crate) use direct::compile_source_with_dispatch;
 pub use direct::{compile_source_direct, compile_source_direct_with_host, MAX_SOURCE_BYTES};
 mod ir;
 mod native_shadow;
+mod native_bopt;
 mod lower;
 mod surface;
 mod stream;
@@ -40,6 +41,13 @@ impl Program {
     /// Execute with explicitly granted host imports. Ordinary run() remains pure.
     pub(crate) fn enable_native_shadow(&mut self,remaining:std::sync::Arc<std::sync::atomic::AtomicUsize>,hot:bool) {
         self.2=native_shadow::NativeShadow::from_executable(&self.0,remaining,hot).map(|s|std::sync::Arc::new(std::sync::Mutex::new(s)));
+    }
+    pub(crate) fn prepare_native_artifact(&mut self,store:&mut binary_storage::Store,dir:&std::path::Path,anchor:binary_core::NodeId,receipt_anchor:binary_core::NodeId,unit_identity:&str,declaration:&str,operation:&str,source:&str,bundle:&[u8],allow_compile:bool){
+        if let Some(shadow)=&self.2{
+            if let Ok(mut s)=shadow.lock(){
+                s.prepare_artifact(store,native_bopt::Context{dir,anchor,receipt_anchor,unit_identity,declaration,operation,source,bundle,allow_compile});
+            }
+        }
     }
     pub fn run_with_host(&self, capabilities: &mut dyn HostImports) -> R<Val> {
         if let Some(shadow)=&self.2 {

@@ -72,13 +72,15 @@ fn cli() -> R<()> {
         return Ok(());
     }
     if a[0] == "app-session" {
-        let (declaration,dir,shadow,hot)=match a.as_slice(){
-            [_,declaration,dir]=>(declaration,dir,false,false),
-            [_,declaration,dir,flag]if flag=="--native-shadow"=>(declaration,dir,true,false),
-            [_,declaration,dir,flag]if flag=="--native-hot"=>(declaration,dir,false,true),
-            _=>return Err("usage: bina app-session <declaration.bapp> <store-dir> [--native-shadow|--native-hot]".into()),
+        let (declaration,dir,shadow,hot,cache,compile)=match a.as_slice(){
+            [_,declaration,dir]=>(declaration,dir,false,false,false,false),
+            [_,declaration,dir,flag]if flag=="--native-shadow"=>(declaration,dir,true,false,false,true),
+            [_,declaration,dir,flag]if flag=="--native-hot"=>(declaration,dir,false,true,false,true),
+            [_,declaration,dir,flag]if flag=="--native-hot-cache"=>(declaration,dir,false,true,true,true),
+            [_,declaration,dir,flag]if flag=="--native-hot-cache-load"=>(declaration,dir,false,true,true,false),
+            _=>return Err("usage: bina app-session <declaration.bapp> <store-dir> [--native-shadow|--native-hot|--native-hot-cache|--native-hot-cache-load]".into()),
         };
-        binary_grammar_exp::app::run_session_with_native_mode(Path::new(declaration),Path::new(dir),std::io::stdin().lock(),std::io::stdout().lock(),shadow,hot)?;
+        binary_grammar_exp::app::run_session_with_native_cache(Path::new(declaration),Path::new(dir),std::io::stdin().lock(),std::io::stdout().lock(),shadow,hot,cache,compile)?;
         return Ok(());
     }
     if a[0] == "app" {

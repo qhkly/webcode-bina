@@ -4,7 +4,7 @@ Status: **proposed development goals, 2026-12-25**. Not a current API, file form
 
 状态：**2026-12-25 研发目标**，不是现已实现的 API、文件格式、运行时保证或发布承诺。Bina Optimization Unit（BOU，优化单元）和 `.bopt` 是暂定名称；记录决策时未在仓库已跟踪内容中发现重名。[商城试验](../MALL-INDEX-PILOT.md) 仅证明受限的动态源码与原生热点执行，不能算以下设计已完成。
 
-A bounded [BOU-1 registry pilot](../BOU-REGISTRY-PILOT.md) now implements real mall graph registration, immutable versions, scoped dependency navigation and withdrawal/restoration. It records declared source identities, not automatic artifact activation; arbitrary anchor/digest registration and BOU-2/3 remain goals. / 已有受限的 [BOU-1 注册表试验](../BOU-REGISTRY-PILOT.md)，真实商城图内登记、不可变版本、授权依赖导航与撤回恢复；记录声明摘要，不自动激活，任意锚点/摘要注册和 BOU-2/3 仍属后续目标。
+A bounded [BOU-1 registry pilot](../BOU-REGISTRY-PILOT.md) now implements real mall graph registration, immutable versions, scoped dependency navigation and withdrawal/restoration. It records declared source identities, not automatic artifact activation; arbitrary anchor/digest registration and full BOU-2/3 remain goals. A bounded version-linked local machine-code artifact prototype is also described there; it separates load-only and compile-enabled runtime modes without claiming portable whole-application native packaging. / 已有受限的 [BOU-1 注册表试验](../BOU-REGISTRY-PILOT.md)，真实商城图内登记、不可变版本、授权依赖导航与撤回恢复；记录声明摘要，不自动激活，任意锚点/摘要注册和完整 BOU-2/3 仍属后续目标。试验文档也记录了版本关联的本机机器码缓存，明确纯加载与允许编译模式分离，不代表可移植整包原生发布已实现。
 
 ## 1. One semantic source, independently evolving optimizations / 一个语义来源，独立演进的优化
 

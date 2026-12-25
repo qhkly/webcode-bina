@@ -191,3 +191,162 @@ fn duplicate_concurrent_registration_and_revision_create_one_unit_and_version(){
     assert_eq!(property(&store,version,"bou-ver-previous"),id(&store,"bou-no-version"));
     assert_eq!(property(&store,version,"bou-ver-cost"),id(&store,"bou-unmeasured"));
 }
+
+fn native_session(f:&Fixture,mode:&str,commands:&str,empty_path:bool)->(String,String){
+    let mut command=Command::new(env!("CARGO_BIN_EXE_bina"));
+    command.arg("app-session").arg(&f.app).arg(&f.store).arg(mode);
+    if empty_path{command.env("PATH","");}
+    let mut child=command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(commands.as_bytes()).unwrap();
+    let result=child.wait_with_output().unwrap();
+    assert!(result.status.success(),"{}",String::from_utf8_lossy(&result.stderr));
+    (String::from_utf8(result.stdout).unwrap(),String::from_utf8(result.stderr).unwrap())
+}
+fn packages(f:&Fixture)->Vec<PathBuf>{
+    let path=f.store.join("bopt-cache");
+    if !path.exists(){return vec![];}
+    let mut files=fs::read_dir(path).unwrap().map(|r|r.unwrap().path()).filter(|p|p.extension().is_some_and(|s|s=="bopt")).collect::<Vec<_>>();
+    files.sort();files
+}
+fn assert_stock_queries(out:&str,n:usize,count:usize){assert_eq!(out.lines().collect::<Vec<_>>(),vec![format!("{{\"stock\":{count}}}");n]);}
+#[test]
+fn bopt_native_machine_code_reuses_across_restart_without_toolchain_and_rejects_tampering(){
+    let f=Fixture::new();
+    f.ok(&["init"],r#"{"result":"initialized"}"#);
+    f.ok(&["bou-tea-register","bou-key-tea","bou-index"],r#"{"result":"registered"}"#);
+    f.ok(&["bou-tea-revise","bou-key-tea","bou-def-none","bou-def-stock-v1","bou-dep-tea"],r#"{"result":"revised"}"#);
+    let (_,version)=f.current("bou-key-tea");
+    let commands="bou-tea-stock\nbou-tea-stock\nbou-tea-stock\nquit\n";
+    let before=f.open().commits();
+    let (out,diag)=native_session(&f,"--native-hot-cache-load",commands,true);
+    assert_stock_queries(&out,3,2);assert!(diag.contains("no-receipt")&&diag.contains("load-only-cache-unavailable"),"{diag}");
+    assert!(packages(&f).is_empty());assert_eq!(f.open().commits(),before);
+    let (out,diag)=native_session(&f,"--native-hot-cache",commands,false);
+    assert_stock_queries(&out,3,2);
+    assert!(diag.contains("BINA_BOPT compiled bytes=")&&diag.contains("BINA_NATIVE_HOT summary used=1"),"{diag}");
+    let files=packages(&f);assert_eq!(files.len(),1);
+    let path=&files[0];let original=fs::read(path).unwrap();
+    assert_eq!(&original[..8],b"BOPT0001");
+    let key=path.file_stem().unwrap().to_str().unwrap();
+    {
+        let s=f.open();let node=id(&s,&format!("bopt-receipt-v1-{key}"));
+        assert_eq!(s.graph().outgoing(node),vec![version]);
+        assert_eq!(s.symbols().labels_of(node).len(),3);
+    }
+    eprintln!("{diag}package_bytes={}",original.len());
+    let revision=f.open().commits();
+    let (out,diag)=native_session(&f,"--native-hot-cache-load",commands,true);
+    assert_stock_queries(&out,3,2);
+    assert!(diag.contains("BINA_BOPT hit bytes=")&&diag.contains("load_only=true")&&diag.contains("summary used=1"),"{diag}");
+    assert!(!diag.contains("compiled bytes=")&&!diag.contains("compile_ms="),"{diag}");
+    assert_eq!(f.open().commits(),revision);
+    eprintln!("{diag}");
+    // Even an intact package copied from an equivalent but independent Store
+    // cannot bring its trust receipt with it. No remote artifact-import path.
+    let other=Fixture::new();
+    other.ok(&["init"],r#"{"result":"initialized"}"#);
+    other.ok(&["bou-tea-register","bou-key-tea","bou-index"],r#"{"result":"registered"}"#);
+    other.ok(&["bou-tea-revise","bou-key-tea","bou-def-none","bou-def-stock-v1","bou-dep-tea"],r#"{"result":"revised"}"#);
+    let directory=other.store.join("bopt-cache");fs::create_dir(&directory).unwrap();
+    #[cfg(unix)]{use std::os::unix::fs::PermissionsExt;fs::set_permissions(&directory,fs::Permissions::from_mode(0o700)).unwrap();}
+    fs::copy(path,directory.join(path.file_name().unwrap())).unwrap();
+    let other_revision=other.open().commits();
+    let (out,diag)=native_session(&other,"--native-hot-cache-load",commands,true);
+    assert_stock_queries(&out,3,2);assert!(diag.contains("no-receipt")&&!diag.contains("compiled_artifact_loaded"),"{diag}");
+    assert_eq!(other.open().commits(),other_revision);
+    // Unrelated operation source changes invalidate the checked session
+    // bundle but not this artifact's exact declared source dependencies.
+    let unrelated=f.root.join("reference-bou-status.bina");
+    let mut other=fs::read_to_string(&unrelated).unwrap();other.push('\n');fs::write(unrelated,other).unwrap();
+    let (out,diag)=native_session(&f,"--native-hot-cache-load",commands,true);
+    assert_stock_queries(&out,3,2);assert!(diag.contains("BINA_BOPT hit")&&diag.contains("load_only=true"),"{diag}");
+    assert_eq!(packages(&f),files);assert_eq!(f.open().commits(),revision);
+    // Tamper both payload and the digest claimed by its manifest. A loader
+    // which trusts only the portable file would accept this. The separate
+    // graph receipt must prevent execution even though the package agrees
+    // with its own malicious new hash.
+    let n=u32::from_le_bytes(original[8..12].try_into().unwrap()) as usize;
+    let mut payload=original[12+n..].to_vec();let last=payload.len()-1;payload[last]^=1;
+    let manifest=String::from_utf8(original[12..12+n].to_vec()).unwrap();
+    let old_digest=format!("{:x}",Sha256::digest(&original[12+n..]));let new_digest=format!("{:x}",Sha256::digest(&payload));
+    let new_manifest=manifest.replace(&format!("payload-sha256={old_digest}"),&format!("payload-sha256={new_digest}"));
+    assert_ne!(manifest,new_manifest);
+    let mut altered=original[..12].to_vec();altered.extend(new_manifest.as_bytes());altered.extend(payload);fs::write(path,altered).unwrap();
+    let (out,diag)=native_session(&f,"--native-hot-cache-load",commands,true);
+    assert_stock_queries(&out,3,2);
+    assert!(diag.contains("cache-manifest-mismatch")&&diag.contains("fallback reason=load-only-cache-unavailable"),"{diag}");
+    assert!(!diag.contains("compiled_artifact_loaded"),"{diag}");
+    assert_eq!(f.open().commits(),revision);
+    let (out,diag)=native_session(&f,"--native-hot-cache",commands,false);
+    assert_stock_queries(&out,3,2);assert!(diag.contains("BINA_BOPT compiled bytes=")&&diag.contains("summary used=1"),"{diag}");
+    fs::remove_file(path).unwrap();
+    let (out,diag)=native_session(&f,"--native-hot-cache-load",commands,true);
+    assert_stock_queries(&out,3,2);
+    assert!(diag.contains("cache-missing")&&diag.contains("load-only-cache-unavailable"),"{diag}");
+    let (out,diag)=native_session(&f,"--native-hot-cache",commands,false);
+    assert_stock_queries(&out,3,2);assert!(diag.contains("BINA_BOPT compiled bytes="),"{diag}");
+    // Corrupt the receipt through the trusted raw Store test interface; it
+    // must fail closed rather than bless an arbitrary label or overwrite it.
+    {let mut store=f.open();let receipt=id(&store,&format!("bopt-receipt-v1-{key}"));
+     let label=store.symbols().labels_of(receipt).iter().find(|x|x.starts_with("bopt-compiler-")).unwrap().clone();
+     let mut builder=store.builder();builder.unbind_symbol(&label);store.commit(&builder.build()).unwrap();}
+    let broken_revision=f.open().commits();
+    let (out,diag)=native_session(&f,"--native-hot-cache-load",commands,true);
+    assert_stock_queries(&out,3,2);assert!(diag.contains("receipt-malformed")&&!diag.contains("compiled_artifact_loaded"),"{diag}");
+    assert_eq!(f.open().commits(),broken_revision);
+    // The optional portable package cannot be promoted by declaring its
+    // reserved receipt symbols as normal application identities.
+    let declaration=fs::read_to_string(&f.app).unwrap();
+    assert!(binary_grammar_exp::app::App::parse(&format!("{declaration}\nobjects BOUDigest bopt-receipt-v1-forged\n")).is_err());
+    assert!(binary_grammar_exp::app::App::parse(&format!("{declaration}\nobjects BOUDigest bopt-compiler-v1-forged\n")).is_err());
+}
+#[test]
+fn bopt_invalidates_on_source_revision_and_withdrawal_and_pins_scope(){
+    let f=Fixture::new();f.ok(&["init"],r#"{"result":"initialized"}"#);
+    // No registered version, no receipt or compiler.
+    let (out,diag)=native_session(&f,"--native-hot-cache","bou-tea-stock\nbou-tea-stock\nquit\n",false);
+    assert_stock_queries(&out,2,2);assert!(diag.contains("inactive-or-mismatched-unit")&&!diag.contains("compiled bytes="),"{diag}");
+    assert!(packages(&f).is_empty());
+    f.ok(&["bou-tea-register","bou-key-tea","bou-index"],r#"{"result":"registered"}"#);
+    f.ok(&["bou-tea-revise","bou-key-tea","bou-def-none","bou-def-stock-v1","bou-dep-tea"],r#"{"result":"revised"}"#);
+    let (_,v1)=f.current("bou-key-tea");
+    let mut child=Command::new(env!("CARGO_BIN_EXE_bina")).arg("app-session").arg(&f.app).arg(&f.store).arg("--native-hot-cache")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut input=child.stdin.take().unwrap();let mut output=BufReader::new(child.stdout.take().unwrap());
+    let mut invoke=|cmd:&str,expected:&str|{
+        writeln!(input,"{cmd}").unwrap();input.flush().unwrap();let mut line=String::new();output.read_line(&mut line).unwrap();assert_eq!(line.trim(),expected,"{cmd}");
+    };
+    for _ in 0..3{invoke("bou-tea-stock",r#"{"stock":2}"#);}
+    // Change both exact source dependencies before registering version v2;
+    // old registered digest cannot authorize the new compiled child.
+    for name in ["reference-mall-stock-session.bina","reference-mall-reserve-session.bina"]{
+        let path=f.root.join(name);let old=fs::read_to_string(&path).unwrap();let new=old.replace("key%cap","((key*2654435761)%2147483647)%cap");assert_ne!(old,new);fs::write(path,new).unwrap();
+    }
+    invoke("bou-tea-stock",r#"{"stock":2}"#);
+    invoke("bou-tea-revise bou-key-tea bou-def-stock-v1 bou-def-stock-v2 bou-dep-tea",r#"{"result":"revised"}"#);
+    for _ in 0..3{invoke("bou-tea-stock",r#"{"stock":2}"#);}
+    invoke("bou-tea-withdraw bou-key-tea",r#"{"result":"changed"}"#);
+    invoke("bou-tea-stock",r#"{"stock":2}"#);
+    invoke("bou-tea-restore bou-key-tea",r#"{"result":"changed"}"#);
+    for _ in 0..3{invoke("bou-tea-stock",r#"{"stock":2}"#);}
+    invoke("reserve tea req-a",r#"{"result":"created"}"#);
+    for _ in 0..3{invoke("bou-tea-stock",r#"{"stock":1}"#);}
+    // Cup's registry unit is absent; no reuse of tea's artifact authorization.
+    invoke("bou-cup-stock",r#"{"stock":1}"#);
+    drop(invoke);writeln!(input,"quit").unwrap();drop(input);
+    let result=child.wait_with_output().unwrap();assert!(result.status.success(),"{}",String::from_utf8_lossy(&result.stderr));
+    let diag=String::from_utf8(result.stderr).unwrap();eprintln!("{diag}");
+    assert_eq!(diag.matches("BINA_BOPT compiled bytes=").count(),2,"{diag}");
+    assert_eq!(diag.matches("BINA_BOPT hit bytes=").count(),1,"{diag}");
+    assert!(diag.matches("inactive-or-mismatched-unit").count()>=3,"{diag}");
+    assert!(diag.matches("summary used=").count()>=3,"{diag}");
+    assert_eq!(packages(&f).len(),2);
+    let (_,v2)=f.current("bou-key-tea");assert_ne!(v1,v2);
+    let s=f.open();let mut anchors=Vec::new();
+    for p in packages(&f){let key=p.file_stem().unwrap().to_str().unwrap();let node=id(&s,&format!("bopt-receipt-v1-{key}"));anchors.extend(s.graph().outgoing(node));}
+    assert!(anchors.contains(&v1)&&anchors.contains(&v2));
+    assert_eq!(property(&s,v2,"bou-ver-previous"),v1);
+    drop(s);
+    let (out,diag)=native_session(&f,"--native-hot-cache-load","bou-tea-stock\nbou-tea-stock\nbou-tea-stock\nquit\n",true);
+    assert_stock_queries(&out,3,1);assert!(diag.contains("load_only=true")&&diag.contains("summary used=1"),"{diag}");
+}

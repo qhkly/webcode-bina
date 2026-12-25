@@ -17,6 +17,7 @@ pub(super) struct NativeShadow {
     remaining:Arc<AtomicUsize>,
     hot:bool,
     worker:Option<Worker>,
+    artifact:Option<Vec<u8>>,
     used:u64,
     verified:u64,
     since_check:u64,
@@ -52,7 +53,18 @@ impl NativeShadow {
             !f.params.is_empty()&&f.params.len()<=8&&f.params.iter().all(|(_,t)|*t==Ty::Int)&&f.body.ty()==Ty::Int&&eligible(&f.body,read,&mut uses)&&uses
         }).max_by_key(|(_,f)|expression_count(&f.body))?;
         let unit=Executable{main:Expr::Lit(Val::Int(0)),functions:BTreeMap::from([(target,f.clone())]),exports:BTreeMap::from([("shadow".into(),target)]),imports:BTreeMap::from([(read,import.clone())])};
-        Some(Self{target,unit,active:None,latest:None,attempted:false,remaining,hot,worker:None,used:0,verified:0,since_check:0})
+        Some(Self{target,unit,active:None,latest:None,attempted:false,remaining,hot,worker:None,artifact:None,used:0,verified:0,since_check:0})
+    }
+    pub(super) fn prepare_artifact(&mut self,store:&mut binary_storage::Store,context:super::native_bopt::Context<'_>){
+        if !self.hot{return;}
+        if self.remaining.fetch_update(Ordering::Relaxed,Ordering::Relaxed,|n|n.checked_sub(1)).is_err(){
+            self.attempted=true;eprintln!("BINA_BOPT fallback reason=session-budget");return;
+        }
+        let generated=self.unit.emit_native_unit(&"a".repeat(64)).map(|code|format!("{code}\n{HOT_CHILD}"));
+        match generated.and_then(|text|super::native_bopt::prepare(&self.unit,&text,context,store)){
+            Ok(bytes)=>self.artifact=Some(bytes),
+            Err(reason)=>{self.attempted=true;eprintln!("BINA_BOPT fallback reason={reason}");}
+        }
     }
     pub(super) fn pending(&self)->bool{!self.attempted||self.worker.is_some()}
     pub(super) fn try_native(&mut self,id:NodeId,values:&[Val],fuel:&mut usize,host:&mut dyn HostImports)->Option<i64>{
@@ -121,8 +133,12 @@ impl NativeShadow {
         let generation=trace.generation.ok_or("missing-generation")?;
         let expected=trace.result.ok_or("missing-result")?;
         if self.worker.is_none(){
-            if self.remaining.fetch_update(Ordering::Relaxed,Ordering::Relaxed,|n|n.checked_sub(1)).is_err(){return Err("session-budget".into());}
-            self.worker=Some(Worker::launch(&self.unit)?);
+            if let Some(bytes)=self.artifact.take(){
+                self.worker=Some(Worker::launch_with_artifact(&self.unit,Some(&bytes))?);
+            }else{
+                if self.remaining.fetch_update(Ordering::Relaxed,Ordering::Relaxed,|n|n.checked_sub(1)).is_err(){return Err("session-budget".into());}
+                self.worker=Some(Worker::launch_with_artifact(&self.unit,None)?);
+            }
         }
         let worker=self.worker.as_mut().unwrap();
         if worker.version!=Some(generation){worker.snapshot(generation,trace.snapshot.as_deref().ok_or("missing-snapshot")?)?;}
@@ -136,7 +152,7 @@ impl NativeShadow {
 }
 struct Temp(PathBuf);
 impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
-fn bounded(mut command:Command,ms:u64)->R<()> {
+pub(super) fn bounded(mut command:Command,ms:u64)->R<()> {
     let mut child=command.spawn().map_err(|_|"spawn")?;
     let start=Instant::now();
     loop{
@@ -188,7 +204,10 @@ fn run(unit:&Executable,trace:&Trace)->R<(f64,f64)>{
     if frame.len()>262144{return Err("trace-budget".into());}
     fs::write(&input,frame).map_err(|_|"write-input")?;
     let mut child=Command::new(&exe);child.stdin(fs::File::open(&input).map_err(|_|"open-input")?).stdout(fs::File::create(&output).map_err(|_|"open-output")?).stderr(Stdio::null());
-    let start=Instant::now();bounded(child,1000)?;let elapsed=start.elapsed().as_secs_f64()*1000.;
+    // This one-shot child includes OS loader/codesigning startup. The
+    // computation itself retains the checked 4096-fuel bound; allow a
+    // bounded startup delay under concurrent builds.
+    let start=Instant::now();bounded(child,3000)?;let elapsed=start.elapsed().as_secs_f64()*1000.;
     let mut out=String::new();fs::File::open(&output).map_err(|_|"read-output")?.take(128).read_to_string(&mut out).map_err(|_|"read-output")?;
     if out.trim()!=format!("{expected} {}",trace.reads.len()){return Err("result-mismatch".into());}
     Ok((build,elapsed))
@@ -260,18 +279,24 @@ impl Drop for Worker{
     fn drop(&mut self){let _=self.child.kill();let _=self.child.wait();}
 }
 impl Worker{
-    fn launch(unit:&Executable)->R<Self>{
+    fn launch_with_artifact(unit:&Executable,artifact:Option<&[u8]>)->R<Self>{
         use std::io::{BufRead,BufReader,Write};
         let source=unit.emit_native_unit(&"a".repeat(64)).map_err(|_|"emit")?;
         let temp=std::env::temp_dir().join(format!("bina-native-hot-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|"clock")?.as_nanos()));
         fs::create_dir(&temp).map_err(|_|"mkdir")?;let temp=Temp(temp);
         #[cfg(unix)]{use std::os::unix::fs::PermissionsExt;fs::set_permissions(&temp.0,fs::Permissions::from_mode(0o700)).map_err(|_|"permissions")?;}
         let src=temp.0.join("hot.rs");let exe=temp.0.join(if cfg!(windows){"hot.exe"}else{"hot"});
-        fs::write(&src,format!("{source}\n{HOT_CHILD}")).map_err(|_|"write-source")?;
-        let start=Instant::now();
-        let mut compile=Command::new("rustc");compile.args(["--edition=2021","-C","opt-level=3","-C","overflow-checks=yes","-C","panic=abort"]).arg(&src).arg("-o").arg(&exe).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        bounded(compile,5000)?;
-        let compile_ms=start.elapsed().as_secs_f64()*1000.;
+        if let Some(bytes)=artifact{
+            fs::write(&exe,bytes).map_err(|_|"write-native-artifact")?;
+            #[cfg(unix)]{use std::os::unix::fs::PermissionsExt;fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).map_err(|_|"permissions")?;}
+            eprintln!("BINA_NATIVE_HOT compiled_artifact_loaded bytes={}",bytes.len());
+        }else{
+            fs::write(&src,format!("{source}\n{HOT_CHILD}")).map_err(|_|"write-source")?;
+            let start=Instant::now();
+            let mut compile=Command::new("rustc");compile.args(["--edition=2021","-C","opt-level=3","-C","overflow-checks=yes","-C","panic=abort"]).arg(&src).arg("-o").arg(&exe).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            bounded(compile,5000)?;
+            eprintln!("BINA_NATIVE_HOT compile_ms={:.3}",start.elapsed().as_secs_f64()*1000.);
+        }
         let mut child=Command::new(&exe).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_|"spawn-native")?;
         let mut input=child.stdin.take().ok_or("stdin")?;
         let output=child.stdout.take().ok_or("stdout")?;
@@ -285,7 +310,6 @@ impl Worker{
                 _=>{let _=to_parent.send(Err("native-protocol-read".into()));break;}
             }
         }});
-        eprintln!("BINA_NATIVE_HOT compile_ms={compile_ms:.3}");
         Ok(Self{child,tx,rx,_temp:temp,version:None,verified:BTreeMap::new()})
     }
     fn request(&mut self,msg:String,timeout_ms:u64)->R<String>{
@@ -296,7 +320,9 @@ impl Worker{
         if version==0||cells.len()>65_536{return Err("snapshot-budget".into());}
         let mut frame=format!("S {version} {}",cells.len());for cell in cells{frame.push_str(&format!(" {cell}"));}
         frame.push('\n');if frame.len()>1_500_000{return Err("snapshot-bytes".into());}
-        let result=self.request(frame,1500)?;
+        // First snapshot includes OS process startup; subsequent snapshots
+        // retain the normal shorter budget, and evaluation remains 250ms.
+        let result=self.request(frame,if self.version.is_none(){5000}else{1500})?;
         if result.trim()!=format!("S {version}"){return Err("snapshot-ack".into());}
         self.version=Some(version);self.verified.clear();Ok(())
     }

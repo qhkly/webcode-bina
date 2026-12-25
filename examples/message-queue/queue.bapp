@@ -1,0 +1,27 @@
+bapp 1
+# A deliberately bounded single-Store queue, only one logical consumer.
+class EventKey
+class QueueAuthority
+class QueueSlot slot-state:MessageState
+class MessageKind
+class MessageState
+class Message message-id:EventKey message-slot:QueueSlot message-kind:MessageKind
+objects QueueAuthority queue-scope
+objects MessageKind tea cup
+objects MessageState unused pending acknowledged
+object QueueSlot slot-1 slot-state=unused
+object QueueSlot slot-2 slot-state=unused
+object QueueSlot slot-3 slot-state=unused
+object QueueSlot slot-4 slot-state=unused
+object QueueSlot slot-5 slot-state=unused
+object QueueSlot slot-6 slot-state=unused
+object QueueSlot slot-7 slot-state=unused
+object QueueSlot slot-8 slot-state=unused
+collection slots QueueSlot slot-1 slot-2 slot-3 slot-4 slot-5 slot-6 slot-7 slot-8
+collection messages Message
+value-domain queue-keys EventKey queue-scope
+op publish publish.bina EventKey,MessageKind unused,pending,acknowledged,slot-1,slot-2,slot-3,slot-4,slot-5,slot-6,slot-7,slot-8 slots:w,messages:r messages 1 result=1:published,2:already-published,3:request-conflict,4:full
+value-use publish queue-keys 1 message-id
+op next next.bina - unused,pending,acknowledged,slot-1,slot-2,slot-3,slot-4,slot-5,slot-6,slot-7,slot-8 slots:r,messages:r - 0 result=0:empty,1:slot-1,2:slot-2,3:slot-3,4:slot-4,5:slot-5,6:slot-6,7:slot-7,8:slot-8
+op read read.bina QueueSlot tea,cup,pending,acknowledged slots:r,messages:r - 0 result=0:absent,1:tea,2:cup,3:acknowledged
+op ack ack.bina QueueSlot pending,acknowledged slots:w,messages:r - 1 result=0:absent,1:acknowledged,2:already-acknowledged

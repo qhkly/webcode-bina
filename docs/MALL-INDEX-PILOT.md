@@ -130,3 +130,51 @@ Medians in milliseconds, including Bina interpreter and host calls, excluding so
 At 10,000 entries, initial insertion averaged 14.8845 probes, max 39 with modulo, versus 1.1464 and 3 with mixed (independent simulation of exactly the same keys/layout). Changing only Bina's source reduces total 3.57x, still 3.08x slower than Rust HashMap. At 1,000 it remains about 3x slower. Demonstrates source-level algorithm evolution and a real remaining gap. It does not isolate individual interpreter/host-call costs, establish release/native-code performance, or imply the mixed hash works for arbitrary signed keys. The simple hash can be vulnerable to chosen collisions; Rust's standard randomized HashMap is a general-purpose keyed hasher and dynamically grows. The Bina fixture knows entry count, reserves a fixed ~50%-loaded table and supports only positive keys/hits/updates (no deletion, resizing, generic salt/adversarial defense). At 10,000 it allocates 40,002 Int cells = 320,016 bytes for array payload; Rust HashMap actual capacity, metadata and allocator footprint not measured, so no memory winner is claimed. Neither fixture tests adversarial misses or duplicate/delete semantics. These omissions favor experimental Bina, not a general replacement. Mall index stays opt-in; no product hash function changed.
 
 Resident-index product regression: 303 Rust tests passed, 0 failed, 3 ignored, plus Node cold-bundle case 1/1. Subsequent 1,000-unit cross-domain/restart test separately covered by mall_index 6/6; benchmark explicitly executed and passes all 126 runs (6 sizes × 3 paths × 7 rounds), no product-runtime modifications.
+
+### Attribution of the remaining runtime gap (test-only)
+
+Commands:
+```sh
+cargo test -p binary-grammar-exp --lib --offline attribute_hash_lookup_overheads -- --ignored --nocapture
+cargo test -p binary-grammar-exp --lib --offline attribute_redundant_probe_operations -- --ignored --nocapture
+```
+
+The first experiment separately replays the actual map workload with a counter in the trusted test host (not timing that counted replay), then runs a 9-round microbenchmark for the same loop, key/value types, wrapping function calls, assertions and 50-operation chunks, with sequential keys. The inner operation either does nothing and computes the expected value, or uses one real array read/write, or uses one real Rust HashMap read/write. The no-storage path is only a control/check floor, not a map. All arrays and maps share the same Arena and interpreter.
+
+**Actual container boundary counters**, excluding the one allocation and benchmark control imports:
+
+|10,000 entries|build get/set|read get/set|update get/set|read again get/set|total calls|
+|---|---:|---:|---:|---:|---:|
+|Rust HashMap|0/10,000|10,000/0|0/10,000|10,000/0|40,000|
+|Bina modulo|158,845/20,000|168,845/0|158,845/10,000|168,845/0|685,380|
+|Bina mixed|21,464/20,000|31,464/0|21,464/10,000|31,464/0|135,856|
+
+HashMap set internally checks presence and inserts in native Rust; this counter measures Bina-to-Arena import calls, not the number of CPU hash operations in Rust. The Bina map probes 11,464 slots in the mixed case and 148,845 in the modulo case for each 10,000-key phase, as confirmed by counts and the actual source's extra re-read/write operations. The 3.40x boundary-count multiplier in the mixed case is real but is not an exact elapsed-time decomposition.
+
+**Kernel medians**, ms for all operations in one phase, nine independently rotated runs:
+
+|entries|kernel|build|lookup|update|lookup again|total median|
+|---:|---|---:|---:|---:|---:|---:|
+|1,000|control only|2.312|4.709|2.300|4.687|14.089|
+|1,000|array|2.987|4.914|2.918|4.890|15.810|
+|1,000|Rust HashMap|3.557|5.109|3.259|5.120|17.049|
+|10,000|control only|22.986|46.628|22.917|46.631|139.248|
+|10,000|array|29.068|48.765|29.014|48.758|155.646|
+|10,000|Rust HashMap|34.591|50.972|32.751|50.918|169.378|
+
+Control computes an expected value rather than importing it, so subtracting durations is not an exact primitive latency. The kernel uses sequential rather than the distribution benchmark's pseudo-random keys. The floor already consumes ~139ms at 10,000; substituting optimized native HashMap only adds ~30ms here, while the Bina-defined mixed-map experiment pays substantially more control/dispatch/probe cost. Each checked import in `compiler/ir.rs` evaluates argument expressions, collects a Vec, checks types, dispatches through HostImports, and checks result type; Arena verifies its import and handle, type and capacity. Bina function calls additionally look up function definitions and construct a BTreeMap binding frame, and variable reads/let/while use BTreeMap lookups/inserts. Rust's HashMap performs its complete inner algorithm using compiled machine code inside one value-level call. The same benchmark executable, same data and same safety limits do not remove this execution-tier asymmetry. No CPU sampling or exact per-expression timing was performed.
+
+The second experiment changes only guest Bina source. Mixed is unchanged; lean avoids a redundant read by encoding slot and occupancy in the probe result, but introduces extra control/auxiliary call; fast uses a direct first-probe case, falling back to the same bounded loop only if collision occurs. Both lean and fast record exactly 95,856 boundary calls at 10,000, vs mixed's 135,856. Seven rotated rounds; same keys and checks as the original map benchmark.
+
+|entries|Bina variant|build|lookup|update|lookup again|total median ms|
+|---:|---|---:|---:|---:|---:|---:|
+|1,000|mixed|12.704|14.238|12.312|14.257|53.498|
+|1,000|lean|14.785|15.336|13.866|15.297|59.205|
+|1,000|fast|9.453|10.019|8.690|10.005|38.181|
+|10,000|mixed|131.600|146.879|127.203|147.011|552.235|
+|10,000|lean|151.132|156.987|143.643|157.113|609.707|
+|10,000|fast|102.874|108.932|95.013|108.513|415.997|
+
+Deleting import calls alone did not guarantee speed (lean slower despite 40,000 fewer calls). Fast and lean have identical import counts; avoiding the interpreted helper/loop for first-slot matches yields ~32% lower total time than lean at 10,000, and ~25% lower versus unchanged mixed. This is a controlled guest-side source change, not an improvement in Rust, memory bandwidth, or graph I/O. It demonstrates the relevance of generated control flow and interpreter dispatch as well as array crossing count. No claim of precise allocation/CPU attribution; no release-mode or native-compiled Bina map measurement.
+
+The most useful next direction is to compile/specialize a verified Bina-defined hotspot as a whole (inlined probe arithmetic, local validated slot operations and loop), caching its checked compiled form without rebuilding the Rust runtime. First prove target parity with the same workload and security limits; a separate benchmark is needed for native/optimized execution comparison. Keep the map's mathematical behavior and bounds owned by Bina; do not replace it with a hard-coded Rust HashMap merely to win the benchmark. Preserve the existing opt-in mall path and its transaction/permission tests. Both attribution experiments passed, no product execution code altered.

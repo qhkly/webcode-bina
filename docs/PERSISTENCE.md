@@ -58,3 +58,5 @@ Bina 的对象、属性、类和关系与持久化使用同一图模型。数据
 验证，不视为已完成的生产级数据库。
 
 订单样板现已可独立运行：`examples/order-system/README.md`。Bina 代码直接创建订单、计数、逐个选择对象并批量修改状态；整个修改只产生一次提交。多次独立进程重开同一磁盘目录，不需要 SQL、数据库表或业务对象到表的映射。当前是有界集合的本地模拟，索引、通用关系查询与并发事务仍需研发。
+
+For root-operation atomicity, nested method semantics and the actual composed mall proof, see [Bina transaction boundaries](decision/bina-transaction-boundaries.md). / 根业务事务、子方法同事务及真实商城验收见[Bina事务边界](decision/bina-transaction-boundaries.md)。

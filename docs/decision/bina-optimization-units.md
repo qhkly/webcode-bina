@@ -82,6 +82,8 @@ Remote operation should first expose bounded read-only discovery, status and que
 
 Implementation evidence is tracked in the [native call graph pilot](../NATIVE-CALL-PILOT.md), including a local CAS-managed same-Store publication subset, explicitly separate from the complete development target. / 首个网络接口和同一Store本机CAS发布子集试验证据另见[原生调用试验](../NATIVE-CALL-PILOT.md)，不等于全部开发目标已经完成。
 
+For the root transaction, child-method participation and failure semantics, see [Bina transaction boundaries](bina-transaction-boundaries.md); independent services do not acquire atomicity by sharing a propagation identifier. / 根事务、子方法参与和失败边界详见[Bina事务边界](bina-transaction-boundaries.md)，独立服务不能靠传播编号获得原子性。
+
 ## 5. Demand-driven deployment: three hard decision gates / 按需部署拆分：三条硬判据
 
 **Default: a modular single process or embedded engine.** Separate source modules and semantic ownership first; a module interface is not automatically a network service. Preserve the same Bina relationship/query semantics whichever deployment is chosen. Evaluate the proposed boundary against these three gates:

@@ -7,6 +7,40 @@ import refs.find(field:Ref,value:Ref)->Ref;
 import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
 import refs.create(f1:Bytes,v1:Ref,f2:Bytes,v2:Ref,f3:Bytes,v3:Ref,f4:Bytes,v4:Ref)->Ref;
 
+fn reserve_stock(unit:Ref)->Bool {
+    refs.set(unit,"stock-status",refs.named("reserved"))
+}
+
+fn create_order(unit:Ref,product:Ref,request:Ref)->Ref {
+    refs.create("order-product",product,"unit",unit,"request",request,"order-status",refs.named("open"))
+}
+
+fn verify_staged_reservation(unit:Ref,order:Ref,product:Ref,request:Ref)->Bool {
+    let stock_ok:Bool=assert(refs.get(unit,"stock-status")==refs.named("reserved"),"stock was not reserved");
+    let product_ok:Bool=assert(refs.get(order,"order-product")==product,"order product mismatch");
+    let unit_ok:Bool=assert(refs.get(order,"unit")==unit,"order unit mismatch");
+    let request_ok:Bool=assert(refs.get(order,"request")==request,"order request mismatch");
+    assert(refs.get(order,"order-status")==refs.named("open"),"order was not opened")
+}
+
+fn reserve_available(product:Ref,request:Ref)->Int {
+    let field:Ref=refs.named("stock-product");
+    let available:Ref=refs.named("available");
+    let n:Int=refs.count(field,product);
+    let i:Int=while k:Int=0;if k<n {
+        refs.get(refs.select(field,product,k),"stock-status")!=available
+    } else { false } { k+1 };
+    if i==n { 0 } else {
+        let unit:Ref=refs.select(field,product,i);
+        let ok:Bool=reserve_stock(unit);
+        if ok {
+            let order:Ref=create_order(unit,product,request);
+            let verified:Bool=verify_staged_reservation(unit,order,product,request);
+            1
+        } else { 0 }
+    }
+}
+
 fn main()->Int {
     let product:Ref=refs.input(1);
     let request:Ref=refs.input(2);
@@ -15,19 +49,6 @@ fn main()->Int {
         let previous:Ref=refs.find(request_field,request);
         if refs.get(previous,"order-product")==product { 2 } else { 3 }
     } else {
-        let field:Ref=refs.named("stock-product");
-        let available:Ref=refs.named("available");
-        let n:Int=refs.count(field,product);
-        let i:Int=while k:Int=0;if k<n {
-            refs.get(refs.select(field,product,k),"stock-status")!=available
-        } else { false } { k+1 };
-        if i==n { 0 } else {
-            let unit:Ref=refs.select(field,product,i);
-            let ok:Bool=refs.set(unit,"stock-status",refs.named("reserved"));
-            if ok {
-                let order:Ref=refs.create("order-product",product,"unit",unit,"request",request,"order-status",refs.named("open"));
-                1
-            } else { 0 }
-        }
+        reserve_available(product,request)
     }
 }

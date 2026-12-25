@@ -234,3 +234,7 @@ larger-request workload should measure that validation and lookup cost,
 then derive and verify a reusable index from the graph if beneficial.
 Do not silently lift its budget or replace authoritative key relations
 with an external registry.
+
+Final phase 3 regression after `8b22f32`: Rust workspace exit 0
+(**357 passed, 0 failed, 9 ignored**), Node agent check exit 0, 1/1.
+No public listener or production deployment.

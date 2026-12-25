@@ -25,7 +25,7 @@ failure → no staged changes committed</code></pre>
 <p>公开仓库有可运行订单规则及本地商城 host 样例，验证授权引用修改、失败回滚、重复请求和恢复。它是模拟业务，不是生产支付系统。</p>
 </article>
 <article><h3>未公开本地候选</h3>
-<p>本地候选已通过真实商城分解子方法事务、两订单同根原子创建及持久幂等回执；第二项失败时第一项不提交，重试不会产生第二次业务提交。</p>
+<p>本地候选已验证商城子方法共享根事务、双商品原子预订与持久幂等回执；失败整体回滚，重复请求不重扣。另一真实商城同一 Store 内原子写入库存变更、请求身份和不可变事件，浏览器演示与重启后独立读取结果一致。不是实际支付或跨 Store 原子性。</p>
 </article>
 <article><h3>目标及边界</h3>
 <p>独立 Store/跨进程、异步消息、外部支付不是同一原子域。没有默认分布式事务或生产支付保证；需明确幂等、故障和补偿。</p>
@@ -41,7 +41,7 @@ cargo test --locked -p binary-grammar-exp --example mall_checkout</code></pre>
 </section>
 <section><h2>实测与限制</h2>
 <p>正确性证据是完整图、版本及订单/库存对照；尚无可泛化的事务 TPS 指标。</p>
-<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/PERSISTENCE.md">查看已公开设计与验收说明</a></p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/PERSISTENCE.md">查看已公开技术文档</a></p>
 </section>
 <div class="cap-nav" aria-label="其他能力"><a href="persistence.html">Bina 持久化</a><a href="query.html">Bina 查询</a><a href="cache.html">Bina 缓存</a><a href="search.html">Bina 搜索</a><a href="queues.html">Bina 消息队列</a><a href="logs.html">Bina 日志流</a><a href="calls.html">Bina 内部服务调用</a><a href="optimization.html">Bina 优化单元</a></div>
 <footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">路线图</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">架构开发目标</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">许可证</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.zh-CN.md">贝贝与 Bina 的二十问</a></footer>

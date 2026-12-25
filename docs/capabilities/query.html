@@ -7,7 +7,7 @@
 <p class="breadcrumbs"><a href="index.html">Bina 能力总览</a> / Bina 查询</p>
 <span class="badge public">公开代码可运行</span><p class="eyebrow">证据快照 · 2026-12-25</p>
 <h1>Bina 查询</h1>
-<p class="lede">直接理解关系型与文档式信息的语义。</p>
+<p class="lede">在授权关系中查询对象与字段，按需发展文档式访问。</p>
 <section><h2>解决什么问题</h2>
 <p>有关系的对象常被复制到不同表、JSON 文档、ORM 和查询对象中。需要查询同一语义事实，而不是人为同步多种表示。</p>
 </section>
@@ -23,7 +23,7 @@ Query: Product tea · status available</code></pre>
 <p>公开 main 的受检引用 host 支持按授权名称和字段访问。下面是仓库实际测试中的 Bina 读取/修改/读取片段；它需要测试 host 的授权图，不能单独当普通脚本运行。</p>
 </article>
 <article><h3>未公开本地候选</h3>
-<p>本地商城的 scoped refs.count/select 等能力已用于授权商品→可用库存查询，和原路径比较结果。</p>
+<p>本地候选已验证授权商品→可用库存查询及对照扫描；动态短文本精确关键词、独立有界文本前缀/子串查询、授权范围、内容更新和重启。商城同一网络可按关键词联查实际可用库存，售罄后仍保留目录关系。尚不是通用 SQL、文档数据库引擎或完整查询规划器。</p>
 </article>
 <article><h3>目标及边界</h3>
 <p>关系表、MongoDB 式文档访问、查询规划与索引仍属于按需发展目标；不承诺 SQL/数据库协议兼容、任意规模或任意图查询性能。</p>
@@ -53,7 +53,7 @@ cargo test --locked -p binary-grammar-exp --test typed_reference_io names_do_not
 </section>
 <section><h2>实测与限制</h2>
 <p>此页只证明受权查询行为；特定库存查询与优化的实测见缓存和优化能力页。</p>
-<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/REFERENCES.md">查看已公开设计与验收说明</a></p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/REFERENCES.md">查看已公开技术文档</a></p>
 </section>
 <div class="cap-nav" aria-label="其他能力"><a href="persistence.html">Bina 持久化</a><a href="transactions.html">Bina 事务</a><a href="cache.html">Bina 缓存</a><a href="search.html">Bina 搜索</a><a href="queues.html">Bina 消息队列</a><a href="logs.html">Bina 日志流</a><a href="calls.html">Bina 内部服务调用</a><a href="optimization.html">Bina 优化单元</a></div>
 <footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">路线图</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">架构开发目标</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">许可证</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.zh-CN.md">贝贝与 Bina 的二十问</a></footer>

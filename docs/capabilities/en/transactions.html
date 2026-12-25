@@ -25,7 +25,7 @@ failure → no staged changes committed</code></pre>
 <p>The public repository includes executable order rules and a local shop host example, with tests for authorized reference updates, rollback, retries and recovery. It is simulated business logic, not a production payment system.</p>
 </article>
 <article><h3>Unpublished local candidate</h3>
-<p>Local candidates verified composed shop methods in one transaction, atomic creation of two orders and durable idempotent receipts. Failure on the second item does not commit the first, and exact retries do not commit the business operation again.</p>
+<p>Local candidates verify shop submethods sharing a root transaction, atomic two-product reservation and durable idempotent receipts; failures roll back together and retries do not deduct stock twice. Another shop commits inventory changes, request identity and immutable events in one Store; the browser demonstration and independent reads after restart agree. No actual payment or cross-Store atomicity.</p>
 </article>
 <article><h3>Goals and boundaries</h3>
 <p>Independent stores/processes, asynchronous messages and external payments are not one atomic domain. Distributed transactions and production payment guarantees are not enabled by default; explicit idempotency, failure and compensation rules are needed.</p>
@@ -41,7 +41,7 @@ cargo test --locked -p binary-grammar-exp --example mall_checkout</code></pre>
 </section>
 <section><h2>Measurements and limitations</h2>
 <p>Evidence concerns graph, revision, order and inventory correctness; no generalized transaction TPS figure.</p>
-<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/PERSISTENCE.md">Read the public design and acceptance notes</a></p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/PERSISTENCE.md">Read the public technical documentation</a></p>
 </section>
 <div class="cap-nav" aria-label="Other capabilities"><a href="persistence.html">Bina Persistence</a><a href="query.html">Bina Queries</a><a href="cache.html">Bina Caching</a><a href="search.html">Bina Search</a><a href="queues.html">Bina Message Queues</a><a href="logs.html">Bina Log Streams</a><a href="calls.html">Bina Internal Service Calls</a><a href="optimization.html">Bina Optimization Units</a></div>
 <footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">Roadmap</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Architecture objectives</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">License</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.md">Twenty questions with Beibei</a></footer>

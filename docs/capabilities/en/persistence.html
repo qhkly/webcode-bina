@@ -23,7 +23,7 @@ checked program network → persisted store → reopen</code></pre>
 <p>Public main can save checked programs as graphs, reopen and execute them, and build a native program directly from a graph. It has tested slices of controlled references, transactional writes and record-level WAL recovery.</p>
 </article>
 <article><h3>Unpublished local candidate</h3>
-<p>A local shop candidate has verified real order/inventory references, atomic commits and recovery. That does not make public main a complete object database.</p>
+<p>Unpublished local shop candidates verify real order/inventory references, atomic commit and recovery, as well as exact dynamic UTF-8 identity, segment composition and a bounded 256-byte whole-text atomic persistence pilot. Identity reuse, order, authorization, rollback and restart are tested. The 256-byte bound is experimental, not an arbitrary-length general text structure or complete object database.</p>
 </article>
 <article><h3>Goals and boundaries</h3>
 <p>Versioned object/relationship migrations, embedded or separate data deployment, backup/restore and measured performance are goals. Production databases, complete schema migration, HA and generalized throughput are not promised.</p>
@@ -42,7 +42,7 @@ target/debug/bina build &quot;$D/graph&quot; &quot;$D/demo&quot;
 </section>
 <section><h2>Measurements and limitations</h2>
 <p>This example verifies recovery and behavior, not database throughput.</p>
-<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/PERSISTENCE.md">Read the public design and acceptance notes</a></p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/PERSISTENCE.md">Read the public technical documentation</a></p>
 </section>
 <div class="cap-nav" aria-label="Other capabilities"><a href="transactions.html">Bina Transactions</a><a href="query.html">Bina Queries</a><a href="cache.html">Bina Caching</a><a href="search.html">Bina Search</a><a href="queues.html">Bina Message Queues</a><a href="logs.html">Bina Log Streams</a><a href="calls.html">Bina Internal Service Calls</a><a href="optimization.html">Bina Optimization Units</a></div>
 <footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">Roadmap</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Architecture objectives</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">License</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.md">Twenty questions with Beibei</a></footer>

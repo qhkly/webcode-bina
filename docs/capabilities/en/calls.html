@@ -25,7 +25,7 @@ Principal → permitted Method</code></pre>
 <p>Public main documents architecture goals only; no released production Bina service protocol or public network API.</p>
 </article>
 <article><h3>Unpublished local candidate</h3>
-<p>Local candidates verified independent data processes, local IPC/loopback HTTP, graph-derived authorized discovery, version pinning, old compatible calls, revocation and restart. A separate explicitly isolated versioned composite-command pilot verified durable receipts and status recovery after response loss instead of blind repeated writes.</p>
+<p>Local candidates verify independent data processes, IPC/loopback HTTP, graph-derived authorized method discovery, version binding, withdrawal and restart; an isolated composite-command pilot has durable receipts and resolves lost replies by request identity. A separate explicitly authorized 15-byte exact UTF-8 read contract allows independent client discovery and queries. The shop browser releases its Store, the native read service takes over the same data, then the browser reopens it; not concurrent multi-process shared writes.</p>
 </article>
 <article><h3>Goals and boundaries</h3>
 <p>Ordinary services remain read-only first. The command pilot does not enable public remote writes, external listeners, production TLS, general multi-principal ACLs or a released binary network protocol. Derive external gRPC/REST on demand. Default to one process unless independent survival, authority isolation or measured benefit justifies splitting, preserving atomicity within one authoritative transaction.</p>
@@ -41,8 +41,8 @@ revoke orders → old orders call denied</code></pre>
 <p>This behavior was verified locally; it is not a command you can send to a public service.</p>
 </section>
 <section><h2>Measurements and limitations</h2>
-<p>Real process tests verify results, versions, rejection, restart and idempotency; no production remote p95/QPS guarantee.</p>
-<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Read the public design and acceptance notes</a></p>
+<p>Actual local process trials verify versions, denials, restart, idempotence, explicit short-text reads and sequential same-Store handoff. No unpublished implementation, test endpoint or private performance metric is supplied; no production QPS, TLS or cross-machine networking promise.</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Read the public architecture objectives</a></p>
 </section>
 <div class="cap-nav" aria-label="Other capabilities"><a href="persistence.html">Bina Persistence</a><a href="transactions.html">Bina Transactions</a><a href="query.html">Bina Queries</a><a href="cache.html">Bina Caching</a><a href="search.html">Bina Search</a><a href="queues.html">Bina Message Queues</a><a href="logs.html">Bina Log Streams</a><a href="optimization.html">Bina Optimization Units</a></div>
 <footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">Roadmap</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Architecture objectives</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">License</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.md">Twenty questions with Beibei</a></footer>

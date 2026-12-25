@@ -5,41 +5,42 @@
 <body><main>
 <nav aria-label="Main navigation"><strong>WebCode Bina</strong><a href="../../index.html">Home (Chinese)</a><a href="index.html">Capabilities</a><a href="../logs.html">简体中文</a><a href="https://github.com/qhkly/webcode-bina">GitHub</a></nav>
 <p class="breadcrumbs"><a href="index.html">Bina Capabilities</a> / Bina Log Streams</p>
-<span class="badge goal">Development goal</span><p class="eyebrow">Evidence snapshot · 2026-12-25</p>
+<span class="badge candidate">Local candidate verified</span><p class="eyebrow">Evidence snapshot · 2026-12-25</p>
 <h1>Bina Log Streams</h1>
-<p class="lede">Transport and replay auditable events in a controlled order.</p>
+<p class="lede">Persist ordered business events and allow independent readers to replay them.</p>
 <section><h2>The problem</h2>
 <p>Logs from components need traceable identity, sources, time and progress without ambiguous loss or duplicates after a failure.</p>
 </section>
 <section><h2>How binary relations define it</h2>
-<p>Events, sources, ordering, payloads, progress and acknowledgement are relationships. Derived indexes, batching and compression are optional optimizations. Log facts and business data have explicit lifecycles.</p>
+<p>Events, sources, order and payloads are relationships. Independent readers replay events from their own cursors without altering log facts. Derived indexes, batching and compression are optional; collection progress and retention need explicit future contracts.</p>
 </section>
 <pre><code>Design sketch (not source code)
 Source → Event #1 → payload
-Destination → checkpoint #1
-read next events → bounded batch → advance checkpoint</code></pre>
+Reader A → cursor #0 → Event #1
+Reader B → cursor #0 → Event #1</code></pre>
 <section><h2>Implementation status: three explicit levels</h2>
 <div class="status-list"><article><h3>Public main</h3>
 <p>The public storage layer has record-level WAL recovery tests, but a storage-recovery journal is not a released Flume-style business-log pipeline.</p>
 </article>
 <article><h3>Unpublished local candidate</h3>
-<p>No independent log collection/transport/replay service has been accepted. Internal transaction logs or command records do not become a mature log product by renaming them.</p>
+<p>An unpublished shop candidate verifies inventory reservation and an immutable business event in one atomic commit; sequence-based reading/replay, independent non-consuming readers, idempotent retries, scope denial, rollback and restart recovery. This is distinct from storage WAL recovery and from a queue with acknowledgement slots.</p>
 </article>
 <article><h3>Goals and boundaries</h3>
-<p>Build from real capture needs, declaring ordering, loss/duplication, acknowledgement, retention and security boundaries. Business transactions are not automatically atomic across domains.</p>
+<p>The sample has four lifetime event positions per scope; new events are rejected when full. It is not an unlimited log. Continuous collection, retention, batching, backpressure, distributed pipelines and cross-Store atomicity remain goals.</p>
 </article>
 </div>
 </section>
-<section><h2>Target example (illustration, not runnable)</h2>
-<pre><code>source emits events 1,2,3
-destination acknowledges 1
-restart uses checkpoint 1
-replay remaining events according to declared policy</code></pre>
-<p>Future acceptance must verify integrity, retention, retry, duplication, backpressure, batching and recovery.</p>
+<section><h2>Candidate behavior (state illustration, not a public API)</h2>
+<pre><code>reserve stock → inventory change + event 1 commit together
+reader A from 0 → event 1
+reader B from 0 → same event 1
+retry identical request → no new event
+restart → independent replay remains possible</code></pre>
+<p>Reading does not consume the business log. Replay checks current inventory against initial units and event history; this is not an independent log collection product.</p>
 </section>
 <section><h2>Measurements and limitations</h2>
-<p>No log-stream throughput, end-to-end latency or competitor benchmark yet.</p>
-<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Read the public design and acceptance notes</a></p>
+<p>Single-Store atomicity, integrity, order, restart and duplicates have been exercised. No unverified log-throughput, end-to-end latency or competitor comparison.</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Read the public architecture objectives</a></p>
 </section>
 <div class="cap-nav" aria-label="Other capabilities"><a href="persistence.html">Bina Persistence</a><a href="transactions.html">Bina Transactions</a><a href="query.html">Bina Queries</a><a href="cache.html">Bina Caching</a><a href="search.html">Bina Search</a><a href="queues.html">Bina Message Queues</a><a href="calls.html">Bina Internal Service Calls</a><a href="optimization.html">Bina Optimization Units</a></div>
 <footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">Roadmap</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Architecture objectives</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">License</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.md">Twenty questions with Beibei</a></footer>

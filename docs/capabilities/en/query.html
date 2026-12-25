@@ -7,7 +7,7 @@
 <p class="breadcrumbs"><a href="index.html">Bina Capabilities</a> / Bina Queries</p>
 <span class="badge public">Runnable public source</span><p class="eyebrow">Evidence snapshot · 2026-12-25</p>
 <h1>Bina Queries</h1>
-<p class="lede">Query relational and document-style information through shared semantics.</p>
+<p class="lede">Query authorized relationships, objects and fields; develop document-style access as needed.</p>
 <section><h2>The problem</h2>
 <p>Related objects are often copied across tables, JSON documents, ORM types and query objects. The goal is to query one semantic fact rather than manually synchronize representations.</p>
 </section>
@@ -23,7 +23,7 @@ Query: Product tea · status available</code></pre>
 <p>Public main&#x27;s checked reference host supports authorized name and field access. The actual Bina read/update/read fixture below needs its test host&#x27;s authorized graph; it is not a standalone script.</p>
 </article>
 <article><h3>Unpublished local candidate</h3>
-<p>The local shop uses scoped refs.count/select for authorized product-to-available-stock queries and compares results with the original path.</p>
+<p>Local candidates verify authorized product-to-available-inventory queries against a scan, dynamic exact short keywords, independently bounded prefix/substring input, scope, content updates and restart. One shop joins keywords with actual available inventory on the same graph; sold-out items remain in the catalog. Not a general SQL engine, document database or complete query planner.</p>
 </article>
 <article><h3>Goals and boundaries</h3>
 <p>Relational tables, MongoDB-style document access, query planning and indexing remain demand-driven goals. SQL/database wire compatibility, arbitrary scale and arbitrary graph-query performance are not promised.</p>
@@ -52,8 +52,8 @@ cargo test --locked -p binary-grammar-exp --test typed_reference_io names_do_not
 <p>The test executes this file, checks returned identity and scoped access, and rejects unauthorized access. It is not SQL or a general document-query service.</p>
 </section>
 <section><h2>Measurements and limitations</h2>
-<p>These tests establish authorized query behavior. See Caching and Optimizations for measured inventory-query experiments.</p>
-<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/REFERENCES.md">Read the public design and acceptance notes</a></p>
+<p>These tests establish authorized query behavior. See Caching and Optimizations for bounded local inventory-query evidence, not a general performance claim.</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/REFERENCES.md">Read the public technical documentation</a></p>
 </section>
 <div class="cap-nav" aria-label="Other capabilities"><a href="persistence.html">Bina Persistence</a><a href="transactions.html">Bina Transactions</a><a href="cache.html">Bina Caching</a><a href="search.html">Bina Search</a><a href="queues.html">Bina Message Queues</a><a href="logs.html">Bina Log Streams</a><a href="calls.html">Bina Internal Service Calls</a><a href="optimization.html">Bina Optimization Units</a></div>
 <footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">Roadmap</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Architecture objectives</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">License</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.md">Twenty questions with Beibei</a></footer>

@@ -23,7 +23,7 @@ checked program network → persisted store → reopen</code></pre>
 <p>公开 main 支持将受检程序保存成图、重开执行与从图生成本机程序；有受控引用、事务写入及记录级 WAL 恢复的验证片段。</p>
 </article>
 <article><h3>未公开本地候选</h3>
-<p>本地商城候选已验证真实订单、库存的引用及原子提交、重启恢复；不代表公开版已经交付完整对象数据库。</p>
+<p>未公开本地商城候选已验证订单/库存真实引用、原子提交和恢复，也验证了动态 UTF-8 精确身份、分段组合及有界 256 字节整文本的一次原子持久化。重复文本复用身份，顺序、授权、回滚与重启已实测；256 字节是试验上限，不是任意长通用文本结构或完整对象数据库。</p>
 </article>
 <article><h3>目标及边界</h3>
 <p>目标是可版本迁移的对象/关系存储、嵌入式或独立数据服务、备份恢复与可测性能。尚不承诺生产数据库、完整 schema 迁移、HA 或通用吞吐量。</p>
@@ -42,7 +42,7 @@ target/debug/bina build &quot;$D/graph&quot; &quot;$D/demo&quot;
 </section>
 <section><h2>实测与限制</h2>
 <p>此示例验证恢复与行为一致；未在这里做数据库吞吐跑分。</p>
-<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/PERSISTENCE.md">查看已公开设计与验收说明</a></p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/PERSISTENCE.md">查看已公开技术文档</a></p>
 </section>
 <div class="cap-nav" aria-label="其他能力"><a href="transactions.html">Bina 事务</a><a href="query.html">Bina 查询</a><a href="cache.html">Bina 缓存</a><a href="search.html">Bina 搜索</a><a href="queues.html">Bina 消息队列</a><a href="logs.html">Bina 日志流</a><a href="calls.html">Bina 内部服务调用</a><a href="optimization.html">Bina 优化单元</a></div>
 <footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">路线图</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">架构开发目标</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">许可证</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.zh-CN.md">贝贝与 Bina 的二十问</a></footer>

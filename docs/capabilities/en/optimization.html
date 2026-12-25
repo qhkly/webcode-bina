@@ -24,7 +24,7 @@ missing/stale/revoked → safe fallback</code></pre>
 <p>Public main documents the development goals, not a released general BOU/.bopt management or loading API.</p>
 </article>
 <article><h3>Unpublished local candidate</h3>
-<p>The local candidate tested stable registration/version, scoped dependencies, withdrawal/restoration and a complete local .bopt sample of about 452,641–452,645 bytes (uncompressed, including a payload about 451,728 bytes). Load-only and compile-enabled modes are separated.</p>
+<p>Local candidates verify stable registration/version, scoped dependencies, withdrawal/recovery, real local compiled-artifact cache reuse across restart, safe rejection and fallback. Load-only use is separate from permitted recompilation. This artifact cache is distinct from the shop business-data cache; neither is authoritative.</p>
 </article>
 <article><h3>Goals and boundaries</h3>
 <p>This is a bounded local process-isolated candidate, not public completion of general automatic promotion, cross-machine distribution, all target ABIs, arbitrary in-process code loading or native whole-application hot swapping.</p>
@@ -40,8 +40,8 @@ withdraw or invalidate → ordinary checked path</code></pre>
 <p>The local shop candidate verified compiled-cache reuse across restart, empty-PATH load-only execution and safe rejection/fallback. Arbitrary native whole-application hot replacement is not promised.</p>
 </section>
 <section><h2>Measurements and limitations</h2>
-<p>Earlier Mac ARM64 custom maximum-inventory query, 100-unit sample, warm median: resident interpretation 1.3816 ms vs native-hot 0.7944 ms (~42.5% lower). First activation cost about 474 ms, requiring roughly 808 repeated max queries to amortize. Simple queries did not always improve. This is a particular child-process experiment, not overall Bina performance or a .bopt workload guarantee.</p>
-<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Read the public design and acceptance notes</a></p>
+<p>Local candidates showed benefit on some compute-heavier repeated queries, but simple or infrequent calls may not repay compilation and process-communication costs. Verify net benefit on real workloads before activation; no whole-Bina performance or .bopt payload guarantee.</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Read the public architecture objectives</a></p>
 </section>
 <div class="cap-nav" aria-label="Other capabilities"><a href="persistence.html">Bina Persistence</a><a href="transactions.html">Bina Transactions</a><a href="query.html">Bina Queries</a><a href="cache.html">Bina Caching</a><a href="search.html">Bina Search</a><a href="queues.html">Bina Message Queues</a><a href="logs.html">Bina Log Streams</a><a href="calls.html">Bina Internal Service Calls</a></div>
 <footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">Roadmap</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Architecture objectives</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">License</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.md">Twenty questions with Beibei</a></footer>

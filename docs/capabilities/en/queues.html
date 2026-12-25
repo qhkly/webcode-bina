@@ -5,9 +5,9 @@
 <body><main>
 <nav aria-label="Main navigation"><strong>WebCode Bina</strong><a href="../../index.html">Home (Chinese)</a><a href="index.html">Capabilities</a><a href="../queues.html">简体中文</a><a href="https://github.com/qhkly/webcode-bina">GitHub</a></nav>
 <p class="breadcrumbs"><a href="index.html">Bina Capabilities</a> / Bina Message Queues</p>
-<span class="badge goal">Development goal</span><p class="eyebrow">Evidence snapshot · 2026-12-25</p>
+<span class="badge candidate">Local candidate verified</span><p class="eyebrow">Evidence snapshot · 2026-12-25</p>
 <h1>Bina Message Queues</h1>
-<p class="lede">Organize messages, order, delivery and acknowledgement as relationships.</p>
+<p class="lede">Organize messages, ordering, delivery and acknowledgement as relationships.</p>
 <section><h2>The problem</h2>
 <p>Producer and consumer processes have different lifecycles. A reliable queue needs message identity, ordering, delivery state, duplicate handling and recovery, not just an in-memory list.</p>
 </section>
@@ -24,23 +24,24 @@ Consumer A → acknowledged position</code></pre>
 <p>Public main has no Kafka-style durable message service or consumer protocol.</p>
 </article>
 <article><h3>Unpublished local candidate</h3>
-<p>The candidate has tested ordinary in-memory FIFO operations (enqueue 10,20; dequeue 10 first), but not a durable stream with delivery, partitions or consumer-recovery guarantees.</p>
+<p>An unpublished candidate verifies a single-Store durable queue: immutable messages and mutable pending-ack slots are separate; ordered publish/read/ack, idempotent retries, independent process contention, rollback, authorization denial and restart recovery are tested.</p>
 </article>
 <article><h3>Goals and boundaries</h3>
-<p>Verify actual delivery and recovery first, then add consumers, retention, partitions and independent deployment when justified. No automatic exactly-once or cross-store atomicity promise.</p>
+<p>The sample has one logical consumer and eight lifetime message slots. It is not a distributed messaging system. Multiple consumers, partitioning, dynamic retention, cross-Store atomicity and automatic exactly-once are not promised; develop as real needs emerge.</p>
 </article>
 </div>
 </section>
-<section><h2>Target example (illustration, not runnable)</h2>
-<pre><code>publish M1, then M2
-consumer receives M1
-commit acknowledgement of M1
-restart consumer → continue according to declared delivery policy</code></pre>
-<p>Redelivery, duplicates, ordering and crash recovery require explicit contracts; acknowledgement is not automatically a business transaction.</p>
+<section><h2>Candidate behavior (state illustration, not a public API)</h2>
+<pre><code>publish M1, M2 → durable messages
+read M1 → pending acknowledgement
+ack M1 → next M2
+retry identical publish → no duplicate message
+restart → recover pending state</code></pre>
+<p>The sample uses an explicit bounded durable layout and one Store commit; acknowledgement is not a cross-system business transaction. No public service command is offered.</p>
 </section>
 <section><h2>Measurements and limitations</h2>
-<p>No reliable message throughput or latency numbers. In-memory collection speed is not durable broker performance.</p>
-<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Read the public design and acceptance notes</a></p>
+<p>Function, contention, rollback and recovery were exercised. There is no general throughput, latency or Kafka performance claim. In-memory FIFO speed does not represent a durable messaging service.</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Read the public architecture objectives</a></p>
 </section>
 <div class="cap-nav" aria-label="Other capabilities"><a href="persistence.html">Bina Persistence</a><a href="transactions.html">Bina Transactions</a><a href="query.html">Bina Queries</a><a href="cache.html">Bina Caching</a><a href="search.html">Bina Search</a><a href="logs.html">Bina Log Streams</a><a href="calls.html">Bina Internal Service Calls</a><a href="optimization.html">Bina Optimization Units</a></div>
 <footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">Roadmap</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Architecture objectives</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">License</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.md">Twenty questions with Beibei</a></footer>

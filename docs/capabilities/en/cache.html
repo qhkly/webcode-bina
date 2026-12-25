@@ -7,7 +7,7 @@
 <p class="breadcrumbs"><a href="index.html">Bina Capabilities</a> / Bina Caching</p>
 <span class="badge candidate">Local candidate verified</span><p class="eyebrow">Evidence snapshot · 2026-12-25</p>
 <h1>Bina Caching</h1>
-<p class="lede">Speed up repeated access without turning the cache into truth.</p>
+<p class="lede">Reuse derived results without making cache the source of truth.</p>
 <section><h2>The problem</h2>
 <p>Repeated scans waste CPU; a cache that outlives business updates can return stale values.</p>
 </section>
@@ -24,24 +24,24 @@ commit inventory change → update or invalidate</code></pre>
 <p>The public repository has no general Redis-style cache service or released cache API. This page does not invent runnable public-main cache commands.</p>
 </article>
 <article><h3>Unpublished local candidate</h3>
-<p>The local shop verified a Bina-defined open-addressed HashMap with per-product linked inventory, resident memory, incremental updates, version/authorization checks, rollback and restart; it is not a general Redis replacement.</p>
+<p>Unpublished candidates have verified both a resident inventory index and a separate derived business-result cache: hits, misses, explicit clearing, invalidation on source-version changes, rollback and recomputation after restart. Shop reservation and cache invalidation use the same business graph, not a separate authoritative cache database.</p>
 </article>
 <article><h3>Goals and boundaries</h3>
-<p>Capacity, lifecycle, invalidation, failure recovery and performance testing grow from actual needs. Cache state is not authoritative or a durable database.</p>
+<p>Cache state remains disposable. Capacity, lifecycle, invalidation granularity and actual benefit grow with real needs. This is not a general Redis replacement, a shared cross-process cache or a TTL promise.</p>
 </article>
 </div>
 </section>
-<section><h2>Candidate behavior (state sketch, not public API)</h2>
-<pre><code>init:    tea available = 2
-reserve: tea req-a → created
-read:    tea available = 1
-retry:   tea req-a → already-created
-read:    tea available = 1</code></pre>
-<p>Change the layout without changing the business result. No public general-purpose caching tutorial yet.</p>
+<section><h2>Candidate behavior (state illustration, not a public API)</h2>
+<pre><code>read stock total → 5 (first computation)
+read again → 5 (cache hit)
+reserve one unit → same transaction commits
+read again → 4 (recomputed after invalidation)
+restart → empty cache; recompute 4 from graph</code></pre>
+<p>This is observed behavior of an unpublished candidate. Clear the derived cache without changing the authoritative persisted graph.</p>
 </section>
 <section><h2>Measurements and limitations</h2>
-<p>Local Mac ARM64, 100 inventory units for one product, same-candidate scan comparison: about 37 repeated reads to repay index construction, or about 121 reads for a 100:1 read/write mix. This is a workload-specific break-even point, not a universal threshold or a Redis benchmark.</p>
-<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Read the public design and acceptance notes</a></p>
+<p>The resident index has workload-dependent construction and invalidation costs. A small business-aggregate cache comparison did not show a reliably material speed advantage. Measure actual workloads; there is no general performance guarantee.</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Read the public architecture objectives</a></p>
 </section>
 <div class="cap-nav" aria-label="Other capabilities"><a href="persistence.html">Bina Persistence</a><a href="transactions.html">Bina Transactions</a><a href="query.html">Bina Queries</a><a href="search.html">Bina Search</a><a href="queues.html">Bina Message Queues</a><a href="logs.html">Bina Log Streams</a><a href="calls.html">Bina Internal Service Calls</a><a href="optimization.html">Bina Optimization Units</a></div>
 <footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">Roadmap</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Architecture objectives</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">License</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.md">Twenty questions with Beibei</a></footer>

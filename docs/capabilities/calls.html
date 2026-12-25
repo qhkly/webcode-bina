@@ -25,7 +25,7 @@ Principal → permitted Method</code></pre>
 <p>公开 main 仅公开架构开发目标；没有已发布的 production Bina 服务协议或公网 API。</p>
 </article>
 <article><h3>未公开本地候选</h3>
-<p>本地候选已验证独立数据进程、本机 IPC/回环 HTTP、网络派生的已授权方法发现、版本钉住、旧兼容调用、撤权及重启。另有显式隔离版本化组合命令试验与持久回执；断开响应再查询真实提交结果，而非盲目重复写。</p>
+<p>本地候选验证独立数据进程、IPC/回环 HTTP、图派生的授权方法发现、版本绑定、撤权及重启；隔离组合命令试验有持久回执，丢响应后按原请求查询。另有显式授权的 15 字节 UTF-8 精确文本只读契约，独立客户端动态发现并查询原商品及库存。商城浏览器关闭释放 Store 后由原生只读服务接续读取同一数据，再关闭服务回到浏览器；不是两个进程同时共享写入。</p>
 </article>
 <article><h3>目标及边界</h3>
 <p>普通服务仍先只读。命令试验非开放远程写、无公网监听、生产 TLS/多身份 ACL/通用二进制网络协议未交付。外部 gRPC/REST 按需从原生语义派生；默认同进程，独立存活/权限隔离或实测收益才拆，原子操作留在同一权威事务。</p>
@@ -41,8 +41,8 @@ revoke orders → old orders call denied</code></pre>
 <p>这是本地候选已验的行为，不是可直接发送到公开服务的命令。</p>
 </section>
 <section><h2>实测与限制</h2>
-<p>真实进程试验验证结果、版本、拒绝、恢复和幂等；未给生产远程 p95/QPS 保证。</p>
-<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">查看已公开设计与验收说明</a></p>
+<p>真实本机进程验收了版本、拒绝、恢复、幂等、显式短文本和同 Store 顺序接续；不公开未获授权的实现、测试地址或性能指标，不承诺生产 QPS、TLS 或跨机网络。</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">查看已公开架构设计目标</a></p>
 </section>
 <div class="cap-nav" aria-label="其他能力"><a href="persistence.html">Bina 持久化</a><a href="transactions.html">Bina 事务</a><a href="query.html">Bina 查询</a><a href="cache.html">Bina 缓存</a><a href="search.html">Bina 搜索</a><a href="queues.html">Bina 消息队列</a><a href="logs.html">Bina 日志流</a><a href="optimization.html">Bina 优化单元</a></div>
 <footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">路线图</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">架构开发目标</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">许可证</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.zh-CN.md">贝贝与 Bina 的二十问</a></footer>

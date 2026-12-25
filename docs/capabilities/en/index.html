@@ -17,19 +17,19 @@
 <p>A business operation succeeds completely or does not commit.</p>
 <a href="transactions.html">Capability details →</a></article>
 <article><span class="badge public">Runnable public source</span><h2 style="margin:0 0 8px;font-size:1.23rem"><a href="query.html">Bina Queries</a></h2>
-<p>Query relational and document-style information through shared semantics.</p>
+<p>Query authorized relationships, objects and fields; develop document-style access as needed.</p>
 <a href="query.html">Capability details →</a></article>
 <article><span class="badge candidate">Local candidate verified</span><h2 style="margin:0 0 8px;font-size:1.23rem"><a href="cache.html">Bina Caching</a></h2>
-<p>Speed up repeated access without turning the cache into truth.</p>
+<p>Reuse derived results without making cache the source of truth.</p>
 <a href="cache.html">Capability details →</a></article>
-<article><span class="badge goal">Development goal</span><h2 style="margin:0 0 8px;font-size:1.23rem"><a href="search.html">Bina Search</a></h2>
-<p>Derive a verifiable full-text index from relationships.</p>
+<article><span class="badge candidate">Local candidate verified</span><h2 style="margin:0 0 8px;font-size:1.23rem"><a href="search.html">Bina Search</a></h2>
+<p>Query exact keywords and UTF-8 prefixes/substrings from relationships; develop full-text indexing as needed.</p>
 <a href="search.html">Capability details →</a></article>
-<article><span class="badge goal">Development goal</span><h2 style="margin:0 0 8px;font-size:1.23rem"><a href="queues.html">Bina Message Queues</a></h2>
-<p>Organize messages, order, delivery and acknowledgement as relationships.</p>
+<article><span class="badge candidate">Local candidate verified</span><h2 style="margin:0 0 8px;font-size:1.23rem"><a href="queues.html">Bina Message Queues</a></h2>
+<p>Organize messages, ordering, delivery and acknowledgement as relationships.</p>
 <a href="queues.html">Capability details →</a></article>
-<article><span class="badge goal">Development goal</span><h2 style="margin:0 0 8px;font-size:1.23rem"><a href="logs.html">Bina Log Streams</a></h2>
-<p>Transport and replay auditable events in a controlled order.</p>
+<article><span class="badge candidate">Local candidate verified</span><h2 style="margin:0 0 8px;font-size:1.23rem"><a href="logs.html">Bina Log Streams</a></h2>
+<p>Persist ordered business events and allow independent readers to replay them.</p>
 <a href="logs.html">Capability details →</a></article>
 <article><span class="badge candidate">Local candidate verified</span><h2 style="margin:0 0 8px;font-size:1.23rem"><a href="calls.html">Bina Internal Service Calls</a></h2>
 <p>One network defines services, methods, types, versions and authorization.</p>
@@ -38,6 +38,7 @@
 <p>Grow efficient layouts from patterns, verify them and withdraw them independently.</p>
 <a href="optimization.html">Capability details →</a></article>
 </div>
+<section><h2>One-Store shop demonstration (unpublished candidate)</h2><p>A real local browser enters keywords, finds available products, reserves inventory and displays cache and events. After the browser adapter stops, an independent native read client discovers the search contract and reads the same persisted data, then stops and hands the Store back to the browser. Sequential handoff, not concurrent shared writes. No public download or online demo; not a production shop.</p></section>
 <section><h2>One core, deployment by evidence</h2>
 <p>Default to a modular single process or embedded engine. Split only for independent survival, authority isolation or measured resource/scaling gains; atomic operations stay within one transaction domain. The network defines the internal call contract and external protocols are derived only as needed.</p>
 </section>

@@ -107,3 +107,8 @@ remains opt-in; production remote write support is not part of this work.
 If this typed bridge cannot preserve the current prepared target and
 transaction invariants without a broad permission change, stop and
 redesign the narrow value-target boundary first.
+
+Final candidate regression after value domain `deb57bc`: Rust workspace
+exit 0 (**346 passed, 0 failed, 9 ignored**); Node agent cold-bundle
+check exit 0, 1/1. The added ignored subprocess worker ran separately
+inside the passing concurrency test.

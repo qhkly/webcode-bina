@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bina 能力总览 | WebCode Bina</title><link rel="stylesheet" href="capabilities.css"></head>
+<body><main>
+<nav aria-label="主导航"><strong>WebCode Bina</strong><a href="../index.html">中文首页</a><a href="index.html">能力总览</a><a href="en/index.html">English</a><a href="https://github.com/qhkly/webcode-bina">GitHub</a></nav>
+<p class="eyebrow">同一语义网络 · 按需求逐步演进</p>
+<p class="eyebrow">证据快照 · 2026-12-25</p>
+<h1>Bina 能力总览</h1>
+<p class="lede">Bina 不是多个独立产品。数据、行为、存储布局和服务契约都围绕同一个二元关系语义组织。每项能力单独说明实际问题、实现方式、可运行证据及边界。</p>
+<div class="note"><strong>状态说明</strong><p>“公开代码可运行”指 GitHub main 已有的可运行片段，不代表稳定产品。“本地候选已验”指未公开候选验证，不是可下载功能。“研发目标”没有已验收的完整实现。候选证据与数字注明适用范围；页面没有生产服务入口。</p>
+</div>
+<div class="grid"><article><span class="badge public">公开代码可运行</span><h2 style="margin:0 0 8px;font-size:1.23rem"><a href="persistence.html">Bina 持久化</a></h2>
+<p>程序、数据与身份，不因进程退出而消失。</p>
+<a href="persistence.html">查看能力详情 →</a></article>
+<article><span class="badge public">公开代码可运行</span><h2 style="margin:0 0 8px;font-size:1.23rem"><a href="transactions.html">Bina 事务</a></h2>
+<p>一项业务全部成功，或完全不提交。</p>
+<a href="transactions.html">查看能力详情 →</a></article>
+<article><span class="badge public">公开代码可运行</span><h2 style="margin:0 0 8px;font-size:1.23rem"><a href="query.html">Bina 查询</a></h2>
+<p>直接理解关系型与文档式信息的语义。</p>
+<a href="query.html">查看能力详情 →</a></article>
+<article><span class="badge candidate">本地候选已验</span><h2 style="margin:0 0 8px;font-size:1.23rem"><a href="cache.html">Bina 缓存</a></h2>
+<p>重复访问变快，却不让缓存成为真相。</p>
+<a href="cache.html">查看能力详情 →</a></article>
+<article><span class="badge goal">研发目标</span><h2 style="margin:0 0 8px;font-size:1.23rem"><a href="search.html">Bina 搜索</a></h2>
+<p>从关系中派生可验证的全文索引。</p>
+<a href="search.html">查看能力详情 →</a></article>
+<article><span class="badge goal">研发目标</span><h2 style="margin:0 0 8px;font-size:1.23rem"><a href="queues.html">Bina 消息队列</a></h2>
+<p>把消息、顺序、交付和确认组织为关系。</p>
+<a href="queues.html">查看能力详情 →</a></article>
+<article><span class="badge goal">研发目标</span><h2 style="margin:0 0 8px;font-size:1.23rem"><a href="logs.html">Bina 日志流</a></h2>
+<p>让可审计事件按顺序、安全地传输与重放。</p>
+<a href="logs.html">查看能力详情 →</a></article>
+<article><span class="badge candidate">本地候选已验</span><h2 style="margin:0 0 8px;font-size:1.23rem"><a href="calls.html">Bina 内部服务调用</a></h2>
+<p>同一网络定义服务、方法、类型、版本与权限。</p>
+<a href="calls.html">查看能力详情 →</a></article>
+<article><span class="badge candidate">本地候选已验</span><h2 style="margin:0 0 8px;font-size:1.23rem"><a href="optimization.html">Bina 优化单元</a></h2>
+<p>让高效结构随网络规律生长、独立验证及撤回。</p>
+<a href="optimization.html">查看能力详情 →</a></article>
+</div>
+<section><h2>一个核心，部署可选择</h2>
+<p>默认模块化同进程或嵌入式。只有独立生存、权限隔离或实测资源/扩缩容收益才拆分；必须原子的操作留在同一事务域。内部调用规范由二元网络定义，外部协议按需派生。</p>
+</section>
+<footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">路线图</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">架构开发目标</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">许可证</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.zh-CN.md">贝贝与 Bina 的二十问</a></footer>
+</main></body></html>

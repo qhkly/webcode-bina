@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bina 缓存 | WebCode Bina</title><link rel="stylesheet" href="capabilities.css"></head>
+<body><main>
+<nav aria-label="主导航"><strong>WebCode Bina</strong><a href="../index.html">中文首页</a><a href="index.html">能力总览</a><a href="en/cache.html">English</a><a href="https://github.com/qhkly/webcode-bina">GitHub</a></nav>
+<p class="breadcrumbs"><a href="index.html">Bina 能力总览</a> / Bina 缓存</p>
+<span class="badge candidate">本地候选已验</span><p class="eyebrow">证据快照 · 2026-12-25</p>
+<h1>Bina 缓存</h1>
+<p class="lede">重复访问变快，却不让缓存成为真相。</p>
+<section><h2>解决什么问题</h2>
+<p>重复扫描同一批关系会浪费 CPU；缓存如果不随业务变化失效，会读到旧的数据。</p>
+</section>
+<section><h2>如何用二元语义定义</h2>
+<p>业务事实由持久二元关系定义；缓存只是按稳定身份、作用域、版本派生出的访问布局。热操作按真实频次生成可复用结构，更新/失效必须保持原查询语义。</p>
+</section>
+<pre><code>设计示意（不是可执行接口）
+Product → StockUnit relations  [authority]
+       ↓ derive with revision + scope
+Product → available list/index [discardable]
+commit inventory change → update or invalidate</code></pre>
+<section><h2>实现状态：明确区分三层</h2>
+<div class="status-list"><article><h3>公开 main</h3>
+<p>公开仓库没有通用 Redis 式缓存服务或已发布的 cache API；本页不提供假装可在 public main 执行的缓存命令。</p>
+</article>
+<article><h3>未公开本地候选</h3>
+<p>候选商城已验证 Bina 自己实现的开放寻址 HashMap 与按商品库存链，驻留内存、增量更新、权限版本检查、回滚与重启；不是通用 Redis 替代品。</p>
+</article>
+<article><h3>目标及边界</h3>
+<p>未来按真实需求实现有界容量、可预测生命周期、失效、故障恢复与性能测试；明确缓存非权威、非持久数据库。</p>
+</article>
+</div>
+</section>
+<section><h2>候选行为示例（状态示意，不是公开 API）</h2>
+<pre><code>init:    tea available = 2
+reserve: tea req-a → created
+read:    tea available = 1
+retry:   tea req-a → already-created
+read:    tea available = 1</code></pre>
+<p>为同一业务事实更换布局，不改变结果。没有公开的通用缓存教程。</p>
+</section>
+<section><h2>实测与限制</h2>
+<p>本地 Mac ARM64，100 个同商品库存单元、同一候选原始扫描对照：纯读取约重复 37 次才抵消建索引成本，有 100:1 读写时约 121 次。这是特定试验临界点，不是所有查询阈值或 Redis 性能对比。</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">查看已公开设计与验收说明</a></p>
+</section>
+<div class="cap-nav" aria-label="其他能力"><a href="persistence.html">Bina 持久化</a><a href="transactions.html">Bina 事务</a><a href="query.html">Bina 查询</a><a href="search.html">Bina 搜索</a><a href="queues.html">Bina 消息队列</a><a href="logs.html">Bina 日志流</a><a href="calls.html">Bina 内部服务调用</a><a href="optimization.html">Bina 优化单元</a></div>
+<footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">路线图</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">架构开发目标</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">许可证</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.zh-CN.md">贝贝与 Bina 的二十问</a></footer>
+</main></body></html>

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bina Persistence | WebCode Bina</title><link rel="stylesheet" href="../capabilities.css"></head>
+<body><main>
+<nav aria-label="Main navigation"><strong>WebCode Bina</strong><a href="../../index.html">Home (Chinese)</a><a href="index.html">Capabilities</a><a href="../persistence.html">简体中文</a><a href="https://github.com/qhkly/webcode-bina">GitHub</a></nav>
+<p class="breadcrumbs"><a href="index.html">Bina Capabilities</a> / Bina Persistence</p>
+<span class="badge public">Runnable public source</span><p class="eyebrow">Evidence snapshot · 2026-12-25</p>
+<h1>Bina Persistence</h1>
+<p class="lede">Programs, data and identity survive process exit.</p>
+<section><h2>The problem</h2>
+<p>Applications often maintain objects and database mappings separately. Bina explores making the semantic network itself the persistent foundation for programs and data.</p>
+</section>
+<section><h2>How binary relations define it</h2>
+<p>A node has stable identity; types, properties, values, functions and references are organized as directed binary relations. Commit and recovery preserve these relationships. Program networks and business data can have separate access and lifecycle rules.</p>
+</section>
+<pre><code>Relationship illustration (not Bina source)
+Order #1 → amount → 200
+Order #1 → state → open
+checked program network → persisted store → reopen</code></pre>
+<section><h2>Implementation status: three explicit levels</h2>
+<div class="status-list"><article><h3>Public main</h3>
+<p>Public main can save checked programs as graphs, reopen and execute them, and build a native program directly from a graph. It has tested slices of controlled references, transactional writes and record-level WAL recovery.</p>
+</article>
+<article><h3>Unpublished local candidate</h3>
+<p>A local shop candidate has verified real order/inventory references, atomic commits and recovery. That does not make public main a complete object database.</p>
+</article>
+<article><h3>Goals and boundaries</h3>
+<p>Versioned object/relationship migrations, embedded or separate data deployment, backup/restore and measured performance are goals. Production databases, complete schema migration, HA and generalized throughput are not promised.</p>
+</article>
+</div>
+</section>
+<section><h2>Public source: persist a graph, then run it</h2>
+<p>Run from the public GitHub repository root; a Rust toolchain is needed.</p>
+<pre><code>cargo build --locked -p binary-grammar-exp --bin bina
+D=$(mktemp -d)
+target/debug/bina store examples/binary-programming/condition.bina &quot;$D/graph&quot;
+target/debug/bina run &quot;$D/graph&quot;
+target/debug/bina build &quot;$D/graph&quot; &quot;$D/demo&quot;
+&quot;$D/demo&quot;</code></pre>
+<p>Both reopened execution and the compiled program print 42. Build requires the current platform Rust toolchain; executing the built program does not require rustc. Use fresh paths.</p>
+</section>
+<section><h2>Measurements and limitations</h2>
+<p>This example verifies recovery and behavior, not database throughput.</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/PERSISTENCE.md">Read the public design and acceptance notes</a></p>
+</section>
+<div class="cap-nav" aria-label="Other capabilities"><a href="transactions.html">Bina Transactions</a><a href="query.html">Bina Queries</a><a href="cache.html">Bina Caching</a><a href="search.html">Bina Search</a><a href="queues.html">Bina Message Queues</a><a href="logs.html">Bina Log Streams</a><a href="calls.html">Bina Internal Service Calls</a><a href="optimization.html">Bina Optimization Units</a></div>
+<footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">Roadmap</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Architecture objectives</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">License</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.md">Twenty questions with Beibei</a></footer>
+</main></body></html>

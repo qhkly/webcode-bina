@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bina Optimization Units | WebCode Bina</title><link rel="stylesheet" href="../capabilities.css"></head>
+<body><main>
+<nav aria-label="Main navigation"><strong>WebCode Bina</strong><a href="../../index.html">Home (Chinese)</a><a href="index.html">Capabilities</a><a href="../optimization.html">简体中文</a><a href="https://github.com/qhkly/webcode-bina">GitHub</a></nav>
+<p class="breadcrumbs"><a href="index.html">Bina Capabilities</a> / Bina Optimization Units</p>
+<span class="badge candidate">Local candidate verified</span><p class="eyebrow">Evidence snapshot · 2026-12-25</p>
+<h1>Bina Optimization Units</h1>
+<p class="lede">Grow efficient layouts from patterns, verify them and withdraw them independently.</p>
+<section><h2>The problem</h2>
+<p>Programs should not hard-code every useful index or hot layout into the host, nor should compiled caches replace authoritative business facts.</p>
+</section>
+<section><h2>How binary relations define it</h2>
+<p>A BOU is a stable object in the network linked to its definition version, scope, dependencies, security and validation evidence. A .bopt is a discardable verified local compiled artifact. Updates preserve original relationship semantics; failure must fall back safely.</p>
+</section>
+<pre><code>Design sketch (not source code)
+BOU → stable scope / dependency
+BOU → active verified version
+version → trusted compiled artifact (.bopt)
+missing/stale/revoked → safe fallback</code></pre>
+<section><h2>Implementation status: three explicit levels</h2>
+<div class="status-list"><article><h3>Public main</h3>
+<p>Public main documents the development goals, not a released general BOU/.bopt management or loading API.</p>
+</article>
+<article><h3>Unpublished local candidate</h3>
+<p>The local candidate tested stable registration/version, scoped dependencies, withdrawal/restoration and a complete local .bopt sample of about 452,641–452,645 bytes (uncompressed, including a payload about 451,728 bytes). Load-only and compile-enabled modes are separated.</p>
+</article>
+<article><h3>Goals and boundaries</h3>
+<p>This is a bounded local process-isolated candidate, not public completion of general automatic promotion, cross-machine distribution, all target ABIs, arbitrary in-process code loading or native whole-application hot swapping.</p>
+</article>
+</div>
+</section>
+<section><h2>Verified candidate behavior (not public CLI commands)</h2>
+<pre><code>register stock BOU v1
+compile and validate scoped worker
+restart with empty PATH, load-only
+verify same version and payload → use artifact
+withdraw or invalidate → ordinary checked path</code></pre>
+<p>The local shop candidate verified compiled-cache reuse across restart, empty-PATH load-only execution and safe rejection/fallback. Arbitrary native whole-application hot replacement is not promised.</p>
+</section>
+<section><h2>Measurements and limitations</h2>
+<p>Earlier Mac ARM64 custom maximum-inventory query, 100-unit sample, warm median: resident interpretation 1.3816 ms vs native-hot 0.7944 ms (~42.5% lower). First activation cost about 474 ms, requiring roughly 808 repeated max queries to amortize. Simple queries did not always improve. This is a particular child-process experiment, not overall Bina performance or a .bopt workload guarantee.</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Read the public design and acceptance notes</a></p>
+</section>
+<div class="cap-nav" aria-label="Other capabilities"><a href="persistence.html">Bina Persistence</a><a href="transactions.html">Bina Transactions</a><a href="query.html">Bina Queries</a><a href="cache.html">Bina Caching</a><a href="search.html">Bina Search</a><a href="queues.html">Bina Message Queues</a><a href="logs.html">Bina Log Streams</a><a href="calls.html">Bina Internal Service Calls</a></div>
+<footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">Roadmap</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Architecture objectives</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">License</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.md">Twenty questions with Beibei</a></footer>
+</main></body></html>

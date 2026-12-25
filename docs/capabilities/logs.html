@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bina 日志流 | WebCode Bina</title><link rel="stylesheet" href="capabilities.css"></head>
+<body><main>
+<nav aria-label="主导航"><strong>WebCode Bina</strong><a href="../index.html">中文首页</a><a href="index.html">能力总览</a><a href="en/logs.html">English</a><a href="https://github.com/qhkly/webcode-bina">GitHub</a></nav>
+<p class="breadcrumbs"><a href="index.html">Bina 能力总览</a> / Bina 日志流</p>
+<span class="badge goal">研发目标</span><p class="eyebrow">证据快照 · 2026-12-25</p>
+<h1>Bina 日志流</h1>
+<p class="lede">让可审计事件按顺序、安全地传输与重放。</p>
+<section><h2>解决什么问题</h2>
+<p>不同组件的日志要能够按身份、来源、时间与进度追踪，同时避免一次故障造成数据丢失或不明确的重复。</p>
+</section>
+<section><h2>如何用二元语义定义</h2>
+<p>事件、来源、顺序、负载、传输进度与确认都由关系组织；派生索引、批量传输和压缩属于可选择优化。明确日志事实与业务数据的生命周期。</p>
+</section>
+<pre><code>设计示意（不是源码）
+Source → Event #1 → payload
+Destination → checkpoint #1
+read next events → bounded batch → advance checkpoint</code></pre>
+<section><h2>实现状态：明确区分三层</h2>
+<div class="status-list"><article><h3>公开 main</h3>
+<p>公开存储层已验证 WAL 完整记录恢复，但 WAL 是存储恢复机制，不是已经实现 Flume 式业务日志管道。</p>
+</article>
+<article><h3>未公开本地候选</h3>
+<p>未验收独立日志采集/传输/重放服务；不把内部事务日志或命令记录包装成成熟日志产品。</p>
+</article>
+<article><h3>目标及边界</h3>
+<p>按实际采集需求逐步实现，明确顺序、丢失/重复、确认、保留及安全边界。与业务事务无法天然跨域原子绑定。</p>
+</article>
+</div>
+</section>
+<section><h2>目标示例（示意，尚不能运行）</h2>
+<pre><code>source emits events 1,2,3
+destination acknowledges 1
+restart uses checkpoint 1
+replay remaining events according to declared policy</code></pre>
+<p>未来应验证完整性、保留期、重试、重复、背压、批量和恢复。</p>
+</section>
+<section><h2>实测与限制</h2>
+<p>没有日志流吞吐量、端到端延迟或竞品对比。</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">查看已公开设计与验收说明</a></p>
+</section>
+<div class="cap-nav" aria-label="其他能力"><a href="persistence.html">Bina 持久化</a><a href="transactions.html">Bina 事务</a><a href="query.html">Bina 查询</a><a href="cache.html">Bina 缓存</a><a href="search.html">Bina 搜索</a><a href="queues.html">Bina 消息队列</a><a href="calls.html">Bina 内部服务调用</a><a href="optimization.html">Bina 优化单元</a></div>
+<footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">路线图</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">架构开发目标</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">许可证</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.zh-CN.md">贝贝与 Bina 的二十问</a></footer>
+</main></body></html>

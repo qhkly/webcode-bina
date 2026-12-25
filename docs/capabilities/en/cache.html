@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bina Caching | WebCode Bina</title><link rel="stylesheet" href="../capabilities.css"></head>
+<body><main>
+<nav aria-label="Main navigation"><strong>WebCode Bina</strong><a href="../../index.html">Home (Chinese)</a><a href="index.html">Capabilities</a><a href="../cache.html">简体中文</a><a href="https://github.com/qhkly/webcode-bina">GitHub</a></nav>
+<p class="breadcrumbs"><a href="index.html">Bina Capabilities</a> / Bina Caching</p>
+<span class="badge candidate">Local candidate verified</span><p class="eyebrow">Evidence snapshot · 2026-12-25</p>
+<h1>Bina Caching</h1>
+<p class="lede">Speed up repeated access without turning the cache into truth.</p>
+<section><h2>The problem</h2>
+<p>Repeated scans waste CPU; a cache that outlives business updates can return stale values.</p>
+</section>
+<section><h2>How binary relations define it</h2>
+<p>Persistent binary relations are authoritative. A cache is a derived access layout keyed by stable identity, scope and revision. Hot operations can grow reusable structures from measured use; updates and invalidation must preserve original query semantics.</p>
+</section>
+<pre><code>Design sketch (not an executable interface)
+Product → StockUnit relations  [authority]
+       ↓ derive with revision + scope
+Product → available list/index [discardable]
+commit inventory change → update or invalidate</code></pre>
+<section><h2>Implementation status: three explicit levels</h2>
+<div class="status-list"><article><h3>Public main</h3>
+<p>The public repository has no general Redis-style cache service or released cache API. This page does not invent runnable public-main cache commands.</p>
+</article>
+<article><h3>Unpublished local candidate</h3>
+<p>The local shop verified a Bina-defined open-addressed HashMap with per-product linked inventory, resident memory, incremental updates, version/authorization checks, rollback and restart; it is not a general Redis replacement.</p>
+</article>
+<article><h3>Goals and boundaries</h3>
+<p>Capacity, lifecycle, invalidation, failure recovery and performance testing grow from actual needs. Cache state is not authoritative or a durable database.</p>
+</article>
+</div>
+</section>
+<section><h2>Candidate behavior (state sketch, not public API)</h2>
+<pre><code>init:    tea available = 2
+reserve: tea req-a → created
+read:    tea available = 1
+retry:   tea req-a → already-created
+read:    tea available = 1</code></pre>
+<p>Change the layout without changing the business result. No public general-purpose caching tutorial yet.</p>
+</section>
+<section><h2>Measurements and limitations</h2>
+<p>Local Mac ARM64, 100 inventory units for one product, same-candidate scan comparison: about 37 repeated reads to repay index construction, or about 121 reads for a 100:1 read/write mix. This is a workload-specific break-even point, not a universal threshold or a Redis benchmark.</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Read the public design and acceptance notes</a></p>
+</section>
+<div class="cap-nav" aria-label="Other capabilities"><a href="persistence.html">Bina Persistence</a><a href="transactions.html">Bina Transactions</a><a href="query.html">Bina Queries</a><a href="search.html">Bina Search</a><a href="queues.html">Bina Message Queues</a><a href="logs.html">Bina Log Streams</a><a href="calls.html">Bina Internal Service Calls</a><a href="optimization.html">Bina Optimization Units</a></div>
+<footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">Roadmap</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Architecture objectives</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">License</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.md">Twenty questions with Beibei</a></footer>
+</main></body></html>

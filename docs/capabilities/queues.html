@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bina 消息队列 | WebCode Bina</title><link rel="stylesheet" href="capabilities.css"></head>
+<body><main>
+<nav aria-label="主导航"><strong>WebCode Bina</strong><a href="../index.html">中文首页</a><a href="index.html">能力总览</a><a href="en/queues.html">English</a><a href="https://github.com/qhkly/webcode-bina">GitHub</a></nav>
+<p class="breadcrumbs"><a href="index.html">Bina 能力总览</a> / Bina 消息队列</p>
+<span class="badge goal">研发目标</span><p class="eyebrow">证据快照 · 2026-12-25</p>
+<h1>Bina 消息队列</h1>
+<p class="lede">把消息、顺序、交付和确认组织为关系。</p>
+<section><h2>解决什么问题</h2>
+<p>生产者与消费者的进程生命周期不同。可靠队列需要明确消息身份、顺序、交付状态、重复和恢复，而不只是一个内存列表。</p>
+</section>
+<section><h2>如何用二元语义定义</h2>
+<p>流、消息、序号/分区、消费者与确认是二元关系。按业务定义顺序、持久性、保留和授权，物理队列/日志布局按需派生。</p>
+</section>
+<pre><code>设计示意（不是源码）
+Stream → Message #1 → payload
+Stream → Message #2 → payload
+Consumer A → delivered position
+Consumer A → acknowledged position</code></pre>
+<section><h2>实现状态：明确区分三层</h2>
+<div class="status-list"><article><h3>公开 main</h3>
+<p>公开 main 尚无 Kafka 式持久消息服务或消费者协议。</p>
+</article>
+<article><h3>未公开本地候选</h3>
+<p>候选已验证普通运行时内存 FIFO 队列操作（入队 10、20，先出 10），但不是持久消息流，没有消息交付/分区/消费者恢复保证。</p>
+</article>
+<article><h3>目标及边界</h3>
+<p>先完成真实交付与恢复验收，再扩展多消费者、保留、分区和独立部署。不假装自动 exactly-once 或跨 Store 原子性。</p>
+</article>
+</div>
+</section>
+<section><h2>目标示例（示意，尚不能运行）</h2>
+<pre><code>publish M1, then M2
+consumer receives M1
+commit acknowledgement of M1
+restart consumer → continue according to declared delivery policy</code></pre>
+<p>必须明确重投、重复交付、顺序与崩溃恢复的契约，不能把确认等同业务原子提交。</p>
+</section>
+<section><h2>实测与限制</h2>
+<p>未发布可靠消息吞吐、延迟数据；内存容器速度不能代表持久消息服务性能。</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">查看已公开设计与验收说明</a></p>
+</section>
+<div class="cap-nav" aria-label="其他能力"><a href="persistence.html">Bina 持久化</a><a href="transactions.html">Bina 事务</a><a href="query.html">Bina 查询</a><a href="cache.html">Bina 缓存</a><a href="search.html">Bina 搜索</a><a href="logs.html">Bina 日志流</a><a href="calls.html">Bina 内部服务调用</a><a href="optimization.html">Bina 优化单元</a></div>
+<footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">路线图</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">架构开发目标</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">许可证</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.zh-CN.md">贝贝与 Bina 的二十问</a></footer>
+</main></body></html>

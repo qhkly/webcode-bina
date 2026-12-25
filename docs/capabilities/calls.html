@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bina 内部服务调用 | WebCode Bina</title><link rel="stylesheet" href="capabilities.css"></head>
+<body><main>
+<nav aria-label="主导航"><strong>WebCode Bina</strong><a href="../index.html">中文首页</a><a href="index.html">能力总览</a><a href="en/calls.html">English</a><a href="https://github.com/qhkly/webcode-bina">GitHub</a></nav>
+<p class="breadcrumbs"><a href="index.html">Bina 能力总览</a> / Bina 内部服务调用</p>
+<span class="badge candidate">本地候选已验</span><p class="eyebrow">证据快照 · 2026-12-25</p>
+<h1>Bina 内部服务调用</h1>
+<p class="lede">同一网络定义服务、方法、类型、版本与权限。</p>
+<section><h2>解决什么问题</h2>
+<p>模块拆成进程后，不应再手工维护一份接口语言、类型和权限副本。客户端要知道能调用什么，而且不能跳过版本或授权。</p>
+</section>
+<section><h2>如何用二元语义定义</h2>
+<p>服务身份→方法身份→签名版本→参数/返回/授权关系构成唯一权威。动态发现只返回获授权方法；调用显式绑定兼容版本，逻辑契约、消息与传输分层。</p>
+</section>
+<pre><code>关系示意（不是源码）
+Service shop → Method stock
+Method stock → Signature version
+Signature → parameter Product
+Signature → result Int
+Principal → permitted Method</code></pre>
+<section><h2>实现状态：明确区分三层</h2>
+<div class="status-list"><article><h3>公开 main</h3>
+<p>公开 main 仅公开架构开发目标；没有已发布的 production Bina 服务协议或公网 API。</p>
+</article>
+<article><h3>未公开本地候选</h3>
+<p>本地候选已验证独立数据进程、本机 IPC/回环 HTTP、网络派生的已授权方法发现、版本钉住、旧兼容调用、撤权及重启。另有显式隔离版本化组合命令试验与持久回执；断开响应再查询真实提交结果，而非盲目重复写。</p>
+</article>
+<article><h3>目标及边界</h3>
+<p>普通服务仍先只读。命令试验非开放远程写、无公网监听、生产 TLS/多身份 ACL/通用二进制网络协议未交付。外部 gRPC/REST 按需从原生语义派生；默认同进程，独立存活/权限隔离或实测收益才拆，原子操作留在同一权威事务。</p>
+</article>
+</div>
+</section>
+<section><h2>候选调用流程（状态示意，不是公开 wire 格式）</h2>
+<pre><code>discover authorized methods → stock(Product) : Int @ v1
+invoke stock(tea) @ v1 → 1
+publish additional method orders
+invoke stock(tea) @ v1 → 1
+revoke orders → old orders call denied</code></pre>
+<p>这是本地候选已验的行为，不是可直接发送到公开服务的命令。</p>
+</section>
+<section><h2>实测与限制</h2>
+<p>真实进程试验验证结果、版本、拒绝、恢复和幂等；未给生产远程 p95/QPS 保证。</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">查看已公开设计与验收说明</a></p>
+</section>
+<div class="cap-nav" aria-label="其他能力"><a href="persistence.html">Bina 持久化</a><a href="transactions.html">Bina 事务</a><a href="query.html">Bina 查询</a><a href="cache.html">Bina 缓存</a><a href="search.html">Bina 搜索</a><a href="queues.html">Bina 消息队列</a><a href="logs.html">Bina 日志流</a><a href="optimization.html">Bina 优化单元</a></div>
+<footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">路线图</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">架构开发目标</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">许可证</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.zh-CN.md">贝贝与 Bina 的二十问</a></footer>
+</main></body></html>

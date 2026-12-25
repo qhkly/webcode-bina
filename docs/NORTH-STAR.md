@@ -42,6 +42,10 @@ Record nontrivial design decisions in implementation documentation or a decision
 - **AI discovers patterns; deterministic mechanisms verify them.** Data and operations may generalize from individual cases to structures and methods in either order. AI proposes optimizations from observed shapes, access patterns and costs. Adopt only when constraints, identity, references, observable behavior, permissions and transaction equivalence are verified and the benefit justifies complexity; support safe reorganization or withdrawal. Never silently generalize an incidental example into a business rule.
 - **Prove one end-to-end case first.** Reuse the mall example to validate evolution from ordinary relations to one efficient layout, semantic equivalence after restart, and measured benefit before broadening. AI Studio's readable code and relationship views must correspond to the same authoritative representation. Do not claim automatic evolution, user-defined layouts or bidirectional editing before verification.
 
+## Identifiable optimization units (development goal, 2026-12-25)
+
+Treat each optimization as a stable, versioned relation-owned Bina Optimization Unit (BOU), with explicit activation, dependency, validation and cost. Treat the proposed .bopt compiled artifact as disposable derived work, reusable across restart only after exact manifest/provenance validation. Keep one authoritative binary semantics and avoid whole-network scans. See [BOU and artifact/service roadmap](decision/bina-optimization-units.md) for the phased gates and future query/remote service boundary; these are development targets, not present capabilities.
+
 ## Engineering decision gate
 
 Before introducing syntax, a subsystem, or an optimization, ask:

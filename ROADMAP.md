@@ -30,6 +30,10 @@ Open language and tooling; separate closed-source AI Studio. No proprietary acco
 | P6 (optional) | Evaluate Bina compiler components against the supported Rust-hosted toolchain; adopt only when they deliver concrete capability or measured engineering benefits. Preserve existing regressions. |
 
 [Full design and acceptance criteria](docs/PERSISTENCE.md). These are planned capabilities, not claims about the current alpha.
+## Optimization units and artifacts / 优化单元与编译产物
+
+Next design gates: BOU-1 stable network identity/CRUD/dependencies; BOU-2 verified compiled artifact cache across restart; BOU-3 atomic, checked, version-pinned activation without rebuilding the host. The later separate data/host service and authenticated read-only remote interface are demand-driven, not a current feature. See [bilingual decision and acceptance gates](docs/decision/bina-optimization-units.md). / 近期先登记查询增改撤回、跨重启产物验证和失效测试；后续热加载及数据/宿主服务独立生命周期按需推进。
+
 ## Compiler implementation strategy
 
 See [compiler boundary decision](docs/decision/compiler-boundary.md) and [historical bootstrap evidence](docs/BOOTSTRAP.md). Rust is a supported long-term implementation for the compiler and runtime. Preserve existing tested Bina components and select future migrations by demonstrated utility, not by a requirement to eliminate Rust.

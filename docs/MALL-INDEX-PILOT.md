@@ -46,3 +46,28 @@ A separate 30-unit run achieved similar warm medians (scan 5.722ms, resident 5.5
 Scale probe: `python3 tools/mall-session-scale.py`. Actual 100 stock units across 1 or 10 products: init succeeds, first stock fails existing property edge budget. 1,000 units across 1 or 10 products: declaration 67,676/67,703 bytes, rejected by existing 64KiB app-document limit. 10,000 units/100 products: 698,063 bytes, same rejection. No higher-scale performance claims. Existing typed capability limits (4,096 handles, finite call/edge/slot budgets) must remain fail-closed; larger stores need bounded import and selective authorization rather than an unbounded increase.
 
 Current default stays scan until total representative workload benefit and broader correctness evidence. Resident session is an opt-in experiment, not the final system of arbitrary dynamically evolving structures.
+
+## Stage 3: measured scales, reuse of exact-revision authority, bounded domains
+
+Investigation of the 100-unit failure found repeated validation of the same shared semantic node's incoming relations and duplicate discovery/field authorization reads. Reader memoizes **successful** semantic identity validation only within an immutable graph revision. Collection discovery transfers its already-budgeted fact and semantic caches to the subsequent property grant validation; the same graph and remaining edge budget are used. No edge/call/handle/declaration limit was raised. All 30 typed reference tests pass.
+
+An exclusive `app-session` now also retains at most eight validated authority snapshots. Keys include exact revision, vocabulary, ordered extra handles, collection root/class/write flags, create grant and original resource budgets. Hits clone only that prevalidated authority; they still run normal checked execution and commit. A change in graph revision discards cached grants, and source changes discard them and compiled definitions. This is not an unbounded cross-store or cross-session grant. Each Bina cache domain has separate bounded cells and tokens (max eight domains); reads switching domains retain them independently. A committed write keeps only the current cache-aware domain, or clears all if not cache-aware. This intentionally invalidates potentially overlapping dependencies across domains. The new partition test proves distinct cache sizes and cross-domain invalidation on commit.
+
+Actual debug measurements, no limit changes. Same host SHA-256 4fd09187e6f10392563d387ce0b73e7d67edf140d450451e6a6271fd9a4d97d5. Warm medians (milliseconds), first operation includes source verification and initial grant discovery:
+
+| units / products | variant | first stock | first reserve | warm stock | warm after reserve | second reserve |
+|---|---|---:|---:|---:|---:|---:|
+|100/1|scan|refused by recursive call budget|—|—|—|—|
+|100/1|resident|66.429|153.678|0.552|0.548|8.345|
+|100/10|scan|16.542|30.970|0.602|0.607|7.994|
+|100/10|resident|66.286|154.822|0.594|0.632|7.405|
+|100/50|scan|17.605|33.315|0.793|0.813|9.204|
+|100/50|resident|68.344|155.073|0.885|0.923|9.338|
+|1000/10 partitioned|scan|refused by recursive call budget|—|—|—|—|
+|1000/10 partitioned|resident|69.214|157.660|0.719|0.761|11.347|
+|1000/100 partitioned|scan|15.979|32.324|0.350|0.396|7.707|
+|1000/100 partitioned|resident|65.004|154.442|0.551|0.502|6.223|
+
+The 1000-unit test creates all real persistent unit nodes in one store, partitions collection capabilities per product, and actually queries two scopes; 10-product case 100 units per scope, 100-product case 10 per scope. Only two products' operations are active in the fixture (remaining units and collections persist). It uses shorter nominal StockUnit class name S, preserving schema relationships; declarations 60,036 and 62,916 bytes fit unchanged 64KiB limit. Alternate domain first/warm/back measurements for the resident path: 69.774/0.783/7.478ms (1000/10) and 63.485/0.569/4.094ms (1000/100). Re-entering an earlier domain after another read reuses Bina memory; authorization may need one rebuild after revision changes. Scan path fails for 100 units in one product, not a timing win. Single unpartitioned 1000 remains rejected by property-edge budget; 10000 still rejected by declaration bound. No unbounded import or limits raised.
+
+The actual dominant warm gain above is safe host authorization memoization, also applied to original scan, not a claim of resident Bina map speed alone. Current small groups do not show reliable overall speed advantage, and cold costs are higher. Snapshot cloning and exact authority revalidation after committed mutations remain linear; the Bina hash bucket access itself is expected amortized constant lookup but end-to-end runtime is not. Common source functions in the two session sample files are duplicated pending source-module composition; both must be updated together. The optimized path is an experimental selectable implementation, never substituted automatically for the scan. For genuinely large single domains, design bounded segmented import and selective per-revision graph authority, then validate—not remove limits.

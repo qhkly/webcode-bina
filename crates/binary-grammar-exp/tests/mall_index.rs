@@ -162,3 +162,34 @@ fn live_source_change_discards_previous_cache_before_new_definition_executes() {
     assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn partition_cache_domains_remain_separate_and_other_domains_invalidate_on_commit() {
+    use std::{io::Write,process::Stdio};
+    let root=std::env::temp_dir().join(format!("bina-mall-partitions-{}",std::process::id()));
+    let _=std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let examples=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/order-system");
+    for name in ["reference-mall-stock-session.bina","reference-mall-reserve-session.bina","reference-mall-orders.bina"] {
+        std::fs::copy(examples.join(name),root.join(name)).unwrap();
+    }
+    let original=std::fs::read_to_string(examples.join("mall-session.bapp")).unwrap();
+    let mut declaration=original.lines().filter(|l|!l.starts_with("op "))
+        .collect::<Vec<_>>().join("\n").replace("collection stock StockUnit tea-one tea-two cup-one",
+            "collection tea-stock StockUnit tea-one tea-two\ncollection cup-stock StockUnit cup-one");
+    declaration.push_str("\nop stock-tea reference-mall-stock-session.bina Product available tea-stock:r,orders:r - 0 stock\nop stock-cup reference-mall-stock-session.bina Product available cup-stock:r,orders:r - 0 stock\nop ready-tea ready.bina - - tea-stock:r,orders:r - 0 cache\nop ready-cup ready.bina - - cup-stock:r,orders:r - 0 cache\nop reserve-tea reference-mall-reserve-session.bina Product,RequestIdentity available,reserved,open tea-stock:w,orders:r orders 1 result=0:sold-out,1:created,2:already-created,3:request-conflict\n");
+    let app=root.join("mall.bapp");
+    std::fs::write(&app,declaration).unwrap();
+    std::fs::write(root.join("ready.bina"),"import cache.size()->Int; fn main()->Int {cache.size()}").unwrap();
+    let mut child=Command::new(env!("CARGO_BIN_EXE_bina")).arg("app-session").arg(&app).arg(root.join("store"))
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"init\nstock-tea tea\nready-tea\nstock-cup cup\nready-cup\nready-tea\nreserve-tea tea req-a\nready-tea\nready-cup\nstock-tea tea\nstock-cup cup\nquit\n").unwrap();
+    let out=child.wait_with_output().unwrap();
+    assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8(out.stdout).unwrap().lines().collect::<Vec<_>>(),vec![
+        r#"{"result":"initialized"}"#,r#"{"stock":2}"#,r#"{"cache":20}"#,
+        r#"{"stock":1}"#,r#"{"cache":12}"#,r#"{"cache":20}"#,
+        r#"{"result":"created"}"#,r#"{"cache":20}"#,r#"{"cache":-1}"#,
+        r#"{"stock":1}"#,r#"{"stock":1}"#]);
+    std::fs::remove_dir_all(root).unwrap();
+}

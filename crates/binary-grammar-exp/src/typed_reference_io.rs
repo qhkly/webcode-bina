@@ -137,6 +137,7 @@ struct Reader<'a, 'p> {
     graph: &'a Graph,
     remaining: usize,
     cache: BTreeMap<NodeId, Vec<Fact>>,
+    semantic_cache: BTreeSet<NodeId>,
 }
 
 impl Reader<'_, '_> {
@@ -159,6 +160,7 @@ impl Reader<'_, '_> {
     }
 
     fn semantic_node(&mut self, node: NodeId) -> R<()> {
+        if self.semantic_cache.contains(&node) {return Ok(());}
         if !self.graph.node_exists(node)
             || is_experiment_kernel(node)
             || is_statement(self.graph, node)
@@ -172,6 +174,7 @@ impl Reader<'_, '_> {
         {
             return Err("structural binding is not a semantic node".into());
         }
+        self.semantic_cache.insert(node);
         Ok(())
     }
 
@@ -330,6 +333,7 @@ fn inspect_property_impl(
         graph: store.graph(),
         remaining: max_edges,
         cache: BTreeMap::new(),
+        semantic_cache:BTreeSet::new(),
     };
     validate_vocabulary(&mut reader, vocabulary)?;
     reader
@@ -408,7 +412,7 @@ pub fn run_typed_collections_references(
 ) -> R<(Val, Option<CommitInfo>)> {
     let result = run_typed_collection_impl(
         program, store, revision, vocabulary, extra_handles, scopes, None,
-        max_edges, max_calls, max_writes, None,
+        max_edges, max_calls, max_writes, None, None,
     )?;
     Ok((result.value, result.commit))
 }
@@ -436,10 +440,39 @@ pub fn run_typed_collection_creation(
     }
     run_typed_collection_impl(
         program, store, revision, vocabulary, extra_handles, scopes, Some(create),
-        max_edges, max_calls, max_writes, None,
+        max_edges, max_calls, max_writes, None, None,
     )
 }
 
+/// Exact validated authority, only retained by a single exclusive application
+/// session. No cross-revision reuse, no broadened scope, bounded entry count.
+#[derive(Clone,PartialEq,Eq)]
+struct AuthorityKey {
+    revision:u64, vocabulary:[NodeId;3], extra:Vec<NodeId>,
+    scopes:Vec<(NodeId,NodeId,bool)>, create:Option<(NodeId,NodeId)>,
+    budgets:[usize;3],
+}
+#[derive(Clone)]
+struct PreparedAuthority {
+    handles:Vec<NodeId>, ids:BTreeMap<NodeId,i64>,
+    slots:BTreeMap<(NodeId,NodeId),Slot>, fields:BTreeSet<NodeId>,
+    constructor:Option<Constructor>,
+}
+#[derive(Default)]
+pub(crate) struct AuthorityCache {
+    entries:Vec<(AuthorityKey,PreparedAuthority)>,
+}
+impl AuthorityCache {
+    pub(crate) fn clear(&mut self){self.entries.clear();}
+    fn find(&mut self,key:&AuthorityKey)->Option<PreparedAuthority>{
+        self.entries.retain(|(k,_)|k.revision==key.revision);
+        self.entries.iter().find(|(k,_)|k==key).map(|(_,p)|p.clone())
+    }
+    fn remember(&mut self,key:AuthorityKey,prepared:PreparedAuthority){
+        if self.entries.len()>=8 {self.entries.remove(0);}
+        self.entries.push((key,prepared));
+    }
+}
 pub(crate) fn run_typed_collection_impl(
     program: &Program,
     store: &mut Store,
@@ -452,6 +485,7 @@ pub(crate) fn run_typed_collection_impl(
     max_calls: usize,
     max_writes: usize,
     session: Option<&mut SessionMemory>,
+    mut authority: Option<&mut AuthorityCache>,
 ) -> R<ReferenceRun> {
     if revision != store.commits()
         || extra_handles.len() > MAX_HANDLES
@@ -462,6 +496,13 @@ pub(crate) fn run_typed_collection_impl(
         || scopes.len() > 32
     {
         return Err("stale revision or collection budget".into());
+    }
+    let key=AuthorityKey{revision,vocabulary:[vocabulary.instance_of,vocabulary.has_field,vocabulary.value_type],
+        extra:extra_handles.to_vec(),scopes:scopes.iter().map(|s|(s.root,s.class,s.writable)).collect(),
+        create:create.map(|g|(g.root,g.class)),budgets:[max_edges,max_calls,max_writes]};
+    if let Some(prepared)=authority.as_deref_mut().and_then(|cache|cache.find(&key)){
+        return run_prepared_with_session(program,store,&prepared.handles,prepared.ids,prepared.slots,
+            prepared.fields,max_calls,max_writes,prepared.constructor,None,session);
     }
     let mut handles = extra_handles.to_vec();
     let mut seen: BTreeSet<_> = handles.iter().copied().collect();
@@ -482,6 +523,7 @@ pub(crate) fn run_typed_collection_impl(
         graph: store.graph(),
         remaining: max_edges,
         cache: BTreeMap::new(),
+        semantic_cache:BTreeSet::new(),
     };
     validate_vocabulary(&mut reader, vocabulary)?;
     let mut roots = BTreeSet::new();
@@ -546,9 +588,13 @@ pub(crate) fn run_typed_collection_impl(
         }
     }
     let remaining = reader.remaining;
+    // The graph has not changed; transfer facts and semantic checks already
+    // paid for during collection discovery instead of querying them twice.
+    let prepared=(std::mem::take(&mut reader.cache),std::mem::take(&mut reader.semantic_cache));
+    drop(reader);
     run_typed_creation_impl(
         program, store, revision, vocabulary, &handles, &grants, create, false,
-        remaining, max_calls, max_writes, None, session,
+        remaining, max_calls, max_writes, None, session, Some(prepared), authority.map(|a|(a,key)),
     )
 }
 
@@ -570,7 +616,7 @@ pub fn run_typed_creation(
 ) -> R<ReferenceRun> {
     run_typed_creation_impl(
         program, store, revision, vocabulary, handles, grants, create, false, max_edges, max_calls,
-        max_writes, None, None,
+        max_writes, None, None, None, None,
     )
 }
 
@@ -602,6 +648,8 @@ pub fn run_typed_scoped_creation(
         max_edges,
         max_calls,
         max_writes,
+        None,
+        None,
         None,
         None,
     )
@@ -708,6 +756,8 @@ pub fn run_typed_creation_with_policy(
         max_writes,
         Some(policy),
         None,
+        None,
+        None,
     )
 }
 
@@ -786,6 +836,8 @@ fn run_typed_creation_impl(
     max_writes: usize,
     policy: Option<&mut dyn TargetPolicy>,
     session: Option<&mut SessionMemory>,
+    prepared: Option<(BTreeMap<NodeId,Vec<Fact>>,BTreeSet<NodeId>)>,
+    authority: Option<(&mut AuthorityCache,AuthorityKey)>,
 ) -> R<ReferenceRun> {
     if revision != store.commits()
         || handles.len() > MAX_HANDLES
@@ -824,11 +876,13 @@ fn run_typed_creation_impl(
     {
         return Err("invalid typed reference handles".into());
     }
+    let (cache,semantic_cache)=prepared.unwrap_or_default();
     let mut reader = Reader {
         policy,
         graph,
         remaining: max_edges,
-        cache: BTreeMap::new(),
+        cache,
+        semantic_cache,
     };
     validate_vocabulary(&mut reader, vocabulary)?;
     let mut types = BTreeMap::new();
@@ -936,6 +990,10 @@ fn run_typed_creation_impl(
     let policy = reader.policy.take();
     drop(reader);
     drop(selector);
+    if let Some((cache,key))=authority {
+        cache.remember(key,PreparedAuthority{handles:handles.to_vec(),ids:ids.clone(),slots:slots.clone(),
+            fields:field_ids.clone(),constructor:constructor.clone()});
+    }
     run_prepared_with_session(
         program,
         store,

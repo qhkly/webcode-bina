@@ -25,6 +25,7 @@ pub struct SlotGrant<'a> {
     pub targets: &'a [NodeId],
 }
 
+#[derive(Clone)]
 pub(crate) struct Slot {
     pub(crate) binding: NodeId,
     pub(crate) initial: NodeId,
@@ -34,6 +35,7 @@ pub(crate) struct Slot {
 }
 
 /// The constructor is derived from the authoritative class declarations.
+#[derive(Clone)]
 pub(crate) struct Constructor {
     pub(crate) class: NodeId,
     pub(crate) instance_of: NodeId,
@@ -91,13 +93,9 @@ pub(crate) struct SessionMemory {
     cells: Option<Box<[i64]>>,
     tokens: Vec<NodeId>,
     ids: BTreeMap<NodeId, i64>,
-    domain: BTreeSet<(NodeId,NodeId)>,
 }
 impl SessionMemory {
     pub(crate) fn clear(&mut self) { *self = Self::default(); }
-    pub(crate) fn use_domain(&mut self, domain:BTreeSet<(NodeId,NodeId)>) {
-        if self.domain!=domain {self.clear(); self.domain=domain;}
-    }
 }
 struct MemoryTxn<'a> {
     base: &'a mut SessionMemory,

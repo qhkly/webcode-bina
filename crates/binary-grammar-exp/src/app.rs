@@ -2,7 +2,7 @@
 //! persisted schema/data representation; this is a checked bootstrap and grant
 //! configuration, not a second ORM or an authorization service.
 use crate::reference_io::SessionMemory;
-use crate::typed_reference_io::run_typed_collection_impl;
+use crate::typed_reference_io::{run_typed_collection_impl,AuthorityCache};
 use crate::{
     compiler::{self, Ty, Val},
     grammar::{FactSpec, World},
@@ -359,7 +359,7 @@ impl App {
         operation: &str,
         args: &[String],
     ) -> R<String> {
-        self.execute_inner(store, root, operation, args, None, None)
+        self.execute_inner(store, root, operation, args, None, None, None)
     }
 
     fn execute_inner(
@@ -368,8 +368,9 @@ impl App {
         root: &Path,
         operation: &str,
         args: &[String],
-        mut session: Option<&mut SessionMemory>,
+        mut session: Option<&mut SessionBanks>,
         program_override: Option<&compiler::Program>,
+        authority: Option<&mut AuthorityCache>,
     ) -> R<String> {
         Self::id(store, &self.fingerprint)
             .map_err(|_| "store is not bound to this app declaration")?;
@@ -428,18 +429,19 @@ impl App {
             return Err("app operation must return Int".into());
         }
         let revision = store.commits();
-        let value = if let Some(memory)=session.as_deref_mut() {
+        let value = if let Some(banks)=session.as_deref_mut() {
             let create=if let Some(root)=&op.create {
                 Some(CreateGrant{root: Self::id(store,root)?, class: Self::id(store,&self.collections[root].class)?})
             } else {None};
             let use_cache=program.imports().iter().any(|i|i.alias=="cache");
-            if use_cache {memory.use_domain(scopes.iter().map(|s|(s.root,s.class)).collect());}
+            let domain=scopes.iter().map(|s|(s.root,s.class)).collect();
+            let memory=if use_cache {Some(banks.get(&domain))} else {None};
             let result=run_typed_collection_impl(&program,store,revision,vocabulary,&extra,&scopes,create,
-                16384,4096,op.writes,if use_cache {Some(&mut *memory)} else {None})
+                16384,4096,op.writes,memory,authority)
                 .map_err(|message|format!("app {operation}: {message}"))?;
             // A graph-writing operation outside the cache-aware code path
             // invalidates every derived cell before another operation can read it.
-            if !use_cache && result.commit.is_some(){memory.clear();}
+            if result.commit.is_some(){if use_cache{banks.retain(&domain)}else{banks.clear()}}
             result.value
         } else if let Some(root) = &op.create {
             let create = CreateGrant {
@@ -472,6 +474,24 @@ impl App {
         })
     }
 }
+type CacheDomain=BTreeSet<(NodeId,NodeId)>;
+// At most eight independent domains per exclusive session. A graph commit
+// invalidates other domains because their dependencies may overlap.
+#[derive(Default)]
+struct SessionBanks{entries:Vec<(CacheDomain,SessionMemory)>}
+impl SessionBanks{
+    fn clear(&mut self){self.entries.clear();}
+    fn get(&mut self,domain:&CacheDomain)->&mut SessionMemory{
+        if let Some(i)=self.entries.iter().position(|(key,_)|key==domain){
+            return &mut self.entries[i].1;
+        }
+        if self.entries.len()>=8{self.entries.remove(0);}
+        self.entries.push((domain.clone(),SessionMemory::default()));
+        &mut self.entries.last_mut().unwrap().1
+    }
+    fn retain(&mut self,domain:&CacheDomain){self.entries.retain(|(key,_)|key==domain);}
+}
+
 fn checked_app_program(source:&str,file_label:&str)->R<compiler::Program>{
     compiler::check_host_source(source,file_label).map_err(|diag|match diag.span{
         Some(span)=>format!("{file_label}:{}:{}: {}: {}",span.start_line,span.start_column,diag.phase,diag.message),
@@ -522,7 +542,8 @@ pub fn run_session(declaration: &Path, dir: &Path, input: impl std::io::Read, mu
     let mut last=bundle()?.0;
     let mut programs:BTreeMap<String,compiler::Program>=BTreeMap::new();
     let mut store=Store::open(dir).map_err(|e|e.to_string())?;
-    let mut memory=SessionMemory::default();
+    let mut memory=SessionBanks::default();
+    let mut authority=AuthorityCache::default();
     let mut source=BufReader::new(input.take(131_073));
     let mut total=0usize;
     for _ in 0..1024{
@@ -538,10 +559,10 @@ pub fn run_session(declaration: &Path, dir: &Path, input: impl std::io::Read, mu
             return Ok(());
         }
         let (now,sources)=bundle()?;
-        if now!=last {memory.clear(); programs.clear(); last=now;}
+        if now!=last {memory.clear(); authority.clear(); programs.clear(); last=now;}
         let result=if operation=="init" {
             if !args.is_empty(){return Err("init takes no inputs".into());}
-            memory.clear();
+            memory.clear(); authority.clear();
             app.initialize(&mut store).map(|_|r#"{"result":"initialized"}"#.to_owned())
         } else {
             if !programs.contains_key(operation){
@@ -550,7 +571,7 @@ pub fn run_session(declaration: &Path, dir: &Path, input: impl std::io::Read, mu
                 let p=checked_app_program(text,&root.join(&op.source).to_string_lossy())?;
                 programs.insert(operation.to_owned(),p);
             }
-            app.execute_inner(&mut store,&root,operation,args,Some(&mut memory),programs.get(operation))
+            app.execute_inner(&mut store,&root,operation,args,Some(&mut memory),programs.get(operation),Some(&mut authority))
         };
         match result{
             Ok(result)=>writeln!(output,"{result}").map_err(|e|e.to_string())?,

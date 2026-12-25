@@ -30,6 +30,9 @@ fn main()->Int {0}
 fn adapt(variant:&str)->String {
     let body=match variant {
         "rust"=>super::hash_bench::RUST_MAP.to_owned(),
+        "reserved"|"reserved_wide"=>super::hash_bench::RUST_MAP
+            .replace("import hashmap.new()->Ref;","import hashmap.with_capacity(n:Int)->Ref;")
+            .replace("hashmap.new()",if variant=="reserved" {"hashmap.with_capacity(n)"} else {"hashmap.with_capacity(2*n+1)"}),
         "mixed"=>super::hash_bench::BINA_MAP.replace("k%cap","((k*2654435761)%2147483647)%cap"),
         "fast"=>super::hash_bench::LEAN_MAP.replace("probe_slow(m,k,cap,start,0)","let at:Int=2*start;let old:Int=array.get(m,at);if old==0 {0-at-1}else{if old==k {at}else{probe_slow(m,k,cap,start,1)}}"),
         _=>unreachable!(),
@@ -65,7 +68,7 @@ fn elapsed(p:&Program,h:&mut Interpreted,name:&str,a:&[i64],expected:i64)->Durat
     t
 }
 fn interpreted_run(p:&Program,n:i64,variant:&str)->[f64;4] {
-    let mut h=Interpreted::default();let m=if variant=="rust"{2}else{1};
+    let mut h=Interpreted::default();let m=if variant=="rust"||variant.starts_with("reserved"){2}else{1};
     let mut build=elapsed(p,&mut h,"allocate",&[n],m);
     let chunk=50.min(n);
     for off in (0..n).step_by(chunk as usize) {build+=elapsed(p,&mut h,"build",&[m,n,off,chunk],chunk);}
@@ -117,13 +120,20 @@ impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
 #[test]
 #[ignore="explicit isolated native benchmark; not a product host ABI"]
 fn compare_native_compiled_bina_hash() {
+    run_native_hash_benchmark(&["rust","mixed","fast"],&[10,100,300,500,1000,10000]);
+}
+#[test]
+#[ignore="explicit native preallocated HashMap fairness control"]
+fn compare_native_preallocated_hashmap() {
+    run_native_hash_benchmark(&["rust","reserved","reserved_wide","fast"],&[1000,10000]);
+}
+fn run_native_hash_benchmark(variants:&[&str],sizes:&[i64]) {
     // Prove actual public path rejects the old hosted algorithm.
     let original=compiler::check_source("import array.new(n:Int,v:Int)->Ref; fn main()->Int{let a:Ref=array.new(1,0);0}").unwrap();
     assert!(original.emit_rust().contains("unresolved package imports"));
     assert!(original.emit_native_unit(&"a".repeat(64)).unwrap_err().contains("Int and Bool only"));
     let path=std::env::temp_dir().join(format!("bina-native-hash-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
     fs::create_dir(&path).unwrap();let temp=Temp(path);
-    let variants=["rust","mixed","fast"];
     let mut programs=Vec::new();
     let mut generated=String::from("mod primitive {\n");
     generated.push_str(include_str!("native_hash_primitives.rs"));generated.push_str("\n}\n");
@@ -138,19 +148,22 @@ fn compare_native_compiled_bina_hash() {
         let imports=p.imports().iter().map(|i|format!("Binding{{call:callback::<{}>,context:ctx}}",operation(i).unwrap())).collect::<Vec<_>>().join(",");
         let ex=p.exports();
         let entries=["allocate","build","lookup","update"].iter().map(|name|format!("bina2_{ns}_{}",ex.iter().position(|x|x.name==*name).unwrap())).collect::<Vec<_>>().join(",");
-        let handle=if *variant=="rust"{2}else{1};
-        generated.push_str(&format!("mod v{idx} {{\n{code}\n{GLUE}\n pub fn run(n:i64)->[f64;4] {{let mut state=State::default();let ctx=(&mut state as *mut State).cast::<Binding>();let b=[{imports}];run_with(n,{handle},&b,[{entries}])}} }}\n"));
+        let handle=if *variant=="rust"||variant.starts_with("reserved"){2}else{1};
+        generated.push_str(&format!("mod v{idx} {{\n{code}\n{GLUE}\n pub fn run(n:i64)->[f64;4] {{let mut state=State::default();let ctx=(&mut state as *mut State).cast::<Binding>();let b=[{imports}];let t=run_with(n,{handle},&b,[{entries}]);println!(\"NATIVE_CAPACITY {{}} {variant} {{}}\",n,state.layout_capacity());t}} }}\n"));
         programs.push(p);
     }
-    generated.push_str(r#"
-fn main(){let names=["rust","mixed","fast"];let f:[fn(i64)->[f64;4];3]=[v0::run,v1::run,v2::run];
-for n in [10,100,300,500,1000,10000]{for round in 0..7{for offset in 0..3{let i=(round+offset)%3;let t=f[i](n);println!("NATIVE_HASH {n} {} {round} {:.6} {:.6} {:.6} {:.6}",names[i],t[0],t[1],t[2],t[3]);}}}}
-"#);
+    let names=variants.iter().map(|x|format!("{x:?}")).collect::<Vec<_>>().join(",");
+    let functions=(0..variants.len()).map(|i|format!("v{i}::run")).collect::<Vec<_>>().join(",");
+    let count=variants.len();
+    generated.push_str(&format!(r#"
+fn main(){{let names=[{names}];let f:[fn(i64)->[f64;4];{count}]=[{functions}];
+for n in {sizes:?}{{for round in 0..7{{for offset in 0..{count}{{let i=(round+offset)%{count};let t=f[i](n);println!("NATIVE_HASH {{n}} {{}} {{round}} {{:.6}} {{:.6}} {{:.6}} {{:.6}}",names[i],t[0],t[1],t[2],t[3]);}}}}}}}}
+"#));
     let src=temp.0.join("generated.rs");fs::write(&src,&generated).unwrap();
-    for n in [10,100,300,500,1000,10000] {
+    for &n in sizes {
         for round in 0..7 {
-            for offset in 0..3 {
-                let i=(round+offset)%3;let t=interpreted_run(&programs[i],n,variants[i]);
+            for offset in 0..variants.len() {
+                let i=(round+offset)%variants.len();let t=interpreted_run(&programs[i],n,variants[i]);
                 println!("ADAPTED_IR {n} {} {round} {:.6} {:.6} {:.6} {:.6}",variants[i],t[0],t[1],t[2],t[3]);
             }
         }

@@ -220,3 +220,24 @@ Second complete run: total median ms for build + all hits + update all + all hit
 The initial 1,000/10,000 pilot also passed and yielded O3 10,000 totals Rust 0.961755ms, mixed 0.832612ms, fast 0.671278ms. Different absolute times reflect environment variability; both rounds show the specialized fast guest beating the Rust general map in this **specific known-capacity positive-key hit/update workload** (about 25–30% lower elapsed time). The second mixed path is effectively tied; do not claim a robust win from its 1.7% median difference. The fast guest remains fixed-size/no deletion/randomized defense and does not establish superiority in general. The Rust map dynamically grows and hashes arbitrary signed integers; it was not pre-reserved, because the actual baseline `hashmap.new` has no capacity parameter. This is a meaningful public API comparison but sizing benefits the guest; a pre-reserved native-map control would help isolate that advantage.
 
 Second complete run checking/emission: Rust 37.9425/0.0767ms, mixed 75.2300/0.1089ms, fast 100.9459/0.0961ms. Compiling all three together O0 128.007ms (584,008 bytes), O3 194.057ms (489,032 bytes). Compilation itself is a real fixed cost and requires rustc; no claim that new structures can yet be seamlessly compiled/loaded into existing mall sessions. The native experiment supports pursuing checked compiled specialization of guest-defined structures, rather than binding each structure to a hard-coded Rust algorithm. The next product milestone must separately implement and verify portable, safe Ref/Bytes or scoped handle ABI, per-revision artifact validation, session/transaction integration and dynamic activation. No product runtime/API/default, prior regression, or branch outside this test worktree was altered.
+
+### Fairness control: preallocated Rust HashMap
+
+`cargo test -p binary-grammar-exp --lib --offline compare_native_preallocated_hashmap -- --ignored --nocapture`
+
+Adds only a test-host capacity constructor. Same checked Bina→ABI2→rustc machine code, same bounded key distribution, same allocation/check/update semantics, same chunks, seven rotating rounds. Four paths: Rust default, Rust with `HashMap::with_capacity(n)`, Rust with `HashMap::with_capacity(2*n+1)`, Bina fast with `2*n+1` buckets. Rust's standard randomized hasher is unchanged in all variants. Its public `capacity()` is usable entries, not physical bucket count, so these narrow/wide controls bracket the Bina bucket count rather than assert exact equal physical load: at 1,000 Rust capacity 1,792/3,584, Bina 2,001 slots; at 10,000 Rust 14,336/28,672, Bina 20,001 slots. No memory-footprint claim. The Bina deterministic bounded-key mix is not equivalent to Rust's randomized collision resistance; the workload is trustworthy and fixed. Do not use this as a comparison of equal adversarial security or arbitrary-key maps.
+
+O3 medians (milliseconds), seven independent rounds each:
+
+|keys|path|build|lookup|update|lookup again|total (observed range)|
+|---:|---|---:|---:|---:|---:|---:|
+|1,000|Rust default|0.031294|0.024915|0.013167|0.024708|0.093918 (0.091710–0.112126)|
+|1,000|Rust reserved n|0.013585|0.024751|0.013125|0.024707|0.076375 (0.075958–0.087627)|
+|1,000|Rust reserved 2n+1|0.013667|0.024791|0.012960|0.024667|0.076125 (0.075534–0.081252)|
+|1,000|Bina fast|0.011542|0.018419|0.008126|0.018207|0.056420 (0.055625–0.059831)|
+|10,000|Rust default|0.273751|0.283289|0.142584|0.279456|0.982996 (0.963131–1.070156)|
+|10,000|Rust reserved n|0.139622|0.280001|0.142539|0.278506|0.840293 (0.832616–0.864136)|
+|10,000|Rust reserved 2n+1|0.136711|0.296160|0.142788|0.292514|0.868219 (0.864247–0.912962)|
+|10,000|Bina fast|0.131959|0.221626|0.097169|0.224466|0.675984 (0.667383–0.678111)|
+
+O0 total medians (ms) at 1,000: default 1.256960, reserved n 0.996872, wide 0.988503, Bina fast 0.454418. At 10,000: default 12.082000, reserved n 10.061857, wide 10.191120, Bina fast 4.914162. Preallocation materially reduces Rust build cost, as expected; the Bina specialized hash still takes ~20% less than fastest preallocated Rust at 10,000 and ~26% less at 1,000 in this fixed-size, nonadversarial positive-key workload. This is a stronger controlled result than comparing only Rust default allocation, not proof of a general-purpose replacement. The benchmark-only heap primitive remains bounded; production runtime/ABI and default mall path are unchanged. All 168 mode/path/size/round combinations passed (including adapted IR).

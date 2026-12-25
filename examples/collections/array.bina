@@ -1,0 +1,19 @@
+import array.new(length:Int,initial:Int)->Ref;
+import array.len(a:Ref)->Int;
+import array.get(a:Ref,index:Int)->Int;
+import array.set(a:Ref,index:Int,value:Int)->Bool;
+
+fn sum(a:Ref,i:Int)->Int {
+    if i==array.len(a) { 0 } else { array.get(a,i)+sum(a,i+1) }
+}
+fn main()->Bool {
+    let a:Ref=array.new(4,-2);
+    let alias:Ref=a;
+    let other:Ref=array.new(4,-2);
+    let empty:Ref=array.new(0,99);
+    let initial:Bool=sum(a,0)==-8 && array.len(empty)==0;
+    let first:Bool=array.set(a,0,10);
+    let last:Bool=array.set(alias,3,20);
+    initial && first && last && array.len(a)==4 && array.get(alias,0)==10 &&
+        array.get(a,3)==20 && sum(a,0)==26 && sum(other,0)==-8
+}

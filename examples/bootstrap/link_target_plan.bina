@@ -1,0 +1,270 @@
+fn ordinal(b:Bytes,i:Int)->Int {
+    byte_at(b,i+8)*256+byte_at(b,i+9)
+}
+fn contains_id(rows:Bytes,id:Bytes)->Bool {
+    let i:Int=while i:Int=0;i<byte_len(rows) && byte_slice(rows,i,i+8)!=id{i+10};
+    i<byte_len(rows)
+}
+fn target_table(frame:Bytes)->Bytes {
+    let n:Int=byte_len(frame);
+    if n<2 || n>2542 {bytes(0x)}else{
+        let local:Int=byte_at(frame,0)*256+byte_at(frame,1);
+        let count:Int=while k:Int=0;2+10*k<n{k+1};
+        if 2+10*count!=n || local>count {bytes(0x)}else{
+            let out:Bytes=while rows:Bytes=bytes(0x01);byte_len(rows)>0 && byte_len(rows)+1<n{
+                let i:Int=byte_len(rows)+1;
+                let id:Bytes=byte_slice(frame,i,i+8);
+                let target:Int=ordinal(frame,i);
+                if id==bytes(0x0000000000000000) || target==0 || target>4096 || contains_id(byte_slice(rows,1,byte_len(rows)),id) {bytes(0x)}
+                else{byte_concat(rows,byte_slice(frame,i,i+10))}
+            };
+            out
+        }
+    }
+}
+fn be16(b:Bytes,i:Int)->Int {byte_at(b,i)*256+byte_at(b,i+1)}
+fn word(n:Int)->Bytes {
+    let hi:Int=while q:Int=0;(q+1)*256<=n{q+1};
+    byte_push(byte_push(bytes(0x),hi),n-hi*256)
+}
+fn mark(flags:Bytes,id:Int)->Bytes {
+    byte_concat(byte_slice(flags,0,id-1),byte_concat(bytes(0x01),byte_slice(flags,id,byte_len(flags))))
+}
+fn visit_edges(edges:Bytes,flags:Bytes)->Bytes {
+    let state:Bytes=while s:Bytes=byte_concat(bytes(0x0000),flags);byte_len(s)>0 && be16(s,0)*4<byte_len(edges){
+        let i:Int=be16(s,0)*4;
+        let a:Int=be16(edges,i);
+        let b:Int=be16(edges,i+2);
+        let f:Bytes=byte_slice(s,2,byte_len(s));
+        if a<1 || b<1 || a>byte_len(f) || b>byte_len(f) {bytes(0x)}else{
+            let next:Bytes=if byte_at(f,a-1)==1 && byte_at(f,b-1)==0 {mark(f,b)}else{f};
+            byte_concat(word(be16(s,0)+1),next)
+        }
+    };
+    if byte_len(state)==byte_len(flags)+2 {byte_slice(state,2,byte_len(state))}else{bytes(0x)}
+}
+fn reachable(edges:Bytes,request:Bytes)->Bytes {
+    if byte_len(request)!=4 || (while n:Int=byte_len(edges);n>=4{n-4})!=0 {bytes(0x)}else{
+        let count:Int=be16(request,0);
+        let root:Int=be16(request,2);
+        if count<1 || count>4096 || root<1 || root>count {bytes(0x)}else{
+            let zero:Bytes=while z:Bytes=bytes(0x);byte_len(z)<count{byte_push(z,0)};
+            let initial:Bytes=mark(zero,root);
+            let r:Bytes=while s:Bytes=byte_concat(bytes(0x01),initial);byte_len(s)>1 && byte_at(s,0)==1 {
+                let old:Bytes=byte_slice(s,1,byte_len(s));
+                let next:Bytes=visit_edges(edges,old);
+                if byte_len(next)!=count {bytes(0x)}else{
+                    byte_concat(byte_push(bytes(0x),if next==old {0}else{1}),next)
+                }
+            };
+            if byte_len(r)==count+1 {byte_slice(r,1,byte_len(r))}else{bytes(0x)}
+        }
+    }
+}
+fn dense_plan(frame:Bytes)->Bytes {
+    let flags:Bytes=reachable(byte_slice(frame,6,byte_len(frame)),byte_slice(frame,2,6));
+    if byte_len(flags)==0 {bytes(0x)}else{
+        let state:Bytes=while s:Bytes=bytes(0x0004);byte_len(s)>=2 && byte_len(s)-2<byte_len(flags){
+            let live:Int=byte_at(flags,byte_len(s)-2);
+            let id:Int=byte_at(s,0)+live;
+            if id>254 {bytes(0x)}else{
+                byte_concat(byte_push(bytes(0x),id),byte_push(byte_slice(s,1,byte_len(s)),if live==1 {id}else{0}))
+            }
+        };
+        if byte_len(state)==byte_len(flags)+2 {byte_slice(state,1,byte_len(state))}else{bytes(0x)}
+    }
+}
+fn target_batch(frame:Bytes)->Bytes {
+    let n:Int=byte_len(frame);
+    let state:Bytes=while s:Bytes=bytes(0x000203);byte_len(s)>=3 && be16(s,0)<n {
+        let i:Int=be16(s,0);
+        if i+2>n {bytes(0x)}else{
+            let size:Int=be16(frame,i);
+            let end:Int=i+2+size;
+            if size<2 || size>2542 || end>n {bytes(0x)}else{
+                let table:Bytes=target_table(byte_slice(frame,i+2,end));
+                if byte_len(table)!=size-1 {bytes(0x)}else{
+                    byte_concat(byte_concat(word(end),byte_slice(s,2,byte_len(s))),byte_slice(table,1,byte_len(table)))
+                }
+            }
+        }
+    };
+    if byte_len(state)>=3 && be16(state,0)==n {byte_slice(state,2,byte_len(state))}else{bytes(0x)}
+}
+fn le32(b:Bytes,i:Int)->Int {byte_at(b,i)+256*byte_at(b,i+1)+65536*byte_at(b,i+2)+16777216*byte_at(b,i+3)}
+fn target(mapping:Bytes,id:Bytes)->Bytes {
+    let i:Int=while k:Int=0;k+16<=byte_len(mapping) && byte_slice(mapping,k,k+8)!=id{k+16};
+    if i+16>byte_len(mapping) {bytes(0x)}else{byte_slice(mapping,i+8,i+16)}
+}
+fn relocation_record(b:Bytes,i:Int,m:Bytes)->Bytes {
+    let tag:Int=byte_at(b,i);
+    let size:Int=if tag==0 || tag==4 || tag==9 {9}else{
+        if tag==1 || tag==5 {2}else{
+            if tag==2 {10}else{
+                if tag==3 {11}else{
+                    if tag==6 || tag==8 || tag==10 {1}else{
+                        if tag==7 && i+5<=byte_len(b) {5+le32(b,i+1)}else{0}
+                    }
+                }
+            }
+        }
+    };
+    if size==0 || i+size>byte_len(b) {bytes(0x)}else{
+        let children:Int=if tag==3 {byte_at(b,i+10)}else{
+            if tag==4 || tag==5 {2}else{
+                if tag==6 || tag==9 || tag==10 {3}else{if tag==8 {1}else{0}}
+            }
+        };
+        if children>32 {bytes(0x)}else{
+            let record:Bytes=if tag==3 {
+                let id:Bytes=target(m,byte_slice(b,i+1,i+9));
+                if byte_len(id)!=8 || id==bytes(0x0000000000000000) {bytes(0x)}
+                else{byte_concat(bytes(0x03),byte_concat(id,byte_slice(b,i+9,i+11)))}
+            }else{byte_slice(b,i,i+size)};
+            if byte_len(record)!=size {bytes(0x)}
+            else{byte_concat(word(children),record)}
+        }
+    }
+}
+fn relocate(b:Bytes,m:Bytes)->Bytes {
+    if byte_len(b)==0 || byte_len(b)>65532 || (while n:Int=byte_len(m);n>=16{n-16})!=0 {bytes(0x)}else{
+        let state:Bytes=while s:Bytes=bytes(0x0001);byte_len(s)>=2 && be16(s,0)>0 && byte_len(s)-2<byte_len(b){
+            let i:Int=byte_len(s)-2;
+            let next:Bytes=relocation_record(b,i,m);
+            if byte_len(next)<3 {bytes(0x)}else{
+                let pending:Int=be16(s,0)-1+be16(next,0);
+                if pending>65535 {bytes(0x)}else{
+                    byte_concat(word(pending),byte_concat(byte_slice(s,2,byte_len(s)),byte_slice(next,2,byte_len(next))))
+                }
+            }
+        };
+        if byte_len(state)==byte_len(b)+2 && be16(state,0)==0 {byte_slice(state,2,byte_len(state))}else{bytes(0x)}
+    }
+}
+fn relocation_map(frame:Bytes)->Bytes {
+    if byte_len(frame)<3 || byte_at(frame,0)!=183 {bytes(0x)}else{
+        let last:Int=3+be16(frame,1);
+        if last>byte_len(frame) {bytes(0x)}else{
+            let out:Bytes=while st:Bytes=bytes(0x0003);byte_len(st)>=2 && be16(st,0)<last{
+                let pos:Int=be16(st,0);
+                if pos+10>last {bytes(0x)}else{
+                    let target:Int=be16(frame,pos+8);
+                    let slot:Int=last+target-1;
+                    if target==0 || slot>=byte_len(frame) || byte_at(frame,slot)==0 {bytes(0x)}else{
+                        let pair:Bytes=byte_concat(byte_slice(frame,pos,pos+8),byte_concat(byte_slice(frame,slot,slot+1),bytes(0x00000000000000)));
+                        byte_concat(word(pos+10),byte_concat(byte_slice(st,2,byte_len(st)),pair))
+                    }
+                }
+            };
+            if byte_len(out)>=2 && be16(out,0)==last {byte_concat(bytes(0x01),byte_slice(out,2,byte_len(out)))}else{bytes(0x)}
+        }
+    }
+}
+
+fn rewrite_body(body:Bytes,plan:Bytes)->Bytes {
+    if (while n:Int=byte_len(plan);n>=16{n-16})==0 {relocate(body,plan)}else{
+        let pairs:Bytes=relocation_map(plan);
+        if byte_len(pairs)==0 {bytes(0x)}else{relocate(body,byte_slice(pairs,1,byte_len(pairs)))}
+    }
+}
+fn relocate_plan(frame:Bytes)->Bytes {
+    let n:Int=byte_len(frame);
+    if n<5 || n>65534 {bytes(0x)}else{
+        let stop:Int=4+be16(frame,2);
+        if stop<=4 || stop>n {bytes(0x)}else{
+            let body:Bytes=byte_slice(frame,4,stop);
+            let plan:Bytes=byte_slice(frame,stop,n);
+            let changed:Bytes=rewrite_body(body,plan);
+            if byte_len(changed)==byte_len(body) {byte_concat(bytes(0x06),changed)}else{bytes(0x)}
+        }
+    }
+}
+fn package_rows(frame:Bytes,start:Int,stop:Int,count:Int)->Bytes {
+    let state:Bytes=while s:Bytes=byte_push(word(start),0);byte_len(s)>=3 && be16(s,0)<stop {
+        let pos:Int=be16(s,0);
+        let n:Int=byte_at(s,2)+1;
+        let arity:Int=byte_at(frame,pos);
+        let end:Int=pos+2+9*arity;
+        if end>stop || n>count || arity>32 {bytes(0x)}else{
+            let check:Int=while j:Int=pos+1;j<pos+arity+2 && byte_at(frame,j)<=3{j+1};
+            if check!=pos+arity+2 {bytes(0x)}else{
+                let id:Bytes=byte_push(bytes(0x),n);
+                let row:Bytes=byte_concat(byte_concat(id,bytes(0x00000000000000)),byte_slice(frame,pos,end));
+                byte_concat(byte_push(word(end),n),byte_concat(byte_slice(s,3,byte_len(s)),row))
+            }
+        }
+    };
+    if byte_len(state)>=3 && be16(state,0)==stop && byte_at(state,2)==count {byte_slice(state,3,byte_len(state))}else{bytes(0x)}
+}
+fn assemble_package(frame:Bytes,parts:Bool)->Bytes {
+    let size:Int=byte_len(frame);
+    if size<8 || size>65534 {bytes(0x)}else{
+        let count:Int=byte_at(frame,2);
+        let entry:Int=byte_at(frame,3);
+        let name:Int=byte_at(frame,4);
+        let start:Int=7+name;
+        let stop:Int=start+be16(frame,5);
+        if count==0 || count>254 || entry==0 || entry>count || name==0 || name>128 || stop>size || (parts && stop!=size) || (parts==false && stop==size) || size+32+8*count>65534 {bytes(0x)}else{
+            let rows:Bytes=package_rows(frame,start,stop,count);
+            if byte_len(rows)==0 {bytes(0x)}else{
+                let begin:Bytes=if parts {bytes(0x0842494e4149523031)}else{bytes(0x0742494e4149523031)};
+                let header:Bytes=byte_concat(byte_push(begin,count),bytes(0x0000000000000001000000));
+                let exported:Bytes=byte_concat(byte_slice(frame,4,5),byte_concat(byte_slice(frame,7,start),byte_push(bytes(0x),entry)));
+                let tail:Bytes=byte_concat(bytes(0x00000000000000),byte_concat(byte_slice(frame,stop,size),bytes(0x000000000000000000)));
+                byte_concat(byte_concat(header,rows),byte_concat(exported,tail))
+            }
+        }
+    }
+}
+fn link_job(frame:Bytes)->Bytes {
+    let n:Int=byte_len(frame);
+    if n<8 || n>65534 {bytes(0x)}else{
+        let count:Int=byte_at(frame,2);
+        let start:Int=7+byte_at(frame,4)+be16(frame,5);
+        if count==0 || count>254 || start+2>=n {bytes(0x)}else{
+            let first:Int=start+2+be16(frame,start);
+            let table:Bytes=if first<n {byte_slice(frame,start+2,first)}else{bytes(0x)};
+            let seed:Bytes=if byte_len(table)==0 || byte_len(table)>4096 {bytes(0x)}else{byte_push(word(first),0)};
+            let state:Bytes=while s:Bytes=seed;byte_len(s)>=3 && be16(s,0)<n{
+                let pos:Int=be16(s,0);
+                let k:Int=byte_at(s,2)+1;
+                if pos+4>n || k>count {bytes(0x)}else{
+                    let body:Int=pos+4+be16(frame,pos);
+                    let end:Int=body+be16(frame,pos+2);
+                    if body==pos+4 || end>n {bytes(0x)}else{
+                        let source:Bytes=byte_slice(frame,pos+4,body);
+                        let map:Bytes=byte_slice(frame,body,end);
+                        let dense:Bytes=byte_concat(bytes(0xb7),byte_concat(word(byte_len(map)),byte_concat(map,table)));
+                        let fixed:Bytes=relocation_map(dense);
+                        let out:Bytes=if byte_len(fixed)==0 {bytes(0x)}else{relocate(source,byte_slice(fixed,1,byte_len(fixed)))};
+                        if byte_len(out)!=body-pos-4 {bytes(0x)}else{
+                            byte_concat(byte_push(word(end),k),byte_concat(byte_slice(s,3,byte_len(s)),out))
+                        }
+                    }
+                }
+            };
+            if byte_len(state)<3 || be16(state,0)!=n || byte_at(state,2)!=count {bytes(0x)}else{
+                assemble_package(byte_concat(byte_slice(frame,0,start),byte_slice(state,3,byte_len(state))),false)
+            }
+        }
+    }
+}
+pub fn link_targets(frame:Bytes)->Bytes {
+    if byte_len(frame)>=2 && be16(frame,0)==65535 {
+        if byte_len(frame)<6 || byte_len(frame)>65534 {bytes(0x)}else{dense_plan(frame)}
+    }else{
+        if byte_len(frame)>=2 && be16(frame,0)==65534 {
+            if byte_len(frame)>65534 {bytes(0x)}else{target_batch(frame)}
+        }else{
+            if byte_len(frame)>=2 && be16(frame,0)==65533 {relocate_plan(frame)}
+            else{
+                if byte_len(frame)>=2 && be16(frame,0)==65532 {assemble_package(frame,false)}else{
+                    if byte_len(frame)>=2 && be16(frame,0)==65531 {assemble_package(frame,true)}else{
+                        if byte_len(frame)>=2 && be16(frame,0)==65529 {link_job(frame)}else{target_table(frame)}
+                    }
+                }
+            }
+        }
+    }
+}
+fn main()->Int {0}

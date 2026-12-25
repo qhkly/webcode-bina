@@ -1,0 +1,23 @@
+bapp 1
+class CatalogWord
+class CatalogScope
+class Product
+class Tag word:CatalogWord tagged-product:Product
+objects CatalogScope public-scope private-scope
+objects Product tea cup
+collection public-tags Tag
+collection private-tags Tag
+text-domain public-words CatalogWord public-scope
+text-domain private-words CatalogWord private-scope
+op public-add add.bina CatalogWord,Product - public-tags:r public-tags 0 result=1:added,0:already-present
+value-use public-add public-words 1 word
+op private-add add.bina CatalogWord,Product - private-tags:r private-tags 0 result=1:added,0:already-present
+value-use private-add private-words 1 word
+op public-search search.bina CatalogWord tea,cup public-tags:r - 0 matches
+value-use public-search public-words 0 -
+op private-search search.bina CatalogWord tea,cup private-tags:r - 0 matches
+value-use private-search private-words 0 -
+op public-same same.bina CatalogWord,CatalogWord - public-tags:r - 0 result=0:different-or-unknown,1:same
+value-use public-same public-words 0 -
+op length length.bina CatalogWord - public-tags:r - 0 length
+value-use length public-words 0 -

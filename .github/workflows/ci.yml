@@ -12,11 +12,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable
+      - run: cargo build --locked -p binary-grammar-exp --bins
       - run: cargo test --locked --workspace
       - run: cargo run --locked -p binary-grammar-exp --bin bina -- run examples/binary-programming/variables.bina
 
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: cargo build --locked -p binary-grammar-exp --bins
       - run: node --test tools/tests/mcp.test.mjs

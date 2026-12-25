@@ -1,0 +1,9 @@
+import keys.input(index:Int)->Bytes;
+import keys.exists(value:Bytes)->Bool;
+import keys.lookup(value:Bytes)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+fn main()->Int {
+    let key:Bytes=keys.input(1);
+    if keys.exists(key) {refs.count(refs.named("part-one"),keys.lookup(key))} else {0}
+}

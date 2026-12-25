@@ -1,0 +1,6 @@
+fn main()->Int {
+    let values=vec.new();
+    let first:Bool=vec.push(values,3);
+    let second:Bool=vec.push(values,5);
+    for item in values with total:Int=0 { next: total+item }
+}

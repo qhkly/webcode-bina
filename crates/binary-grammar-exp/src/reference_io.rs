@@ -25,20 +25,26 @@ pub struct SlotGrant<'a> {
     pub targets: &'a [NodeId],
 }
 
+#[derive(Clone)]
 pub(crate) struct Slot {
     pub(crate) binding: NodeId,
     pub(crate) initial: NodeId,
     pub(crate) current: NodeId,
     pub(crate) writable: bool,
     pub(crate) targets: BTreeSet<NodeId>,
+    // Only typed authority can admit an exact-class node created durably
+    // by this invocation; raw authority remains a closed target set.
+    pub(crate) target_class:Option<NodeId>,
 }
 
 /// The constructor is derived from the authoritative class declarations.
+#[derive(Clone)]
 pub(crate) struct Constructor {
     pub(crate) class: NodeId,
     pub(crate) instance_of: NodeId,
     pub(crate) root: NodeId,
     pub(crate) scoped: bool,
+    pub(crate) remaining:usize,
     pub(crate) fields: BTreeMap<NodeId, BTreeSet<NodeId>>,
 }
 
@@ -84,22 +90,89 @@ fn visible_names(store: &Store, handles: &[NodeId]) -> R<BTreeMap<String, BTreeS
     Ok(names)
 }
 
-struct ReferenceEffects<'a> {
+/// Volatile memory owned by one trusted, exclusive-store session. Bina chooses
+/// layout and update rules. Host only provides bounds and commit staging.
+pub(crate) struct SessionMemory {
+    cells: Option<Box<[i64]>>,
+    generation:u64,
+    tokens: Vec<NodeId>,
+    ids: BTreeMap<NodeId, i64>,
+}
+fn next_cache_generation()->u64{
+    static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_update(std::sync::atomic::Ordering::Relaxed,std::sync::atomic::Ordering::Relaxed,|n|n.checked_add(1)).unwrap_or(0)
+}
+impl Default for SessionMemory{
+    fn default()->Self{Self{cells:None,generation:next_cache_generation(),tokens:Vec::new(),ids:BTreeMap::new()}}
+}
+impl SessionMemory {
+    pub(crate) fn clear(&mut self) { *self = Self::default(); }
+}
+struct MemoryTxn<'a> {
+    base: &'a mut SessionMemory,
+    allocated: Option<Box<[i64]>>,
+    writes: BTreeMap<usize, i64>,
+    tokens: Vec<NodeId>,
+    ids: BTreeMap<NodeId, i64>,
+    invalidated: bool,
+}
+impl<'a> MemoryTxn<'a> {
+    fn new(base: &'a mut SessionMemory) -> Self {
+        Self { base, allocated: None, writes: BTreeMap::new(), tokens: Vec::new(), ids: BTreeMap::new(), invalidated: false }
+    }
+    fn len(&self) -> Option<usize> { self.allocated.as_ref().or(self.base.cells.as_ref()).map(|a|a.len()) }
+    fn get(&self, i: usize) -> R<i64> {
+        let v=self.allocated.as_ref().or(self.base.cells.as_ref()).and_then(|a|a.get(i)).ok_or("cache index outside allocation")?;
+        Ok(*self.writes.get(&i).unwrap_or(v))
+    }
+    fn token(&mut self,n:NodeId) -> R<i64> {
+        if let Some(i)=self.base.ids.get(&n).or(self.ids.get(&n)) { return Ok(*i); }
+        let len=self.base.tokens.len()+self.tokens.len();
+        if len>=65_536 {return Err("cache token limit".into());}
+        let id=len as i64+1;
+        self.tokens.push(n);
+        self.ids.insert(n,id);
+        Ok(id)
+    }
+    fn node(&self,id:i64)->R<NodeId>{
+        let i=usize::try_from(id).ok().and_then(|n|n.checked_sub(1)).ok_or("invalid cache token")?;
+        if i<self.base.tokens.len(){Ok(self.base.tokens[i])}
+        else{self.tokens.get(i-self.base.tokens.len()).copied().ok_or("invalid cache token".into())}
+    }
+    fn commit(mut self){
+        if self.invalidated {self.base.clear();return;}
+        if self.allocated.is_some()||!self.writes.is_empty()||!self.tokens.is_empty(){self.base.generation=next_cache_generation();}
+        if let Some(cells)=self.allocated.take(){self.base.cells=Some(cells);}
+        if let Some(cells)=self.base.cells.as_mut(){
+            for (i,v) in self.writes {cells[i]=v;}
+        }
+        self.base.tokens.append(&mut self.tokens);
+        self.base.ids.append(&mut self.ids);
+    }
+}
+
+struct ReferenceEffects<'a,'m> {
+    values:Option<crate::value_domain::PreparedValues>,
     policy: Option<&'a mut dyn TargetPolicy>,
     handles: Vec<NodeId>,
     names: BTreeMap<String, BTreeSet<NodeId>>,
     builder: ChangeSetBuilder,
     constructor: Option<Constructor>,
     pending: Option<(NodeId, NodeId)>,
+    created_durable:BTreeMap<NodeId,NodeId>,
     allow_retain: bool,
     ids: BTreeMap<NodeId, i64>,
     slots: BTreeMap<(NodeId, NodeId), Slot>,
     calls: usize,
     writes: usize,
+    native_read_only:bool,
     slot_ids: BTreeSet<NodeId>,
+    scratch: Option<Box<[i64]>>,
+    memory: Option<MemoryTxn<'m>>,
+    original_handle_count: usize,
 }
 
-impl ReferenceEffects<'_> {
+impl ReferenceEffects<'_,'_> {
     fn node(&self, handle: i64) -> R<NodeId> {
         usize::try_from(handle)
             .ok()
@@ -194,11 +267,12 @@ impl ReferenceEffects<'_> {
         Ok(Val::Ref(self.node(index)?))
     }
     fn create_pairs(&mut self, pairs: Vec<(NodeId, NodeId)>) -> R<Val> {
-        let plan = self
+        let mut plan = self
             .constructor
             .take()
             .ok_or("constructor absent or already used")?;
-        if pairs.len() != plan.fields.len() || self.handles.len() >= MAX_HANDLES {
+        if plan.remaining>1&&(plan.scoped||self.policy.is_some()){return Err("multi-creation requires ordinary durable grant".into());}
+        if plan.remaining==0||pairs.len() != plan.fields.len() || self.handles.len() >= MAX_HANDLES {
             return Err("constructor requires every declared field exactly once".into());
         }
         let mut values = BTreeMap::new();
@@ -212,6 +286,7 @@ impl ReferenceEffects<'_> {
                 return Err("invalid constructor field or value type".into());
             }
         }
+        if let Some(v)=self.values.as_mut(){v.check_sequence_constructor(&values)?;}
         let needed = 1 + 4 * (1 + plan.fields.len()) as u64;
         if self.builder.peek_next_id().checked_add(needed).is_none() {
             return Err("node identity exhausted".into());
@@ -234,8 +309,13 @@ impl ReferenceEffects<'_> {
         };
         if plan.scoped {
             self.pending = Some((owner, plan.root));
-        }
-        for ((field, targets), binding) in plan.fields.into_iter().zip(bindings) {
+        } else { self.created_durable.insert(owner,plan.class); }
+        plan.remaining-=1;
+        // Retain the exact original constructor contract only when another
+        // bounded durable creation is explicitly granted. The final use
+        // moves the target sets, preserving the old single-create path.
+        let fields=if plan.remaining>0{plan.fields.clone()}else{std::mem::take(&mut plan.fields)};
+        for ((field, targets), binding) in fields.into_iter().zip(bindings) {
             let value = values[&field];
             self.slots.insert(
                 (owner, field),
@@ -243,14 +323,16 @@ impl ReferenceEffects<'_> {
                     binding,
                     initial: value,
                     current: value,
-                    writable: true,
+                    writable: !self.values.as_ref().is_some_and(|v|v.fields.contains(&field)),
                     targets,
+                    target_class:None,
                 },
             );
         }
         self.handles.push(owner);
         let handle = self.handles.len() as i64;
         self.ids.insert(owner, handle);
+        if plan.remaining>0{self.constructor=Some(plan);}
         Ok(Val::Int(handle))
     }
 }
@@ -349,8 +431,79 @@ fn stage_plain_fact(
     binding
 }
 
-impl HostImports for ReferenceEffects<'_> {
+impl ReferenceEffects<'_,'_>{
+    fn invoke_key(&mut self,import:&Import,args:&[Val])->R<Val>{
+        let v=self.values.as_mut().ok_or("ungranted key capability")?;
+        v.charge()?;
+        let (key,intern)=match(import.name.as_str(),args){
+            ("input",[Val::Int(index)])=>return Ok(Val::Bytes(v.input(*index)?)),
+            ("bytes",[Val::Ref(node)])=>{
+                if !self.ids.contains_key(node){return Err("value reference not visible".into());}
+                return Ok(Val::Bytes(v.bytes_for(*node)?));
+            },
+            ("exists",[Val::Bytes(bytes)])=>return Ok(Val::Bool(v.lookup(v.key(bytes)?).is_some())),
+            ("lookup",[Val::Bytes(bytes)])=>(v.key(bytes)?,false),
+            ("intern",[Val::Bytes(bytes)])=>(v.key(bytes)?,true),
+            ("slice_exists",[Val::Int(start),Val::Int(end)])=>{
+                let key=v.slice_key(*start,*end)?;
+                return Ok(Val::Bool(v.lookup(key).is_some()));
+            },
+            ("slice_lookup",[Val::Int(start),Val::Int(end)])=>(v.slice_key(*start,*end)?,false),
+            ("slice_intern",[Val::Int(start),Val::Int(end)])=>(v.slice_key(*start,*end)?,true),
+            _=>return Err("invalid key invocation".into()),
+        };
+        let node=if intern{
+            let existed=v.lookup(key).is_some();
+            if !existed && self.builder.peek_next_id().checked_add(5).is_none(){
+                return Err("node identity exhausted".into());
+            }
+            let node=v.intern(&mut self.builder,key)?;
+            if !existed {stage_plain_fact(&mut self.builder,node,v.instance_of,v.kind());}
+            node
+        }else{
+            v.lookup(key).ok_or("unknown key")?
+        };
+        if !self.ids.contains_key(&node){
+            if self.handles.len()>=MAX_HANDLES {return Err("reference handle budget".into());}
+            self.handles.push(node);
+            self.ids.insert(node,self.handles.len() as i64);
+        }
+        // Only designated constructor fields receive an exact domain-validated
+        // invocation-input key. Unrelated targets are untouched.
+        if let Some(constructor)=self.constructor.as_mut(){
+            for field in &v.fields {
+                constructor.fields.get_mut(field).ok_or("missing value target field")?.insert(node);
+            }
+        }
+        Ok(Val::Ref(node))
+    }
+}
+impl HostImports for ReferenceEffects<'_,'_> {
+    fn native_cache_view(&self)->Option<(u64,&[i64])>{
+        if !self.native_read_only{return None;}
+        let m=self.memory.as_ref()?;
+        if m.invalidated||m.allocated.is_some()||!m.writes.is_empty()||!m.tokens.is_empty()||m.base.generation==0{return None;}
+        Some((m.base.generation,m.base.cells.as_deref()?))
+    }
+    fn native_cache_charge(&mut self,count:usize)->bool{
+        if self.native_cache_view().is_none(){return false;}
+        if let Some(left)=self.calls.checked_sub(count){self.calls=left;true}else{false}
+    }
+
     fn supports(&self, import: &Import) -> bool {
+        if import.alias=="keys" {return self.values.as_ref().is_some_and(|v|v.supports(import));}
+        if import.alias == "cache" {
+            return self.memory.is_some() && matches!((import.name.as_str(), import.parameters.as_slice(), import.returns),
+                ("invalidate", [], Ty::Bool) | ("size", [], Ty::Int) | ("alloc", [Ty::Int], Ty::Bool) |
+                ("read", [Ty::Int], Ty::Int) | ("write", [Ty::Int, Ty::Int], Ty::Bool) |
+                ("token", [Ty::Ref], Ty::Int) | ("resolve", [Ty::Int], Ty::Ref));
+        }
+        if import.alias == "scratch" {
+            return matches!((import.name.as_str(), import.parameters.as_slice(), import.returns),
+                ("alloc", [Ty::Int], Ty::Bool) |
+                ("read", [Ty::Int], Ty::Int) |
+                ("write", [Ty::Int, Ty::Int], Ty::Bool));
+        }
         if import.alias != "refs" {
             return false;
         }
@@ -359,7 +512,9 @@ impl HostImports for ReferenceEffects<'_> {
             import.parameters.as_slice(),
             import.returns,
         ) {
-            ("input", [Ty::Int], Ty::Ref) | ("named", [Ty::Bytes], Ty::Ref) => true,
+            ("input", [Ty::Int], Ty::Ref) | ("named", [Ty::Bytes], Ty::Ref)
+            | ("ordinal", [Ty::Ref], Ty::Int) => true,
+            ("rows", [Ty::Ref], Ty::Int) | ("snapshot", [Ty::Ref, Ty::Int, Ty::Int], Ty::Int) => true,
             ("create", [Ty::Bytes], Ty::Int | Ty::Ref) => self.constructor.is_some(),
             ("create", parameters, Ty::Ref) => self.constructor.as_ref().is_some_and(|plan| {
                 parameters.len() == plan.fields.len() * 2
@@ -369,6 +524,9 @@ impl HostImports for ReferenceEffects<'_> {
                         .all(|pair| matches!(pair[0], Ty::Bytes | Ty::Ref) && pair[1] == Ty::Ref)
             }),
             ("retain", [Ty::Int | Ty::Ref], Ty::Bool) => self.allow_retain,
+            ("find", [Ty::Ref | Ty::Bytes, Ty::Ref], Ty::Ref)
+            | ("count", [Ty::Ref | Ty::Bytes, Ty::Ref], Ty::Int)
+            | ("select", [Ty::Ref | Ty::Bytes, Ty::Ref, Ty::Int], Ty::Ref) => true,
             ("get", [Ty::Int, Ty::Int], Ty::Int)
             | ("get", [Ty::Ref, Ty::Ref | Ty::Bytes], Ty::Ref) => true,
             ("set", [Ty::Int, Ty::Int, Ty::Int], Ty::Bool)
@@ -382,6 +540,111 @@ impl HostImports for ReferenceEffects<'_> {
             return Err("ungranted reference capability".into());
         }
         self.calls = self.calls.checked_sub(1).ok_or("reference call budget")?;
+        if import.alias=="keys" {return self.invoke_key(import,args);}
+        if import.alias == "cache" {
+            if self.memory.as_ref().unwrap().invalidated { return Err("cache invalidated".into()); }
+            let index=|n:i64|usize::try_from(n).map_err(|_|"invalid cache index".to_string());
+            return match (import.name.as_str(),args) {
+                ("token",[Val::Ref(n)]) => {
+                    let ordinal=self.reference_index(*n)?;
+                    if ordinal as usize>self.original_handle_count {return Err("new invocation reference cannot be cached".into());}
+                    Ok(Val::Int(self.memory.as_mut().unwrap().token(*n)?))
+                }
+                ("resolve",[Val::Int(id)]) => {
+                    let n=self.memory.as_ref().unwrap().node(*id)?;
+                    self.reference_index(n)?;
+                    Ok(Val::Ref(n))
+                }
+                ("invalidate",[])=>{self.memory.as_mut().unwrap().invalidated=true;Ok(Val::Bool(true))}
+                ("size",[]) => Ok(Val::Int(self.memory.as_ref().unwrap().len().map_or(-1,|n|n as i64))),
+                ("alloc",[Val::Int(n)]) => {
+                    let n=index(*n)?;
+                    let m=self.memory.as_mut().unwrap();
+                    if n>65_536 || m.len().is_some(){return Err("cache allocation limit".into());}
+                    self.calls=self.calls.checked_sub(n).ok_or("reference call budget")?;
+                    m.allocated=Some(vec![0;n].into_boxed_slice()); Ok(Val::Bool(true))
+                }
+                ("read",[Val::Int(i)])=>Ok(Val::Int(self.memory.as_ref().unwrap().get(index(*i)?)?)),
+                ("write",[Val::Int(i),Val::Int(v)])=>{
+                    let m=self.memory.as_mut().unwrap();
+                    let i=index(*i)?;
+                    m.get(i)?;
+                    m.writes.insert(i,*v);
+                    Ok(Val::Bool(true))
+                }
+                _=>Err("invalid cache operation".into()),
+            };
+        }
+        // Bounded, invocation-local contiguous cells; no container algorithm
+        // or physical graph identity is exposed. Allocation is charged per cell.
+        if import.alias == "scratch" {
+            let index = |n: i64| usize::try_from(n).map_err(|_| "invalid scratch index".to_string());
+            return match (import.name.as_str(), args) {
+                ("alloc", [Val::Int(n)]) => {
+                    let n = index(*n)?;
+                    if self.scratch.is_some() || n > 65_536 {
+                        return Err("scratch allocation limit".into());
+                    }
+                    self.calls = self.calls.checked_sub(n).ok_or("reference call budget")?;
+                    self.scratch = Some(vec![0; n].into_boxed_slice());
+                    Ok(Val::Bool(true))
+                }
+                ("read", [Val::Int(i)]) => {
+                    let v = self.scratch.as_ref().and_then(|a| a.get(index(*i).ok()?))
+                        .ok_or("scratch index outside allocation")?;
+                    Ok(Val::Int(*v))
+                }
+                ("write", [Val::Int(i), Val::Int(v)]) => {
+                    let cell = self.scratch.as_mut().and_then(|a| a.get_mut(index(*i).ok()?))
+                        .ok_or("scratch index outside allocation")?;
+                    *cell = *v;
+                    Ok(Val::Bool(true))
+                }
+                _ => Err("invalid scratch operation".into()),
+            };
+        }
+        // An ordinal is only an invocation-local capability table position,
+        // not a durable NodeId. Re-entry still uses checked refs.input.
+        if import.name == "ordinal" {
+            let [Val::Ref(n)] = args else { return Err("invalid reference ordinal".into()); };
+            return Ok(Val::Int(self.reference_index(*n)?));
+        }
+        // Generic authorized field projection: owner/value ordinal pairs in
+        // canonical slot order. Layout, indexing and lookup policy are Bina's.
+        if matches!(import.name.as_str(), "rows" | "snapshot") {
+            let (field, output) = match args {
+                [Val::Ref(field)] if import.name == "rows" => (*field, None),
+                [Val::Ref(field), Val::Int(start), Val::Int(capacity)] if import.name == "snapshot" => {
+                    (*field, Some((usize::try_from(*start).map_err(|_| "invalid snapshot offset")?,
+                        usize::try_from(*capacity).map_err(|_| "invalid snapshot capacity")?)))
+                }
+                _ => return Err("invalid field projection".into()),
+            };
+            self.reference_index(field)?;
+            self.calls = self.calls.checked_sub(self.slots.len()).ok_or("reference query budget")?;
+            let rows = self.slots.iter().filter(|((_, key), _)| *key == field);
+            if let Some((start, capacity)) = output {
+                let count = rows.clone().count();
+                let end = capacity.checked_mul(2).and_then(|n| start.checked_add(n))
+                    .ok_or("snapshot range overflow")?;
+                if count > capacity || self.scratch.as_ref().is_none_or(|a| end > a.len()) {
+                    return Err("snapshot exceeds scratch allocation".into());
+                }
+                self.calls = self.calls.checked_sub(count).ok_or("reference query budget")?;
+                // Validate every ordinal before modifying local scratch cells.
+                for ((owner, _), slot) in rows.clone() {
+                    self.reference_index(*owner)?;
+                    self.reference_index(slot.current)?;
+                }
+                let cells = self.scratch.as_mut().unwrap();
+                for (i, ((owner, _), slot)) in rows.enumerate() {
+                    cells[start + i*2] = self.ids[owner];
+                    cells[start + i*2 + 1] = self.ids[&slot.current];
+                }
+                return Ok(Val::Int(count as i64));
+            }
+            return Ok(Val::Int(rows.count() as i64));
+        }
         if import.name == "input" {
             let [Val::Int(index)] = args else {
                 return Err("invalid input selector".into());
@@ -393,6 +656,53 @@ impl HostImports for ReferenceEffects<'_> {
                 return Err("invalid name selector".into());
             };
             return Ok(Val::Ref(self.named(name.as_slice(), None)?));
+        }
+        if matches!(import.name.as_str(), "find" | "count" | "select") {
+            let (selector, value, ordinal) = match args {
+                [selector, Val::Ref(value)] => (selector, value, None),
+                [selector, Val::Ref(value), Val::Int(ordinal)] => (
+                    selector, value,
+                    Some(usize::try_from(*ordinal).map_err(|_| "invalid query ordinal")?),
+                ),
+                _ => return Err("invalid reference query".into()),
+            };
+            self.reference_index(*value)?;
+            // Charge bounded work against the same invocation budget. Only
+            // already-authorized slots participate, including staged edits.
+            self.calls = self
+                .calls
+                .checked_sub(self.slots.len())
+                .ok_or("reference query budget")?;
+            let field = match selector {
+                Val::Ref(field) => {
+                    self.reference_index(*field)?;
+                    *field
+                }
+                Val::Bytes(name) => {
+                    let fields: BTreeSet<_> = self.slots.keys().map(|(_, field)| *field).collect();
+                    self.resolve_name(name.as_slice(), |id| fields.contains(&id))?
+                }
+                _ => return Err("invalid reference query field".into()),
+            };
+            let mut matches = self.slots.iter().filter_map(|((owner, key), slot)| {
+                (*key == field && slot.current == *value).then_some(*owner)
+            });
+            if import.name == "count" {
+                return Ok(Val::Int(matches.count() as i64));
+            }
+            if let Some(ordinal) = ordinal {
+                let owner = matches.nth(ordinal).ok_or("query ordinal out of range")?;
+                self.reference_index(owner)?;
+                return Ok(Val::Ref(owner));
+            }
+            let owner = matches
+                .next()
+                .ok_or("no matching object in granted scope")?;
+            if matches.next().is_some() {
+                return Err("ambiguous object query in granted scope".into());
+            }
+            self.reference_index(owner)?;
+            return Ok(Val::Ref(owner));
         }
         if import.name == "create" && import.parameters.len() > 1 {
             return self.create_named(args);
@@ -441,7 +751,7 @@ impl HostImports for ReferenceEffects<'_> {
     }
 }
 
-impl ReferenceEffects<'_> {
+impl ReferenceEffects<'_,'_> {
     fn invoke_checked(&mut self, import: &Import, args: &[Val]) -> R<Val> {
         match (import.name.as_str(), args) {
             ("create", [Val::Bytes(fields)]) => self.create(fields.as_slice()),
@@ -467,7 +777,8 @@ impl ReferenceEffects<'_> {
                     return Err("cannot assign a structural slot as a value".into());
                 }
                 let field = self.slots.get_mut(&key).ok_or("ungranted reference slot")?;
-                if !field.targets.contains(&value) {
+                let created_matches=self.created_durable.get(&value).is_some_and(|class|field.target_class==Some(*class));
+                if !field.targets.contains(&value)&&!created_matches {
                     return Err("reference value outside slot contract".into());
                 }
                 if !field.writable {
@@ -555,6 +866,7 @@ pub fn run_references(
                 current: value,
                 writable: grant.writable,
                 targets,
+                target_class:None,
             },
         );
     }
@@ -593,9 +905,39 @@ pub(crate) fn run_prepared_with_constructor(
     constructor: Option<Constructor>,
     policy: Option<&mut dyn TargetPolicy>,
 ) -> R<ReferenceRun> {
+    run_prepared_with_session(program, store, handles, ids, slots, slot_ids, max_calls, max_writes, constructor, policy, None)
+}
+
+pub(crate) fn run_prepared_with_session(
+    program: &Program,
+    store: &mut Store,
+    handles: &[NodeId],
+    ids: BTreeMap<NodeId, i64>,
+    slots: BTreeMap<(NodeId, NodeId), Slot>,
+    slot_ids: BTreeSet<NodeId>,
+    max_calls: usize,
+    max_writes: usize,
+    constructor: Option<Constructor>,
+    policy: Option<&mut dyn TargetPolicy>,
+    session: Option<&mut SessionMemory>,
+) -> R<ReferenceRun> {
+    run_prepared_with_values(program,store,handles,ids,slots,slot_ids,max_calls,max_writes,constructor,policy,session,None)
+}
+pub(crate) fn run_prepared_with_values(
+    program:&Program,store:&mut Store,handles:&[NodeId],ids:BTreeMap<NodeId,i64>,
+    slots:BTreeMap<(NodeId,NodeId),Slot>,slot_ids:BTreeSet<NodeId>,
+    max_calls:usize,max_writes:usize,constructor:Option<Constructor>,
+    policy:Option<&mut dyn TargetPolicy>,session:Option<&mut SessionMemory>,
+    values:Option<crate::value_domain::PreparedValues>,
+)->R<ReferenceRun>{
+    if values.is_some()&&(policy.is_some()||session.is_some()||constructor.as_ref().is_some_and(|c|c.scoped)){
+        return Err("value binding requires ordinary root invocation".into());
+    }
     let names = if program.imports().iter().any(|i| {
         i.alias == "refs"
             && (i.name == "named"
+                || (matches!(i.name.as_str(), "find" | "count" | "select")
+                    && i.parameters.first() == Some(&Ty::Bytes))
                 || (i.name == "create"
                     && i.parameters.len() > 1
                     && i.parameters.contains(&Ty::Bytes))
@@ -606,21 +948,32 @@ pub(crate) fn run_prepared_with_constructor(
     } else {
         BTreeMap::new()
     };
+    let native_read_only=max_writes==0&&constructor.is_none();
     let mut effects = ReferenceEffects {
+        values,
         policy,
         handles: handles.to_vec(),
         names,
         builder: store.builder(),
         allow_retain: constructor.as_ref().is_some_and(|c| c.scoped),
         pending: None,
+        created_durable:BTreeMap::new(),
         constructor,
         ids,
         slots,
         calls: max_calls,
         writes: max_writes,
+        native_read_only,
         slot_ids,
+        scratch: None,
+        memory: session.map(MemoryTxn::new),
+        original_handle_count: handles.len(),
     };
     let value = program.run_with_host(&mut effects)?;
+    if effects.values.is_some()&&!matches!(value,Val::Int(_)|Val::Bool(_)){
+        return Err("value-bound invocation cannot return reference or Bytes".into());
+    }
+    if let Some(v)=&effects.values{v.finish_sequence(effects.builder.len())?;}
     // Creation operations live in the private builder. A temporary object
     // that never escaped to the durable root has no committed identity.
     let temporary = effects.pending.map(|(owner, _)| owner);
@@ -644,6 +997,7 @@ pub(crate) fn run_prepared_with_constructor(
         Some(p) => stage_replacements(&mut builder, &fields, Some(&mut **p))?,
         None => stage_replacements(&mut builder, &fields, None)?,
     }
+    if let Some(v)=&effects.values{v.finish_sequence(builder.len())?;}
     let commit = if builder.is_empty() {
         None
     } else {
@@ -656,6 +1010,7 @@ pub(crate) fn run_prepared_with_constructor(
         };
         Some(info.map_err(|e| e.to_string())?)
     };
+    if let Some(memory)=effects.memory.take(){memory.commit();}
     Ok(ReferenceRun {
         value,
         commit,
@@ -771,6 +1126,7 @@ mod construction_tests {
                     instance_of: NodeId(3001),
                     root: NodeId(3002),
                     scoped,
+                    remaining:1,
                     fields,
                 };
                 let mut expected = ChangeSetBuilder::new(4000);
@@ -827,5 +1183,57 @@ mod encoding_tests {
         assert_eq!(encode_changes(&changes, &mut policy)?, changes.encode());
         assert_eq!(encode_changes(&ChangeSet::new(), &mut policy)?, [0; 4]);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod memory_transaction_tests {
+    use super::*;
+    #[test]
+    fn native_cache_generation_changes_only_on_publish_or_clear() {
+        let mut base=SessionMemory::default();let initial=base.generation;
+        assert_ne!(initial,SessionMemory::default().generation);
+        {let mut txn=MemoryTxn::new(&mut base);txn.allocated=Some(vec![0;1].into_boxed_slice());txn.writes.insert(0,7);}
+        assert_eq!(base.generation,initial);
+        {let mut txn=MemoryTxn::new(&mut base);txn.allocated=Some(vec![0;1].into_boxed_slice());txn.commit();}
+        let allocated=base.generation;assert_ne!(allocated,initial);
+        MemoryTxn::new(&mut base).commit();assert_eq!(base.generation,allocated);
+        {let mut txn=MemoryTxn::new(&mut base);txn.writes.insert(0,3);}
+        assert_eq!(base.generation,allocated);
+        {let mut txn=MemoryTxn::new(&mut base);txn.writes.insert(0,3);txn.commit();}
+        let updated=base.generation;assert_ne!(updated,allocated);
+        base.clear();assert_ne!(base.generation,updated);
+    }
+    #[test]
+    fn dropped_transaction_does_not_publish_cells_or_tokens() {
+        let mut base=SessionMemory::default();
+        {
+            let mut txn=MemoryTxn::new(&mut base);
+            txn.allocated=Some(vec![0;2].into_boxed_slice());
+            txn.writes.insert(0,7);
+            assert_eq!(txn.token(NodeId(12)).unwrap(),1);
+        }
+        assert!(base.cells.is_none());
+        assert!(base.tokens.is_empty());
+        {
+            let mut txn=MemoryTxn::new(&mut base);
+            txn.allocated=Some(vec![0;2].into_boxed_slice());
+            txn.writes.insert(0,7);
+            txn.token(NodeId(12)).unwrap();
+            txn.commit();
+        }
+        {
+            let mut txn=MemoryTxn::new(&mut base);
+            assert_eq!(txn.get(0).unwrap(),7);
+            txn.writes.insert(0,9);
+            assert_eq!(txn.token(NodeId(13)).unwrap(),2);
+        }
+        assert_eq!(base.cells.as_ref().unwrap()[0],7);
+        assert_eq!(base.tokens,vec![NodeId(12)]);
+        let mut txn=MemoryTxn::new(&mut base);
+        txn.invalidated=true;
+        txn.commit();
+        assert!(base.cells.is_none());
+        assert!(base.tokens.is_empty());
     }
 }

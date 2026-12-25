@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bina 持久化 | WebCode Bina</title><link rel="stylesheet" href="capabilities.css"></head>
+<body><main>
+<nav aria-label="主导航"><strong>WebCode Bina</strong><a href="../index.html">中文首页</a><a href="index.html">能力总览</a><a href="en/persistence.html">English</a><a href="https://github.com/qhkly/webcode-bina">GitHub</a></nav>
+<p class="breadcrumbs"><a href="index.html">Bina 能力总览</a> / Bina 持久化</p>
+<span class="badge public">公开代码可运行</span><p class="eyebrow">证据快照 · 2026-12-25</p>
+<h1>Bina 持久化</h1>
+<p class="lede">程序、数据与身份，不因进程退出而消失。</p>
+<section><h2>解决什么问题</h2>
+<p>普通程序将对象和数据库分别维护，重启后要重新建立映射。Bina 探索让语义网络本身就是可持久保存的程序和数据基础。</p>
+</section>
+<section><h2>如何用二元语义定义</h2>
+<p>一个节点具有稳定身份；类型、属性和值、函数和引用通过有向二元关系组织。存储提交与恢复保留这些关系，程序图和业务数据可分别管理权限和生命周期。</p>
+</section>
+<pre><code>关系示意（不是 Bina 源码）
+Order #1 → amount → 200
+Order #1 → state → open
+checked program network → persisted store → reopen</code></pre>
+<section><h2>实现状态：明确区分三层</h2>
+<div class="status-list"><article><h3>公开 main</h3>
+<p>公开源码可保存、重开、执行程序图并从图编译原生程序；另有受控引用、事务恢复、动态 UTF-8 精确身份、分段组合及有界 256 字节整文本原子持久化的实验代码。重复文本复用身份，顺序、授权、回滚与重启已经本机验收。不是任意长文本或完整对象数据库。 <a href="https://github.com/qhkly/webcode-bina/blob/main/examples/whole-text/README.md">查看公开样板/设计源码 →</a></p>
+</article>
+<article><h3>未公开本地候选</h3>
+<p>本次公开的是上述有界样板及实现源码；更通用结构和完整数据库能力不算已实现。</p>
+</article>
+<article><h3>目标及边界</h3>
+<p>目标是可版本迁移的对象/关系存储、嵌入式或独立数据服务、备份恢复与可测性能。尚不承诺生产数据库、完整 schema 迁移、HA 或通用吞吐量。</p>
+</article>
+</div>
+</section>
+<section><h2>公开代码：保存程序图，再从图执行</h2>
+<p>在公开 GitHub 仓库根目录运行；需要 Rust 工具链。</p>
+<pre><code>cargo build --locked -p binary-grammar-exp --bin bina
+D=$(mktemp -d)
+target/debug/bina store examples/binary-programming/condition.bina &quot;$D/graph&quot;
+target/debug/bina run &quot;$D/graph&quot;
+target/debug/bina build &quot;$D/graph&quot; &quot;$D/demo&quot;
+&quot;$D/demo&quot;</code></pre>
+<p>解释重开与编译后程序都输出 42。build 需要当前平台 Rust 编译工具链；执行已编译程序不需要 rustc。使用新目录。</p>
+</section>
+<section><h2>实测与限制</h2>
+<p>此示例验证恢复与行为一致；未在这里做数据库吞吐跑分。</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/PERSISTENCE.md">查看已公开技术文档</a></p>
+</section>
+<div class="cap-nav" aria-label="其他能力"><a href="transactions.html">Bina 事务</a><a href="query.html">Bina 查询</a><a href="cache.html">Bina 缓存</a><a href="search.html">Bina 搜索</a><a href="queues.html">Bina 消息队列</a><a href="logs.html">Bina 日志流</a><a href="calls.html">Bina 内部服务调用</a><a href="optimization.html">Bina 优化单元</a></div>
+<footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">路线图</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">架构开发目标</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">许可证</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.zh-CN.md">贝贝与 Bina 的二十问</a></footer>
+</main></body></html>

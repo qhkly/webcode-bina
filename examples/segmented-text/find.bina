@@ -1,0 +1,68 @@
+import keys.input(index:Int)->Bytes;
+import keys.exists(value:Bytes)->Bool;
+import keys.lookup(value:Bytes)->Ref;
+import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+
+fn extent_count(extent:Ref)->Int {
+    let code:Ref=refs.get(extent,"extent-code");
+    if code==refs.named("first-only") {1} else {
+        if code==refs.named("second-end") {2} else {
+            if code==refs.named("third-end") {3} else {
+                let valid:Bool=assert(code==refs.named("fourth-end"),"invalid extent");
+                4
+            }
+        }
+    }
+}
+fn first_width(right:Bytes)->Int {
+    let first:Int=byte_at(right,0);
+    if first<128 {1} else {
+        if first<224 {2} else {
+            if first<240 {3} else {4}
+        }
+    }
+}
+fn greedy(left:Bytes,right:Bytes)->Bool {
+    byte_len(left)+first_width(right)>15
+}
+fn canonical(n:Int,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bool {
+    let second:Bool=if n>=2 {greedy(a,b)} else {b=="~"};
+    let third:Bool=if n>=3 {greedy(b,c)} else {c=="~"};
+    let fourth:Bool=if n>=4 {greedy(c,d)} else {d=="~"};
+    assert(second && third && fourth,"noncanonical text split")
+}
+fn matching(field:Ref,extent:Ref,a:Ref,b:Ref,c:Ref,d:Ref,i:Int,n:Int)->Int {
+    if i==n {0} else {
+        let record:Ref=refs.select(field,a,i);
+        let match_record:Bool=refs.get(record,"text-extent")==extent && refs.get(record,"part-two")==b && refs.get(record,"part-three")==c && refs.get(record,"part-four")==d;
+        (if match_record {1} else {0})+matching(field,extent,a,b,c,d,i+1,n)
+    }
+}
+fn known(extent:Ref,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Int {
+    if keys.exists(a) && keys.exists(b) && keys.exists(c) && keys.exists(d) {
+        let field:Ref=refs.named("part-one");
+        let first:Ref=keys.lookup(a);
+        let count:Int=matching(field,extent,first,keys.lookup(b),keys.lookup(c),keys.lookup(d),0,refs.count(field,first));
+        let unique:Bool=assert(count<=1,"duplicate text record");
+        count
+    } else {0}
+}
+fn main()->Int {
+    let extent:Ref=refs.input(1);
+    let n:Int=extent_count(extent);
+    let a:Bytes=keys.input(1);
+    let b:Bytes=keys.input(2);
+    let c:Bytes=keys.input(3);
+    let d:Bytes=keys.input(4);
+    let valid:Bool=canonical(n,a,b,c,d);
+    if known(extent,a,b,c,d)==1 {
+        let prefix:Bytes=if n>=2 {byte_concat(a,b)} else {a};
+        let third:Bytes=if n>=3 {byte_concat(prefix,c)} else {prefix};
+        let complete:Bytes=if n>=4 {byte_concat(third,d)} else {third};
+        byte_len(complete)
+    } else {0}
+}

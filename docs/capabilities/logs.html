@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bina 日志流 | WebCode Bina</title><link rel="stylesheet" href="capabilities.css"></head>
+<body><main>
+<nav aria-label="主导航"><strong>WebCode Bina</strong><a href="../index.html">中文首页</a><a href="index.html">能力总览</a><a href="en/logs.html">English</a><a href="https://github.com/qhkly/webcode-bina">GitHub</a></nav>
+<p class="breadcrumbs"><a href="index.html">Bina 能力总览</a> / Bina 日志流</p>
+<span class="badge public">公开代码可运行</span><p class="eyebrow">证据快照 · 2026-12-25</p>
+<h1>Bina 日志流</h1>
+<p class="lede">让业务事件按顺序持久记录，并可由独立读取者重放。</p>
+<section><h2>解决什么问题</h2>
+<p>不同组件的日志要能够按身份、来源、时间与进度追踪，同时避免一次故障造成数据丢失或不明确的重复。</p>
+</section>
+<section><h2>如何用二元语义定义</h2>
+<p>事件、来源、顺序与负载由关系组织，独立读取者用各自的游标重复查看事件，不改变日志事实。派生索引、批量传输和压缩属于可选择优化；采集进度和保留期属于后续明确契约。</p>
+</section>
+<pre><code>设计示意（不是源码）
+Source → Event #1 → payload
+Reader A → cursor #0 → Event #1
+Reader B → cursor #0 → Event #1</code></pre>
+<section><h2>实现状态：明确区分三层</h2>
+<div class="status-list"><article><h3>公开 main</h3>
+<p>公开源码包含商城业务日志样板：库存预订和不可变事件同一次原子提交，两个独立读者按序重放而不消费日志，重复请求幂等，授权拒绝、失败回滚和重启已验。目前每域4个生命周期事件位置，满后拒绝新事件。不同于 WAL 和带确认槽的队列。 <a href="https://github.com/qhkly/webcode-bina/blob/main/examples/event-log/README.md">查看公开样板/设计源码 →</a></p>
+</article>
+<article><h3>未公开本地候选</h3>
+<p>本次公开有界本机日志样板；独立日志持续采集、跨机传输、保留和分布式日志管道尚非已验能力。</p>
+</article>
+<article><h3>目标及边界</h3>
+<p>当前样板每个作用域仅 4 个生命周期事件位置，达到上限会拒绝新事件，不宣称无限日志。持续采集、保留、批量、背压、分布式日志管道、跨 Store 原子性仍为后续目标。</p>
+</article>
+</div>
+</section>
+<section><h2>公开样板行为（状态示意，不是公网 API）</h2>
+<pre><code>预订库存 → 库存变更 + 事件 1 同时提交
+读取者 A 从 0 读取 → 事件 1
+读取者 B 从 0 读取 → 同一事件 1
+重试相同请求 → 无新事件
+重启 → 两个读取者仍可独立重放</code></pre>
+<p>业务日志不被读取消耗。重放依据原库存单元和事件历史校验当前库存；不是独立日志采集产品。</p>
+</section>
+<section><h2>实测与限制</h2>
+<p>已验单 Store 原子性、完整性、顺序、重启和重复，不给出未经验证的日志流吞吐量、端到端延迟或竞品比较。</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">查看已公开架构设计目标</a></p>
+</section>
+<div class="cap-nav" aria-label="其他能力"><a href="persistence.html">Bina 持久化</a><a href="transactions.html">Bina 事务</a><a href="query.html">Bina 查询</a><a href="cache.html">Bina 缓存</a><a href="search.html">Bina 搜索</a><a href="queues.html">Bina 消息队列</a><a href="calls.html">Bina 内部服务调用</a><a href="optimization.html">Bina 优化单元</a></div>
+<footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">路线图</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">架构开发目标</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">许可证</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.zh-CN.md">贝贝与 Bina 的二十问</a></footer>
+</main></body></html>

@@ -1,0 +1,33 @@
+import treemap.new()->Ref;
+import treemap.set(m:Ref,key:Int,value:Int)->Bool;
+import treemap.get(m:Ref,key:Int)->Int;
+import treemap.contains(m:Ref,key:Int)->Bool;
+import treemap.remove(m:Ref,key:Int)->Bool;
+import treemap.len(m:Ref)->Int;
+import treemap.lower_bound(m:Ref,key:Int)->Int;
+import treeset.new()->Ref;
+import treeset.insert(s:Ref,key:Int)->Bool;
+import treeset.contains(s:Ref,key:Int)->Bool;
+import treeset.remove(s:Ref,key:Int)->Bool;
+import treeset.len(s:Ref)->Int;
+import treeset.lower_bound(s:Ref,key:Int)->Int;
+fn main()->Bool {
+    let m:Ref=treemap.new();
+    let a:Bool=treemap.set(m,30,1);
+    let b:Bool=treemap.set(m,-8,2);
+    let c:Bool=treemap.set(m,10,3);
+    let d:Bool=treemap.set(m,10,4);
+    let before:Bool=treemap.len(m)==3 && treemap.get(m,10)==4 && treemap.lower_bound(m,-10)==-8 &&
+        treemap.lower_bound(m,10)==10 && treemap.lower_bound(m,11)==30;
+    let removed:Bool=treemap.remove(m,10);
+    let s:Ref=treeset.new();
+    let i:Bool=treeset.insert(s,30);
+    let j:Bool=treeset.insert(s,-8);
+    let k:Bool=treeset.insert(s,10);
+    let duplicate:Bool=treeset.insert(s,10)==false;
+    let r:Bool=treeset.lower_bound(s,0)==10 && treeset.lower_bound(s,11)==30;
+    let del:Bool=treeset.remove(s,10);
+    a && b && c && d && before && removed && treemap.contains(m,10)==false &&
+        treemap.lower_bound(m,0)==30 && i && j && k && duplicate && r && del &&
+        treeset.len(s)==2 && treeset.contains(s,10)==false && treeset.lower_bound(s,0)==30
+}

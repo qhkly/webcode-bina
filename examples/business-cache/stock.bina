@@ -1,0 +1,18 @@
+import refs.input(index:Int)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+fn main()->Int {
+    let unit:Ref=refs.input(1);
+    let status:Ref=refs.input(2);
+    let header:Ref=refs.input(3);
+    let product:Ref=refs.get(unit,"stock-product");
+    let authorized:Bool=assert(refs.get(product,"owner-catalog")==refs.get(header,"header-catalog"),"catalog mismatch");
+    if refs.get(unit,"stock-status")==status {0} else {
+        let epoch:Ref=refs.get(header,"current-epoch");
+        let next:Ref=refs.get(epoch,"epoch-next");
+        let fresh:Bool=assert(next!=epoch,"catalog version exhausted");
+        let updated:Bool=refs.set(unit,"stock-status",status);
+        let bumped:Bool=refs.set(header,"current-epoch",next);
+        1
+    }
+}

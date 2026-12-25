@@ -72,7 +72,7 @@ fn complete_graphs_and_diagnostics_match_with_bina_predicates() {
         "fn main() -> Bool { 1 <= 2 && 3 != 4 || false }",
         "fn main() -> Int { 42 } extra",
         "fn main() -> Int { @ }",
-        "fn main() -> Int { ! }",
+        "fn main() -> Int { @ }",
         "fn main() -> Int { 42",
         "fn main() -> Int { 未 }",
         "fn main() -> Int {\u{3000}42 }",
@@ -84,6 +84,13 @@ fn complete_graphs_and_diagnostics_match_with_bina_predicates() {
             "{source}"
         );
     }
+    // Ordinary prefix ! is new; the historical bootstrap lexer is unchanged.
+    let unary = "fn main() -> Bool { !true }";
+    assert!(source_to_graph(unary).is_ok());
+    assert!(source_to_graph_with_bina_lexer(unary, &lexer).unwrap_err().contains("invalid character !"));
+    let malformed = "fn main() -> Bool { ! }";
+    assert!(source_to_graph(malformed).unwrap_err().contains("expected operand after !"));
+    assert!(source_to_graph_with_bina_lexer(malformed, &lexer).unwrap_err().contains("invalid character !"));
     let over_budget = "+ ".repeat(4097);
     assert_eq!(
         source_to_graph_with_bina_lexer(&over_budget, &lexer),

@@ -1,9 +1,10 @@
 //! Graph-derived property contracts. Reuse the existing statement/role/binding
 //! grammar, not another persisted object or schema format.
 use crate::compiler::{Bytes, Program, Val};
+use crate::value_domain::{ValueBinding,PreparedValues};
 use crate::grammar::{is_experiment_kernel, is_statement};
 use crate::reference_io::{
-    run_prepared_with_constructor, Constructor, ReferenceRun, Slot, MAX_CALLS, MAX_HANDLES,
+    run_prepared_with_session, run_prepared_with_values, SessionMemory, Constructor, ReferenceRun, Slot, MAX_CALLS, MAX_HANDLES,
 };
 use binary_core::{Graph, NodeId};
 use binary_pattern::kernel::{MARKER_STATEMENT, ROLE_OBJECT, ROLE_PREDICATE, ROLE_SUBJECT};
@@ -35,6 +36,16 @@ pub struct FieldGrant {
 pub struct CreateGrant {
     pub class: NodeId,
     pub root: NodeId,
+}
+
+/// Authority over a bounded, homogeneous durable collection. Its membership
+/// is the root's direct outgoing edges, and its fields are the class's graph
+/// declarations, not a second schema or list of object grants.
+#[derive(Clone, Copy, Debug)]
+pub struct CollectionGrant {
+    pub root: NodeId,
+    pub class: NodeId,
+    pub writable: bool,
 }
 
 /// Semantic read result: the caller never needs the internal binding ID.
@@ -127,6 +138,7 @@ struct Reader<'a, 'p> {
     graph: &'a Graph,
     remaining: usize,
     cache: BTreeMap<NodeId, Vec<Fact>>,
+    semantic_cache: BTreeSet<NodeId>,
 }
 
 impl Reader<'_, '_> {
@@ -149,6 +161,7 @@ impl Reader<'_, '_> {
     }
 
     fn semantic_node(&mut self, node: NodeId) -> R<()> {
+        if self.semantic_cache.contains(&node) {return Ok(());}
         if !self.graph.node_exists(node)
             || is_experiment_kernel(node)
             || is_statement(self.graph, node)
@@ -162,6 +175,7 @@ impl Reader<'_, '_> {
         {
             return Err("structural binding is not a semantic node".into());
         }
+        self.semantic_cache.insert(node);
         Ok(())
     }
 
@@ -320,6 +334,7 @@ fn inspect_property_impl(
         graph: store.graph(),
         remaining: max_edges,
         cache: BTreeMap::new(),
+        semantic_cache:BTreeSet::new(),
     };
     validate_vocabulary(&mut reader, vocabulary)?;
     reader
@@ -359,6 +374,252 @@ pub fn run_typed_references(
     Ok((result.value, result.commit))
 }
 
+/// Derive object and field access from one explicit collection capability.
+/// Additional handles are supplied by the trusted host (e.g. assignment
+/// values); collection members, declared fields and their current values are
+/// visible by virtue of the grant. No unrelated root or graph is searched.
+/// Both discovery and execution consume the same bounded edge budget.
+pub fn run_typed_collection_references(
+    program: &Program,
+    store: &mut Store,
+    revision: u64,
+    vocabulary: Vocabulary,
+    extra_handles: &[NodeId],
+    grant: CollectionGrant,
+    max_edges: usize,
+    max_calls: usize,
+    max_writes: usize,
+) -> R<(Val, Option<CommitInfo>)> {
+    run_typed_collections_references(
+        program, store, revision, vocabulary, extra_handles, &[grant],
+        max_edges, max_calls, max_writes,
+    )
+}
+
+/// Run against explicitly granted collections in one transaction. A relationship
+/// is an ordinary reference value; it never implicitly grants access to the
+/// referenced object's fields. Duplicate roots/members are rejected so that
+/// overlapping read-only and writable grants have no ordering ambiguity.
+pub fn run_typed_collections_references(
+    program: &Program,
+    store: &mut Store,
+    revision: u64,
+    vocabulary: Vocabulary,
+    extra_handles: &[NodeId],
+    scopes: &[CollectionGrant],
+    max_edges: usize,
+    max_calls: usize,
+    max_writes: usize,
+) -> R<(Val, Option<CommitInfo>)> {
+    let result = run_typed_collection_impl(
+        program, store, revision, vocabulary, extra_handles, scopes, None, 0,
+        max_edges, max_calls, max_writes, None, None,
+    )?;
+    Ok((result.value, result.commit))
+}
+
+/// Derive field authority from explicitly scoped collections and optionally create
+/// one durable object in the same atomic commit as property updates. The
+/// constructor has its own explicit grant and must target one of these scopes.
+/// Existing objects retain their scope's write flag; the creation grant permits
+/// initialization of all declared fields on the new object, not edits to other
+/// members. A failed invocation publishes neither the new object nor any writes.
+pub fn run_typed_collection_creation(
+    program: &Program,
+    store: &mut Store,
+    revision: u64,
+    vocabulary: Vocabulary,
+    extra_handles: &[NodeId],
+    scopes: &[CollectionGrant],
+    create: CreateGrant,
+    max_edges: usize,
+    max_calls: usize,
+    max_writes: usize,
+) -> R<ReferenceRun> {
+    if !scopes.iter().any(|scope| scope.root == create.root && scope.class == create.class) {
+        return Err("constructor target is outside the collection scope".into());
+    }
+    run_typed_collection_impl(
+        program, store, revision, vocabulary, extra_handles, scopes, Some(create), 1,
+        max_edges, max_calls, max_writes, None, None,
+    )
+}
+
+/// Exact validated authority, only retained by a single exclusive application
+/// session. No cross-revision reuse, no broadened scope, bounded entry count.
+#[derive(Clone,PartialEq,Eq)]
+struct AuthorityKey {
+    revision:u64, vocabulary:[NodeId;3], extra:Vec<NodeId>,
+    scopes:Vec<(NodeId,NodeId,bool)>, create:Option<(NodeId,NodeId,usize)>,
+    budgets:[usize;3],
+}
+#[derive(Clone)]
+struct PreparedAuthority {
+    handles:Vec<NodeId>, ids:BTreeMap<NodeId,i64>,
+    slots:BTreeMap<(NodeId,NodeId),Slot>, fields:BTreeSet<NodeId>,
+    constructor:Option<Constructor>,
+}
+#[derive(Default)]
+pub(crate) struct AuthorityCache {
+    entries:Vec<(AuthorityKey,PreparedAuthority)>,
+}
+impl AuthorityCache {
+    pub(crate) fn clear(&mut self){self.entries.clear();}
+    fn find(&mut self,key:&AuthorityKey)->Option<PreparedAuthority>{
+        self.entries.retain(|(k,_)|k.revision==key.revision);
+        self.entries.iter().find(|(k,_)|k==key).map(|(_,p)|p.clone())
+    }
+    fn remember(&mut self,key:AuthorityKey,prepared:PreparedAuthority){
+        if self.entries.len()>=8 {self.entries.remove(0);}
+        self.entries.push((key,prepared));
+    }
+}
+// App roots may explicitly pass a bounded durable creation quota. Public
+// typed/scoped/policy wrappers above retain their historical 0/1 grants.
+pub(crate) fn run_typed_collection_impl(
+    program: &Program,
+    store: &mut Store,
+    revision: u64,
+    vocabulary: Vocabulary,
+    extra_handles: &[NodeId],
+    scopes: &[CollectionGrant],
+    create: Option<CreateGrant>,
+    create_limit:usize,
+    max_edges: usize,
+    max_calls: usize,
+    max_writes: usize,
+    session: Option<&mut SessionMemory>,
+    authority: Option<&mut AuthorityCache>,
+) -> R<ReferenceRun> {
+    run_typed_collection_with_values(program,store,revision,vocabulary,extra_handles,scopes,create,create_limit,
+        max_edges,max_calls,max_writes,session,authority,None)
+}
+pub(crate) fn run_typed_collection_with_values(
+    program:&Program,store:&mut Store,revision:u64,vocabulary:Vocabulary,extra_handles:&[NodeId],
+    scopes:&[CollectionGrant],create:Option<CreateGrant>,create_limit:usize,
+    max_edges:usize,max_calls:usize,max_writes:usize,session:Option<&mut SessionMemory>,
+    mut authority:Option<&mut AuthorityCache>,binding:Option<ValueBinding>,
+)->R<ReferenceRun>{
+    if revision != store.commits()
+        || extra_handles.len() > MAX_HANDLES
+        || max_edges > MAX_EDGES
+        || max_calls > MAX_CALLS
+        || max_writes > MAX_CALLS
+        || scopes.is_empty()
+        || scopes.len() > 32
+    {
+        return Err("stale revision or collection budget".into());
+    }
+    if create.is_some()!=(create_limit>0)||create_limit>MAX_HANDLES||create_limit>1&&create_limit>max_calls||create.is_some_and(|g|!scopes.iter().any(|s|s.root==g.root&&s.class==g.class)){return Err("invalid collection creation grant or budget".into());}
+    if binding.is_some()&&(session.is_some()||authority.is_some()){
+        return Err("value binding cannot reuse existing session authority".into());
+    }
+    let values=binding.map(|b|PreparedValues::prepare(store,b,vocabulary.instance_of)).transpose()?;
+    if values.as_ref().is_some_and(|v| v.quota()>0&&create.is_none()) {
+        return Err("value creation requires designated durable constructor".into());
+    }
+    let max_edges=max_edges.checked_sub(values.as_ref().map_or(0,PreparedValues::graph_cost)).ok_or("value graph budget")?;
+    let key=AuthorityKey{revision,vocabulary:[vocabulary.instance_of,vocabulary.has_field,vocabulary.value_type],
+        extra:extra_handles.to_vec(),scopes:scopes.iter().map(|s|(s.root,s.class,s.writable)).collect(),
+        create:create.map(|g|(g.root,g.class,create_limit)),budgets:[max_edges,max_calls,max_writes]};
+    if let Some(prepared)=authority.as_deref_mut().and_then(|cache|cache.find(&key)){
+        return run_prepared_with_session(program,store,&prepared.handles,prepared.ids,prepared.slots,
+            prepared.fields,max_calls,max_writes,prepared.constructor,None,session);
+    }
+    let mut handles = extra_handles.to_vec();
+    let mut seen: BTreeSet<_> = handles.iter().copied().collect();
+    if seen.len() != handles.len() {
+        return Err("duplicate collection handles".into());
+    }
+    let mut include = |node| -> R<()> {
+        if seen.insert(node) {
+            if handles.len() >= MAX_HANDLES {
+                return Err("collection handle budget".into());
+            }
+            handles.push(node);
+        }
+        Ok(())
+    };
+    let mut reader = Reader {
+        policy: None,
+        graph: store.graph(),
+        remaining: max_edges,
+        cache: BTreeMap::new(),
+        semantic_cache:BTreeSet::new(),
+    };
+    validate_vocabulary(&mut reader, vocabulary)?;
+    let mut roots = BTreeSet::new();
+    let mut owners = BTreeSet::new();
+    let mut grants = Vec::new();
+    for &grant in scopes {
+        if grant.class == grant.root || !roots.insert(grant.root) {
+            return Err("invalid or duplicate collection root".into());
+        }
+        reader.semantic_node(grant.root)?;
+        reader.semantic_node(grant.class)?;
+        let mut fields = BTreeSet::new();
+        for fact in reader.facts(grant.class)? {
+            if fact.predicate == vocabulary.has_field && !fields.insert(fact.value) {
+                return Err("ambiguous collection field declaration".into());
+            }
+        }
+        if fields.is_empty() || fields.len() > 32 {
+            return Err("collection requires 1..32 declared fields".into());
+        }
+        for &field in &fields {
+            reader.semantic_node(field)?;
+            if [
+                vocabulary.instance_of,
+                vocabulary.has_field,
+                vocabulary.value_type,
+            ]
+            .contains(&field)
+            {
+                return Err("collection field is a schema predicate".into());
+            }
+            reader.required(field, vocabulary.value_type)?;
+            include(field)?;
+        }
+        let members = reader.outgoing(grant.root)?;
+        if members
+            .len()
+            .checked_mul(fields.len())
+            .and_then(|n| n.checked_add(grants.len()))
+            .is_none_or(|n| n > MAX_HANDLES)
+        {
+            return Err("collection grant budget".into());
+        }
+        for owner in members {
+            if !owners.insert(owner) {
+                return Err("overlapping collection membership".into());
+            }
+            reader.semantic_node(owner)?;
+            if reader.required(owner, vocabulary.instance_of)?.value != grant.class {
+                return Err("collection contains a member of the wrong class".into());
+            }
+            include(owner)?;
+            for &field in &fields {
+                let (view, _) = reader.property(vocabulary, owner, field)?;
+                include(view.value)?;
+                grants.push(FieldGrant {
+                    owner,
+                    field,
+                    writable: grant.writable,
+                });
+            }
+        }
+    }
+    let remaining = reader.remaining;
+    // The graph has not changed; transfer facts and semantic checks already
+    // paid for during collection discovery instead of querying them twice.
+    let prepared=(std::mem::take(&mut reader.cache),std::mem::take(&mut reader.semantic_cache));
+    drop(reader);
+    run_typed_creation_impl(
+        program, store, revision, vocabulary, &handles, &grants, create, false, create_limit,
+        remaining, max_calls, max_writes, None, session, Some(prepared), authority.map(|a|(a,key)), values,
+    )
+}
+
 /// As above, optionally allow one durable instance creation. The guest
 /// calls refs.create(Bytes)->Int with little-endian (field,value) u16
 /// handle pairs. The new handle can be read or written within this run.
@@ -376,8 +637,8 @@ pub fn run_typed_creation(
     max_writes: usize,
 ) -> R<ReferenceRun> {
     run_typed_creation_impl(
-        program, store, revision, vocabulary, handles, grants, create, false, max_edges, max_calls,
-        max_writes, None,
+        program, store, revision, vocabulary, handles, grants, create, false, usize::from(create.is_some()), max_edges, max_calls,
+        max_writes, None, None, None, None, None,
     )
 }
 
@@ -406,9 +667,14 @@ pub fn run_typed_scoped_creation(
         grants,
         Some(create),
         true,
+        1,
         max_edges,
         max_calls,
         max_writes,
+        None,
+        None,
+        None,
+        None,
         None,
     )
 }
@@ -509,10 +775,15 @@ pub fn run_typed_creation_with_policy(
         grants,
         create,
         scoped,
+        usize::from(create.is_some()),
         max_edges,
         max_calls,
         max_writes,
         Some(policy),
+        None,
+        None,
+        None,
+        None,
     )
 }
 
@@ -586,10 +857,15 @@ fn run_typed_creation_impl(
     grants: &[FieldGrant],
     create: Option<CreateGrant>,
     scoped: bool,
+    create_limit:usize,
     max_edges: usize,
     max_calls: usize,
     max_writes: usize,
     policy: Option<&mut dyn TargetPolicy>,
+    session: Option<&mut SessionMemory>,
+    prepared: Option<(BTreeMap<NodeId,Vec<Fact>>,BTreeSet<NodeId>)>,
+    authority: Option<(&mut AuthorityCache,AuthorityKey)>,
+    values:Option<PreparedValues>,
 ) -> R<ReferenceRun> {
     if revision != store.commits()
         || handles.len() > MAX_HANDLES
@@ -600,6 +876,7 @@ fn run_typed_creation_impl(
     {
         return Err("stale revision or typed reference budget".into());
     }
+    if create.is_some()!=(create_limit>0)||create_limit>1&&(scoped||policy.is_some()||create_limit>max_calls||create_limit>MAX_HANDLES.saturating_sub(handles.len())){return Err("invalid durable creation budget".into());}
     let graph = store.graph();
     let voc = [
         vocabulary.instance_of,
@@ -628,11 +905,13 @@ fn run_typed_creation_impl(
     {
         return Err("invalid typed reference handles".into());
     }
+    let (cache,semantic_cache)=prepared.unwrap_or_default();
     let mut reader = Reader {
         policy,
         graph,
         remaining: max_edges,
-        cache: BTreeMap::new(),
+        cache,
+        semantic_cache,
     };
     validate_vocabulary(&mut reader, vocabulary)?;
     let mut types = BTreeMap::new();
@@ -640,6 +919,15 @@ fn run_typed_creation_impl(
         reader.semantic_node(node)?;
         if let Some(f) = reader.single(node, vocabulary.instance_of)? {
             types.insert(node, f.value);
+        }
+    }
+    if let Some(v)=&values{
+        reader.semantic_node(v.kind())?;
+        for node in v.existing_inputs(){
+            reader.semantic_node(node)?;
+            if reader.single(node,vocabulary.instance_of)?.map(|f|f.value)!=Some(v.kind()){
+                return Err("value domain nominal identity mismatch".into());
+            }
         }
     }
     let mut slots = BTreeMap::new();
@@ -690,6 +978,9 @@ fn run_typed_creation_impl(
         }
         let (view, actual) = reader.property(vocabulary, g.owner, g.field)?;
         let ty = view.value_type;
+        if g.writable&&values.as_ref().is_some_and(|v|v.kind()==ty){
+            return Err("value identity field is immutable".into());
+        }
         let targets = selector.select(ty, &mut reader.policy)?;
         remaining_targets = remaining_targets
             .checked_sub(targets.len())
@@ -705,6 +996,7 @@ fn run_typed_creation_impl(
                         current: actual.value,
                         writable: g.writable,
                         targets,
+                        target_class:reader.policy.is_none().then_some(ty),
                     },
                 )
                 .is_some()
@@ -718,20 +1010,29 @@ fn run_typed_creation_impl(
             reader.semantic_node(field)?;
             let ty = reader.required(field, vocabulary.value_type)?.value;
             reader.semantic_node(ty)?;
-            let targets = selector.select(ty, &mut reader.policy)?;
+            let dynamic=values.as_ref().is_some_and(|v|v.fields.contains(&field));
+            if values.as_ref().is_some_and(|v| (v.kind()==ty)!=dynamic) {
+                return Err("value constructor field type or grant mismatch".into());
+            }
+            let targets = if dynamic{BTreeSet::new()}else{selector.select(ty,&mut reader.policy)?};
+            let target_count=if dynamic{4}else{targets.len()};
             remaining_targets = remaining_targets
-                .checked_sub(targets.len())
+                .checked_sub(target_count.checked_mul(create_limit).ok_or("typed target budget")?)
                 .ok_or("typed target budget")?;
-            if targets.is_empty() {
+            if targets.is_empty()&&!dynamic {
                 return Err("constructor has no valid visible value".into());
             }
             fields.insert(field, targets);
+        }
+        if values.as_ref().is_some_and(|v|v.fields.iter().any(|f|!fields.contains_key(f))){
+            return Err("value field outside constructor".into());
         }
         Some(Constructor {
             class: g.class,
             instance_of: vocabulary.instance_of,
             root: g.root,
             scoped,
+            remaining:create_limit,
             fields,
         })
     } else {
@@ -740,17 +1041,12 @@ fn run_typed_creation_impl(
     let policy = reader.policy.take();
     drop(reader);
     drop(selector);
-    run_prepared_with_constructor(
-        program,
-        store,
-        handles,
-        ids,
-        slots,
-        field_ids,
-        max_calls,
-        max_writes,
-        constructor,
-        policy,
+    if let Some((cache,key))=authority {
+        cache.remember(key,PreparedAuthority{handles:handles.to_vec(),ids:ids.clone(),slots:slots.clone(),
+            fields:field_ids.clone(),constructor:constructor.clone()});
+    }
+    run_prepared_with_values(
+        program,store,handles,ids,slots,field_ids,max_calls,max_writes,constructor,policy,session,values,
     )
 }
 

@@ -1,0 +1,18 @@
+import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+import refs.create(f1:Bytes,v1:Ref,f2:Bytes,v2:Ref,f3:Bytes,v3:Ref,f4:Bytes,v4:Ref,f5:Bytes,v5:Ref)->Ref;
+
+fn main()->Int {
+    let key:Ref=refs.input(1);
+    let kind:Ref=refs.input(2);
+    if refs.get(key,"bou-key-unit")!=refs.named("bou-no-unit"){2}else{
+        let unit:Ref=refs.create("bou-unit-key",key,"bou-unit-kind",kind,
+            "bou-unit-scope",refs.get(key,"bou-key-scope"),
+            "bou-unit-state",refs.named("bou-registered"),
+            "bou-unit-current",refs.named("bou-no-version"));
+        let linked:Bool=refs.set(key,"bou-key-unit",unit);
+        if linked {1}else{0}
+    }
+}

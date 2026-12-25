@@ -1,0 +1,10 @@
+import refs.named(name:Bytes)->Ref;
+import refs.find(field:Bytes,value:Ref)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+
+fn main()->Ref {
+    let order:Ref=refs.find("amount",refs.named("200"));
+    let updated:Bool=refs.set(order,"amount",refs.named("100"));
+    refs.find("amount",refs.get(order,"amount"))
+}

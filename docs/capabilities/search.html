@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bina 搜索 | WebCode Bina</title><link rel="stylesheet" href="capabilities.css"></head>
+<body><main>
+<nav aria-label="主导航"><strong>WebCode Bina</strong><a href="../index.html">中文首页</a><a href="index.html">能力总览</a><a href="en/search.html">English</a><a href="https://github.com/qhkly/webcode-bina">GitHub</a></nav>
+<p class="breadcrumbs"><a href="index.html">Bina 能力总览</a> / Bina 搜索</p>
+<span class="badge public">公开代码可运行</span><p class="eyebrow">证据快照 · 2026-12-25</p>
+<h1>Bina 搜索</h1>
+<p class="lede">从关系进行精确关键词与前缀/子串查询，按需发展全文索引。</p>
+<section><h2>解决什么问题</h2>
+<p>数据库中的真实内容和外部搜索索引常常不同步，重复维护身份、字段、分词与索引状态。</p>
+</section>
+<section><h2>如何用二元语义定义</h2>
+<p>文档、字段、词项、位置以及索引定义都应能以稳定关系表达。倒排结构是可重建的查询布局；搜索结果必须符合指定索引版本和授权。</p>
+</section>
+<pre><code>设计示意（不是源码）
+Document A → text field → &quot;red tea&quot;
+Term red → posting → Document A
+Term tea → posting → Document A
+result → authorized document IDs</code></pre>
+<section><h2>实现状态：明确区分三层</h2>
+<div class="status-list"><article><h3>公开 main</h3>
+<p>公开源码包含精确关键词关系倒查及动态文本精确 UTF-8 前缀/子串样板：动态输入、授权过滤、内容指针切换、隐藏、回滚与重启。组合商城联查关键词和真实库存，售罄只从可用结果消失。不是全文引擎、分词或排名。 <a href="https://github.com/qhkly/webcode-bina/blob/main/examples/dynamic-catalog-search/README.md">查看公开样板/设计源码 →</a></p>
+</article>
+<article><h3>未公开本地候选</h3>
+<p>显式授权原生 15 字节文本只读接口以及商城浏览器→原生服务→浏览器的本机接续已验，但这批接口实现尚未公开；不可把它当作已上线或公开 API。</p>
+</article>
+<article><h3>目标及边界</h3>
+<p>现有候选不是全文引擎。分词、相关性排序、倒排索引同步、语言处理、删除/保留契约及更大规模性能属于后续目标。不承诺 Lucene 协议兼容；授权与隐私边界必须独立验证。</p>
+</article>
+</div>
+</section>
+<section><h2>公开样板行为（状态示意，不是公网 API）</h2>
+<pre><code>录入关键词 乌龙茶 → 商品 茶
+按关键词查询 → 茶
+按关键词和可用库存查询 → 茶
+预订至售罄 → 可用查询无结果
+目录查询仍找到 茶</code></pre>
+<p>精确关键词样板最大 15 UTF-8 字节；另一动态文本样板使用有界分段文本与独立查询输入。不是全文检索、分词或排名；隐藏是业务筛选，授权仍按实际作用域。</p>
+</section>
+<section><h2>实测与限制</h2>
+<p>小样本已与朴素扫描对照，但动态子串查询未显示可靠的显著速度提升；不提供未经完整验证的 QPS、延迟或竞品性能结论。</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">查看已公开架构设计目标</a></p>
+</section>
+<div class="cap-nav" aria-label="其他能力"><a href="persistence.html">Bina 持久化</a><a href="transactions.html">Bina 事务</a><a href="query.html">Bina 查询</a><a href="cache.html">Bina 缓存</a><a href="queues.html">Bina 消息队列</a><a href="logs.html">Bina 日志流</a><a href="calls.html">Bina 内部服务调用</a><a href="optimization.html">Bina 优化单元</a></div>
+<footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">路线图</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">架构开发目标</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">许可证</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.zh-CN.md">贝贝与 Bina 的二十问</a></footer>
+</main></body></html>

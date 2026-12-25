@@ -1,0 +1,52 @@
+import refs.named(name:Bytes)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+import keys.input(index:Int)->Bytes;
+import keys.exists(value:Bytes)->Bool;
+import keys.lookup(value:Bytes)->Ref;
+import keys.intern(value:Bytes)->Ref;
+import refs.input(index:Int)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+import refs.create(f1:Bytes,v1:Ref,f2:Bytes,v2:Ref,f3:Bytes,v3:Ref)->Ref;
+
+fn slot(i:Int)->Ref {
+    if i==1 {refs.named("slot-1")} else {
+        if i==2 {refs.named("slot-2")} else {
+            if i==3 {refs.named("slot-3")} else {
+                if i==4 {refs.named("slot-4")} else {
+                    if i==5 {refs.named("slot-5")} else {
+                        if i==6 {refs.named("slot-6")} else {
+                            if i==7 {refs.named("slot-7")} else {
+                                refs.named("slot-8")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn main()->Int {
+    let key:Bytes=keys.input(1);
+    let kind:Ref=refs.input(1);
+    let n:Int=refs.count(refs.named("slot-state"),refs.named("pending"))+refs.count(refs.named("slot-state"),refs.named("acknowledged"));
+    if keys.exists(key) {
+        let identity:Ref=keys.lookup(key);
+        let count:Int=refs.count(refs.named("message-id"),identity);
+        let valid:Bool=assert(count==1,"invalid receipt");
+        let old:Ref=refs.select(refs.named("message-id"),identity,0);
+        if refs.get(old,"message-kind")==kind {2} else {3}
+    } else {
+        if n>=8 {4} else {
+            let identity:Ref=keys.intern(key);
+            let position:Ref=slot(n+1);
+            let unused:Bool=assert(refs.count(refs.named("message-slot"),position)==0,"duplicate sequence");
+            let staged:Bool=refs.set(position,"slot-state",refs.named("pending"));
+            let event:Ref=refs.create("message-id",identity,"message-slot",position,"message-kind",kind);
+            let check:Bool=assert(refs.get(event,"message-id")==identity,"event creation failed");
+            1
+        }
+    }
+}

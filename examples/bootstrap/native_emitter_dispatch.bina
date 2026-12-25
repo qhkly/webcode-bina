@@ -1,4 +1,18 @@
+import type_scan.return_type(p:Bytes,expected:Bytes)->Bytes;
+import type_scan.check_node(p:Bytes,pos:Int,table:Bytes)->Bool;
+import type_scan.main_scope(p:Bytes)->Bytes;
+import type_scan.body_scope(p:Bytes,ids:Bytes)->Bytes;
+import type_scan.typed_scope(p:Bytes,ids:Bytes)->Bytes;
+import type_scan.typed_seeds(p:Bytes)->Bytes;
+import type_scan.function_seeds(p:Bytes)->Bytes;
+import rules.type_rule(rule:Int,actual:Bytes,expected:Bytes)->Bool;
+import symbols.resolve_symbols(table:Bytes,keys:Bytes)->Bytes;
+import symbols.resolve_symbol(table:Bytes,key:Bytes)->Bytes;
+import symbols.bind_calls(raw:Bytes,table:Bytes)->Bytes;
+import symbols.relocation_map(frame:Bytes)->Bytes;
+import symbols.numbered_records(frame:Bytes,rows:Bool)->Bytes;
 import ranges.package_ranges(p:Bytes,mode:Bytes)->Bytes;
+import ranges.typed_body_ranges(p:Bytes,table:Bytes)->Bytes;
 import output.export_symbols(p:Bytes)->Bytes;
 import output.call_targets(b:Bytes)->Bytes;
 import output.import_aliases(p:Bytes)->Bytes;
@@ -6,6 +20,8 @@ import window.dispatch_emission(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes
 import driver.export_request(p:Bytes,name:Bytes)->Bytes;
 import hash.compress_blocks(state:Bytes,data:Bytes)->Bytes;
 import hash.setup(n:Int)->Bytes;
+import hash.page_initial_blocks(page:Bytes)->Bytes;
+import hash.page_blocks(state:Bytes,data:Bytes)->Bytes;
 import header.executable_filter_text_size(n:Int)->Int;
 import header.executable_filter_prefix(n:Int,sig:Int)->Bytes;
 import header.executable_stage_text_size(n:Int)->Int;
@@ -125,26 +141,6 @@ fn reachable(edges:Bytes,request:Bytes)->Bytes {
     }
 }
 
-fn resolve_symbol(table:Bytes,key:Bytes)->Bytes {
-    if byte_len(table)>65534 || byte_len(key)<4 {bytes(0x)}else{
-        let r:Bytes=while st:Bytes=bytes(0x0000);byte_len(st)>=2 && be16(st,0)<byte_len(table){
-            let i:Int=be16(st,0);
-            let n:Int=byte_at(table,i);
-            let j:Int=i+1+n;
-            if n==0 || n>128 || j>=byte_len(table) {bytes(0x)}else{
-                let m:Int=byte_at(table,j);
-                let end:Int=j+1+m;
-                if m==0 || m>33 || end+8>byte_len(table) {bytes(0x)}else{
-                    let found:Bool=byte_slice(table,i,end)==key;
-                    if found && byte_len(st)!=2 {bytes(0x)}else{
-                        byte_concat(word(end+8),if found {byte_slice(table,end,end+8)}else{byte_slice(st,2,byte_len(st))})
-                    }
-                }
-            }
-        };
-        if byte_len(r)==10 && be16(r,0)==byte_len(table) {byte_slice(r,2,10)}else{bytes(0x)}
-    }
-}
 
 fn layout_word(n:Int)->Bytes {
     let hi:Int=while q:Int=0;(q+1)*256<=n{q+1};
@@ -162,15 +158,26 @@ fn executable_layout(a:Bytes,arity:Int)->Bytes {
         }
     }
 }
+fn image_page(a:Bytes,b:Bytes)->Bytes {
+    if byte_len(a)+byte_len(b)>4096 {bytes(0x)}else{
+        let zeros:Bytes=while z:Bytes=bytes(0x00);byte_len(z)<4096{byte_concat(z,z)};
+        byte_concat(byte_concat(a,b),byte_slice(zeros,0,4096-byte_len(a)-byte_len(b)))
+    }
+}
+fn checked_page(a:Bytes,b:Bytes)->Bytes {
+    let page:Bytes=image_page(a,b);
+    let digest:Bytes=hash.page_initial_blocks(page);
+    if byte_len(digest)!=32 {bytes(0x)}else{byte_concat(page,digest)}
+}
 pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
     if byte_len(op)!=3 {bytes(0x)}else{
         let k:Int=byte_at(op,0);
         let id:Int=byte_at(op,1);
         let arena:Int=byte_at(op,2);
         if arena>1 {bytes(0x)}else{
-            if k<6 {window.dispatch_emission(op,a,b,c,d)}else{
+            if k<6 || k==25 {window.dispatch_emission(op,a,b,c,d)}else{
             if k==6 {
-                if id==0 {bytes(0x42454d4954313602040103)}else{
+                if id==0 {bytes(0x42454d4954313702040103)}else{
                     let plan:Bytes=bytes(0x02040103);
                     let n:Int=byte_len(a);
                     if id!=1 || n>4 {bytes(0xff)}else{
@@ -180,16 +187,13 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
                     }
                 }
             }else{
-            if k==22 {ranges.package_ranges(a,b)}else{
+            if k==22 {if b==bytes(0x0d) {type_scan.return_type(a,c)}else{if b==bytes(0x0b) {type_scan.typed_seeds(a)}else{if b==bytes(0x0c) {type_scan.typed_scope(a,c)}else{if b==bytes(0x09) {type_scan.body_scope(a,c)}else{if b==bytes(0x0a) {type_scan.function_seeds(a)}else{if b==bytes(0x08) {type_scan.main_scope(a)}else{if b==bytes(0x05) {ranges.typed_body_ranges(a,c)}else{if b==bytes(0x07) {if type_scan.check_node(a,0,c) {bytes(0x01)}else{bytes(0x)}}else{if b==bytes(0x06) && byte_len(a)==1 {if rules.type_rule(byte_at(a,0),c,d) {bytes(0x01)}else{bytes(0x)}}else{ranges.package_ranges(a,b)}}}}}}}}}}else{
             if k==21 {output.export_symbols(a)}else{
-            if k==20 {output.call_targets(a)}else{
+            if k==20 {if b==bytes(0x00000000) {symbols.numbered_records(a,true)}else{if b==bytes(0x000000) {symbols.numbered_records(a,false)}else{if b==bytes(0x0000) {bytes(0x03)}else{if byte_len(b)==0 {output.call_targets(a)}else{symbols.bind_calls(output.call_targets(a),b)}}}}}else{
             if k==19 {output.import_aliases(a)}else{
-            if k==18 {
-                if byte_len(a)+byte_len(b)>4096 {bytes(0x)}else{
-                    let zeros:Bytes=while z:Bytes=bytes(0x00);byte_len(z)<4096{byte_concat(z,z)};
-                    byte_concat(byte_concat(a,b),byte_slice(zeros,0,4096-byte_len(a)-byte_len(b)))
-                }
-            }else{
+            if k==18 {image_page(a,b)}else{
+            if k==23 {checked_page(a,b)}else{
+            if k==24 {hash.page_blocks(a,b)}else{
             if k==17 {driver.export_request(a,b)}else{
             if k==15 {hash.compress_blocks(a,b)}else{
             if k==16 {if byte_len(a)==4 {hash.setup(le32(a,0))}else{bytes(0x)}}else{
@@ -197,10 +201,15 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
             if k==14 {if byte_len(a)==4 {sign.signature_finish(le32(a,0),b)}else{bytes(0x)}}else{
             if k==11 {output.package_batch(a)}else{
             if k==12 {if byte_len(b)==1 {output.package_record(byte_at(b,0),a)}else{bytes(0x)}}else{
-            if k==10 {resolve_symbol(a,b)}else{
+            if k==10 {if byte_len(b)>0 && byte_at(b,0)==0 {symbols.resolve_symbols(a,b)}else{symbols.resolve_symbol(a,b)}}else{
             if k==8 {allocate(a,b)}else{
             if k==9 {reachable(a,b)}else{
-            if k==7 {relocate(a,b)}else{
+            if k==7 {
+                if (while n:Int=byte_len(b);n>=16{n-16})==0 {relocate(a,b)}else{
+                    let mapping:Bytes=symbols.relocation_map(b);
+                    if byte_len(mapping)==0 {bytes(0x)}else{relocate(a,byte_slice(mapping,1,byte_len(mapping)))}
+                }
+            }else{
             bytes(0x)
     }
     }
@@ -217,6 +226,8 @@ pub fn emit_stage(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
     }
     }
     }
+}
+}
 }
 }
 }

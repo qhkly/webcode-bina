@@ -1,0 +1,12 @@
+import refs.input(index:Int)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+fn main()->Int {
+    let product:Ref=refs.input(1);
+    let value:Ref=refs.input(2);
+    if refs.get(product,"secondary-word")==value {0} else {
+        let changed:Bool=refs.set(product,"secondary-word",value);
+        let checked:Bool=assert(refs.get(product,"secondary-word")==value,"update not visible");
+        1
+    }
+}

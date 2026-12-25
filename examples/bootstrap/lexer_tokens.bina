@@ -1,6 +1,13 @@
+import chars.word(c:Int)->Bool;
+import chars.whitespace(c:Int)->Bool;
+import chars.pair(a:Int,b:Int)->Bool;
+import chars.single(c:Int)->Bool;
+import utf8.scalar(data:Bytes,offset:Int)->Int;
+import utf8.width(data:Bytes,offset:Int)->Int;
+
 fn word_chunk(data: Bytes, offset: Int, remaining: Int) -> Int {
     if remaining == 0 || offset == byte_len(data) { offset } else {
-        if word(byte_at(data, offset)) {
+        if chars.word(byte_at(data, offset)) {
             word_chunk(data, offset + 1, remaining - 1)
         } else { offset }
     }
@@ -8,25 +15,25 @@ fn word_chunk(data: Bytes, offset: Int, remaining: Int) -> Int {
 fn scan_word(data: Bytes, offset: Int) -> Int {
     let end: Int = word_chunk(data, offset, 16);
     if end == offset { 0 - 2 } else {
-        if end < byte_len(data) && word(byte_at(data, end)) {
+        if end < byte_len(data) && chars.word(byte_at(data, end)) {
             end * 4 + 3
         } else { end * 4 + 2 }
     }
 }
 pub fn scan(data: Bytes, offset: Int, continued: Bool) -> Int {
-    let c: Int = scalar(data, offset);
+    let c: Int = utf8.scalar(data, offset);
     if c == 0 - 2 {
         if continued { 0 - 2 } else { 0 }
     } else {
         if c < 0 { 0 - 2 } else {
-            if continued || word(c) { scan_word(data, offset) } else {
-                if whitespace(c) {
-                    (offset + width(data, offset)) * 4 + 1
+            if continued || chars.word(c) { scan_word(data, offset) } else {
+                if chars.whitespace(c) {
+                    (offset + utf8.width(data, offset)) * 4 + 1
                 } else {
-                    if offset + 1 < byte_len(data) && pair(c, byte_at(data, offset + 1)) {
+                    if offset + 1 < byte_len(data) && chars.pair(c, byte_at(data, offset + 1)) {
                         (offset + 2) * 4 + 2
                     } else {
-                        if single(c) { (offset + 1) * 4 + 2 } else { 0 - 1 }
+                        if chars.single(c) { (offset + 1) * 4 + 2 } else { 0 - 1 }
                     }
                 }
             }

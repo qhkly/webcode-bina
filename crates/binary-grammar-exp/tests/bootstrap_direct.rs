@@ -12,7 +12,7 @@ fn scanner_source() -> String {
     format!("{}\n{}\n{}",
         without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
         without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
-        include_str!("../../../examples/bootstrap/lexer_tokens.bina"))
+        lexer_tokens_fixture::unlinked_tokens())
 }
 const COMPILER_DEPS: &str = "root app driver\ndep driver lexer lexer\ndep driver assemble assemble\ndep assemble output output\ndep driver functions functions\ndep functions syntax syntax\ndep functions lowering lowering\ndep driver globals globals\ndep driver index index\ndep index syntax syntax\ndep driver syntax syntax\ndep driver lowering lowering\ndep driver module module\ndep module syntax syntax\ndep module declarations declarations\ndep declarations syntax syntax\ndep module lowering lowering\ndep module output output\ndep module exports exports\ndep exports output output\ndep lowering types types\ndep lowering output output\ndep lowering calls calls\ndep calls output output\n";
 fn compiler_sources() -> Vec<(&'static str,String)> {
@@ -779,11 +779,13 @@ fn direct_compiler_three_generations() -> Result<(),String> {
     let seed=std::process::Command::new(cli).arg("bootstrap-seed").arg(&sources).arg(&previous).output().unwrap();
     assert!(seed.status.success(),"seed: {}",String::from_utf8_lossy(&seed.stderr));
     let seed_lock=PackageLock::read(&previous.join("bina.lock"))?;
-    assert_eq!(seed_lock.packages.len(),14);
+    let bootstrap_sources=binary_grammar_exp::bootstrap::compiler_sources(&sources)?;
+    let source_names=bootstrap_sources.iter().map(|(name,_)|*name).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(seed_lock.packages.keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>(),source_names);
     // Compare all emitted bytes, not merely package filenames.
-    let expected=compiler_sources().into_iter().map(|(name,src)| {
-        Ok((name,compiler::compile_package(&compiler::check_source(&src)?)?))
-    }).collect::<Result<Vec<_>,String>>()?;
+    let expected=bootstrap_sources.iter().map(|(name,src)| {
+        Ok((*name,compiler::compile_package(&compiler::check_source(src)?)?))
+    }).collect::<Result<std::collections::BTreeMap<_,_>,String>>()?;
     for generation in 1..=3 {
         let root=dir.join(format!("stage-{generation}"));
         let rebuild=std::process::Command::new(cli).arg("bootstrap-rebuild")
@@ -791,12 +793,10 @@ fn direct_compiler_three_generations() -> Result<(),String> {
         assert!(rebuild.status.success(),"generation {generation}: {}",String::from_utf8_lossy(&rebuild.stderr));
         let lock=PackageLock::read(&root.join("bina.lock"))?;
         assert_eq!(lock.encode()?,seed_lock.encode()?);
-        let mut artifacts=Vec::new();
         for (name,bytes) in &expected {
             let package=&lock.packages[*name];
             let actual=std::fs::read(root.join("cache").join(format!("{}.bpk",package.sha256))).unwrap();
             assert_eq!(&actual,bytes,"generation {generation}: {name}");
-            artifacts.push(actual);
         }
         let mut store=PackageStore::open(&root.join("cache"))?;
         let current=store.link(&lock,None,"app")?;
@@ -831,7 +831,7 @@ fn direct_compiler_three_generations() -> Result<(),String> {
             {
                 use binary_grammar_exp::native_compiler::NativeCompiler;
                 use std::collections::BTreeSet;
-                let leaves=["lexer","output","types","globals","syntax","calls","index","exports","declarations","assemble","lowering","functions","module","driver"].into_iter().map(str::to_owned).collect::<BTreeSet<_>>();
+                let leaves=source_names.iter().map(|name|(*name).to_owned()).collect::<BTreeSet<_>>();
                 let mut emitter=binary_grammar_exp::native_compiler::NativeEmitter::build(&native_policy,&root)?;
                 let sample=compiler::compile_source_direct(&current,"pub fn f(x:Int)->Int{x+42} fn main()->Int{0}")?;
                 assert_eq!(emitter.emit(&sample,"f",false)?,compiler::emit_arm64_export(&native_policy,&sample,"f")?);
@@ -874,7 +874,7 @@ fn direct_compiler_three_generations() -> Result<(),String> {
                     ("imports".to_owned(),"import ext.f(x:Bytes)->Int; pub fn run(x:Bytes)->Int{ext.f(x)} fn main()->Int{run(bytes(0x2a))}".to_owned()),
                 ];
                 // Compile every actual bootstrap source, not only small samples.
-                sources.extend(compiler_sources().into_iter().map(|(name,src)|(name.to_owned(),src)));
+                sources.extend(bootstrap_sources.iter().map(|(name,src)|((*name).to_owned(),src.clone())));
                 for (name,source) in sources {
                     let expected=compiler::compile_source_direct(&current,&source)?;
                     let actual=native.compile(&source).map_err(|e|format!("native pipeline {name}: {e}"))?;
@@ -944,8 +944,13 @@ fn direct_compiler_three_generations() -> Result<(),String> {
                 // Replace the exact locked lexer package with a compatible
                 // signature that traps natively. The native path must fail,
                 // kill that runner and refuse a second invocation.
-                let bad_source="pub fn scan(data:Bytes,offset:Int,continued:Bool)->Int{byte_at(bytes(0x),0)} fn main()->Int{0}";
-                let bad=compiler::compile_source_direct(&current,bad_source)?;
+                // Keep the split lexer's imports reachable; inject the trap
+                // inside the real function rather than replacing the module.
+                let lexer_source=include_str!("../../../examples/bootstrap/lexer_tokens.bina");
+                let bad_source=lexer_source.replace("pub fn scan(data: Bytes, offset: Int, continued: Bool) -> Int {",
+                    "pub fn scan(data: Bytes, offset: Int, continued: Bool) -> Int { let trap:Int=byte_at(bytes(0x),0);");
+                assert_ne!(bad_source,lexer_source);
+                let bad=compiler::compile_source_direct(&current,&bad_source)?;
                 let bad_path=root.join("trapping-lexer.bpk");
                 std::fs::write(&bad_path,&bad).map_err(|e|e.to_string())?;
                 let digest=store.publish(&bad_path)?;
@@ -1042,7 +1047,7 @@ fn direct_compiler_three_generations() -> Result<(),String> {
             let actual=run(&source,&output);
             assert!(actual.status.success(),"{}",String::from_utf8_lossy(&actual.stderr));
             let compiled=std::fs::read(&output).unwrap();
-            assert_eq!(compiled,artifacts[2],"CLI output differs from self-hosted types package");
+            assert_eq!(&compiled,&expected["types"],"CLI output differs from self-hosted types package");
             assert!(!run(&source,&output).status.success(),"overwrote existing package");
             assert_eq!(std::fs::read(&output).unwrap(),compiled);
             let rejected=root.join("rejected.bpk");
@@ -1102,7 +1107,7 @@ fn direct_compiler_three_generations() -> Result<(),String> {
                 Bytes::new(&compiler::compile_package(&compiler::check_source("fn main()->Int{42}")?)?)?);
         }
         previous=root;
-        eprintln!("generation {generation}: public rebuild command, 14 identical packages, sample=42");
+        eprintln!("generation {generation}: public rebuild command, {} identical packages, sample=42",expected.len());
     }
     std::fs::remove_dir_all(dir).unwrap();
     Ok(())
@@ -1140,3 +1145,6 @@ fn direct_reference_types_match_seed_packages() -> Result<(),String> {
     std::fs::remove_dir_all(dir).unwrap();
     Ok(())
 }
+
+#[path = "support/lexer_tokens_fixture.rs"]
+mod lexer_tokens_fixture;

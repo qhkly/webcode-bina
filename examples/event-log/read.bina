@@ -1,0 +1,19 @@
+import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+fn main()->Int {
+    let position:Ref=refs.input(1);
+    let field:Ref=refs.named("event-sequence");
+    let n:Int=refs.count(field,position);
+    if n==0 {0} else {
+        let valid:Bool=assert(n==1,"duplicate log sequence");
+        let event:Ref=refs.select(field,position,0);
+        let product:Ref=refs.get(event,"event-product");
+        if product==refs.named("tea") {1} else {
+            let known:Bool=assert(product==refs.named("cup"),"unexpected product");
+            2
+        }
+    }
+}

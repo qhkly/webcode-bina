@@ -83,6 +83,9 @@ pub(super) enum Expr {
     Call(NodeId, Ty, Vec<Expr>),
     Let(NodeId, Box<Expr>, Box<Expr>),
     While(NodeId, Box<Expr>, Box<Expr>, Box<Expr>),
+    // Heap-only fold IDs in wire order: item, accumulator, exact len/get imports.
+    // Keep the ubiquitous Expr inline representation at the pre-fold size.
+    ArrayFold(Box<[NodeId; 4]>, Box<Expr>, Box<Expr>, Box<Expr>),
     Bin(Op, Box<Expr>, Box<Expr>),
     ByteLen(Box<Expr>),
     ByteSlice(Box<Expr>, Box<Expr>, Box<Expr>),
@@ -104,6 +107,14 @@ pub(super) enum Op {
     ByteAt,
     ByteConcat,
     BytePush,
+    Div,
+    Rem,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    Assert,
 }
 /// A suspended interpreter frame. Function and binding IDs belong to the
 /// checked graph snapshot, not to memory addresses or machine instructions.
@@ -127,10 +138,12 @@ pub struct DebugFault {
     pub function: Option<NodeId>,
     pub depth: usize,
     pub message: String,
+    /// Function identities from the entry frame to the first failing expression.
+    pub stack: Vec<Option<NodeId>>,
 }
 pub type DebugHook<'a> = dyn for<'e> FnMut(DebugEvent<'e>) -> R<()> + 'a;
 struct DebugContext<'a> {
-    hook: &'a mut DebugHook<'a>,
+    hook: Option<&'a mut DebugHook<'a>>,
     frames: Vec<DebugFrame>,
     sequence: u64,
     entry: bool,
@@ -156,6 +169,7 @@ impl DebugContext<'_> {
         node: Option<NodeId>,
         fuel: usize,
     ) -> R<()> {
+        if self.hook.is_none() { return Ok(()); }
         if self.sequence >= 100_000 {
             return Err("debug expression budget exceeded".into());
         }
@@ -166,7 +180,7 @@ impl DebugContext<'_> {
             .bindings
             .clone_from(env);
         let entry = std::mem::take(&mut self.entry);
-        let result = (self.hook)(DebugEvent {
+        let result = (self.hook.as_mut().expect("interactive hook"))(DebugEvent {
             sequence: self.sequence,
             entry,
             expression,
@@ -208,6 +222,50 @@ impl ExecutionStats {
     }
 }
 impl Expr {
+    pub(super) fn check_fold_imports(&self, imports: &BTreeMap<NodeId,Import>) -> R<()> {
+        use crate::collections::IterationKind;
+        fn bare(mut e:&Expr)->&Expr {
+            while let Expr::Located(_,inner)=e { e=inner; }
+            e
+        }
+        fn known_kind(e:&Expr,imports:&BTreeMap<NodeId,Import>,known:&BTreeMap<NodeId,IterationKind>)->Option<IterationKind> {
+            match bare(e) {
+                Expr::Ref(id,Ty::Ref)=>known.get(id).copied(),
+                Expr::Call(id,Ty::Ref,_)=>IterationKind::ALL.into_iter().find(|kind|imports.get(id)==crate::collections::standard_import(kind.constructor()).as_ref()),
+                _=>None,
+            }
+        }
+        fn walk(e:&Expr,imports:&BTreeMap<NodeId,Import>,known:&mut BTreeMap<NodeId,IterationKind>)->R<()> {
+            match e {
+                Expr::ArrayFold(fold_ids,a,b,c) => {
+                    let [_,_,len,get]=fold_ids.as_ref();
+                    let kind=IterationKind::from_imports(imports.get(len),imports.get(get))
+                        .ok_or("iteration requires exact standard array or Vec imports")?;
+                    if !matches!(bare(a),Expr::Ref(..)) || known_kind(a,imports,known)!=Some(kind) {
+                        return Err("iteration requires a local fixed Array or Vec matching its exact constructor (not unknown Ref or mismatched kind)".into());
+                    }
+                    walk(a,imports,known)?; walk(b,imports,known)?; walk(c,imports,known)?;
+                }
+                Expr::Located(_,a)|Expr::ByteLen(a) => walk(a,imports,known)?,
+                Expr::Call(_,_,args) => for a in args { walk(a,imports,known)?; },
+                Expr::Let(id,init,body)=>{
+                    walk(init,imports,known)?;
+                    let kind=known_kind(init,imports,known);
+                    if let Some(kind)=kind { known.insert(*id,kind); }
+                    let result=walk(body,imports,known);
+                    if kind.is_some() { known.remove(id); }
+                    result?;
+                }
+                Expr::Bin(_,a,b)=>{walk(a,imports,known)?;walk(b,imports,known)?;}
+                Expr::If(a,b,c)|Expr::While(_,a,b,c)|Expr::ByteSlice(a,b,c)=>{
+                    walk(a,imports,known)?; walk(b,imports,known)?; walk(c,imports,known)?;
+                }
+                Expr::Lit(_)|Expr::Ref(..)=>{}
+            }
+            Ok(())
+        }
+        walk(self,imports,&mut BTreeMap::new())
+    }
     fn kind(&self) -> &'static str {
         match self {
             Self::Located(_, expr) => expr.kind(),
@@ -215,6 +273,7 @@ impl Expr {
             Self::Ref(..) => "reference",
             Self::Let(..) => "let",
             Self::While(..) => "while",
+            Self::ArrayFold(..) => "array_fold",
             Self::Lit(..) => "literal",
             Self::If(..) => "if",
             Self::Bin(..) => "binary",
@@ -237,7 +296,7 @@ impl Expr {
                 a.collect_nodes(nodes);
                 b.collect_nodes(nodes);
             }
-            Self::If(a, b, c) | Self::While(_, a, b, c) | Self::ByteSlice(a, b, c) => {
+            Self::If(a, b, c) | Self::While(_, a, b, c) | Self::ByteSlice(a, b, c) | Self::ArrayFold(_,a,b,c) => {
                 a.collect_nodes(nodes);
                 b.collect_nodes(nodes);
                 c.collect_nodes(nodes);
@@ -258,6 +317,10 @@ impl Expr {
             Self::Let(_,a,b) | Self::Bin(_,a,b) => {
                 a.call_targets(out); b.call_targets(out);
             }
+            Self::ArrayFold(fold_ids,a,b,c) => {
+                let [_,_,len,get]=fold_ids.as_ref();
+                out.extend([*len,*get]); a.call_targets(out); b.call_targets(out); c.call_targets(out);
+            }
             Self::If(a,b,c) | Self::While(_,a,b,c) | Self::ByteSlice(a,b,c) => {
                 a.call_targets(out); b.call_targets(out); c.call_targets(out);
             }
@@ -277,6 +340,11 @@ impl Expr {
                 a.remap_calls(ids)?;
                 b.remap_calls(ids)?;
             }
+            Self::ArrayFold(fold_ids,a,b,c) => {
+                let [_,_,len,get]=fold_ids.as_mut();
+                *len=*ids.get(len).ok_or("unlinked array len")?; *get=*ids.get(get).ok_or("unlinked array get")?;
+                a.remap_calls(ids)?; b.remap_calls(ids)?; c.remap_calls(ids)?;
+            }
             Self::If(a, b, c) | Self::While(_, a, b, c) | Self::ByteSlice(a, b, c) => {
                 a.remap_calls(ids)?;
                 b.remap_calls(ids)?;
@@ -293,7 +361,7 @@ impl Expr {
             Self::Ref(_, ty) => *ty,
             Self::Call(_, ty, _) => *ty,
             Self::Let(_, _, body) => body.ty(),
-            Self::While(_, init, _, _) => init.ty(),
+            Self::While(_, init, _, _) | Self::ArrayFold(_,_,init,_) => init.ty(),
             Self::Lit(Val::Int(_)) => Ty::Int,
             Self::Lit(Val::Bool(_)) => Ty::Bool,
             Self::Lit(Val::Bytes(_)) => Ty::Bytes,
@@ -303,7 +371,7 @@ impl Expr {
             Self::Bin(Op::ByteConcat | Op::BytePush, _, _) => Ty::Bytes,
 
             Self::Bin(
-                Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::And | Op::Or,
+                Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::And | Op::Or | Op::Assert,
                 _,
                 _,
             ) => Ty::Bool,
@@ -336,6 +404,7 @@ impl Expr {
                         function: observer.frames.last().and_then(|f| f.function),
                         depth: observer.frames.len(),
                         message: message.clone(),
+                        stack: observer.frames.iter().map(|frame| frame.function).collect(),
                     });
                 }
             }
@@ -348,6 +417,66 @@ impl Expr {
             observer.observe(env, self.kind(), None, *fuel)?;
         }
         self.eval_inner(env, functions, depth, fuel, debug, profile, host)
+    }
+    // Keep fold-only state off the recursive evaluator's common stack frame.
+    // Older ordinary programs must retain their existing depth/fuel budget.
+    #[inline(never)]
+    fn eval_array_fold(
+        &self,
+        env: &mut BTreeMap<NodeId, Val>,
+        functions: &BTreeMap<NodeId, Function>,
+        depth: usize,
+        fuel: &mut usize,
+        debug: &mut Option<DebugContext<'_>>,
+        profile: &mut Option<ExecutionStats>,
+        host: &mut Option<HostContext<'_>>,
+    ) -> R<Val> {
+        let Self::ArrayFold(fold_ids, source, init, step) = self else {
+            return Err("expected array fold".into());
+        };
+        let [item, acc, len_target, get_target] = fold_ids.as_ref();
+        use crate::collections::IterationKind;
+        let kind=host.as_ref().and_then(|h|IterationKind::from_imports(h.imports.get(len_target),h.imports.get(get_target)))
+            .filter(|_|!functions.contains_key(len_target)&&!functions.contains_key(get_target))
+            .ok_or("iteration requires exact standard array or Vec imports")?;
+        let source_val = source.eval(env, functions, depth, fuel, debug, profile, host)?;
+        let initial = init.eval(env, functions, depth, fuel, debug, profile, host)?;
+        if item == acc || env.contains_key(item) || env.contains_key(acc) {
+            return Err("duplicate active fold binding".into());
+        }
+        let read = |target: NodeId, args: &[Val], fuel: &mut usize, host: &mut Option<HostContext<'_>>| -> R<Val> {
+            if depth >= MAX_DEPTH || *fuel == 0 { return Err("call budget exceeded".into()); }
+            *fuel -= 1;
+            let h=host.as_mut().ok_or("host grant absent")?;
+            let import=h.imports.get(&target).ok_or("array fold import missing")?;
+            let value=h.capabilities.invoke(import,args)?;
+            if !value_has_type(&value,import.returns) { return Err("host result type mismatch".into()); }
+            Ok(value)
+        };
+        // Pin structure after evaluating source and initial state. The
+        // invocation-local Arena denies push/pop through all aliases.
+        let pinned=kind==IterationKind::Vec;
+        if pinned { host.as_mut().ok_or("host grant absent")?.capabilities.begin_vec_iteration(&source_val)?; }
+        let result=(||{
+            let Val::Int(len)=read(*len_target, &[source_val.clone()], fuel, host)? else { return Err("iteration length type".into()); };
+            if len < 0 { return Err("invalid iteration length".into()); }
+            env.insert(*acc,initial);
+            for index in 0..len {
+                if *fuel == 0 { return Err("loop budget exceeded".into()); }
+                *fuel -= 1;
+                let value=read(*get_target,&[source_val.clone(),Val::Int(index)],fuel,host)?;
+                env.insert(*item,value);
+                let next=step.eval(env,functions,depth,fuel,debug,profile,host)?;
+                env.insert(*acc,next);
+            }
+            env.get(acc).cloned().ok_or("unbound fold state".into())
+        })();
+        env.remove(item); env.remove(acc);
+        if pinned {
+            let released=host.as_mut().ok_or("host grant absent")?.capabilities.end_vec_iteration(&source_val);
+            if result.is_ok() { released?; }
+        }
+        result
     }
     fn eval_inner(
         &self,
@@ -385,6 +514,9 @@ impl Expr {
                     if !value_has_type(&result, import.returns) {
                         return Err("host result type mismatch".into());
                     }
+                    if let Some(shadow)=host.as_mut().and_then(|h|h.shadow.as_mut()) {
+                        if import.alias=="cache"&&import.name=="read"{shadow.read(&values,&result);}
+                    }
                     return Ok(result);
                 }
                 let f = functions.get(id).ok_or("missing checked function")?;
@@ -397,15 +529,15 @@ impl Expr {
                     return Err("call budget exceeded".into());
                 }
                 *fuel -= 1;
+                if let Some(h)=host.as_mut(){if h.shadow.is_some(){
+                    if let Some(value)=native_before_call(h,*id,f,&callee,fuel){return Ok(Val::Int(value));}
+                }}
                 if let Some(observer) = debug {
                     // Capture the caller after argument evaluation (which may
                     // have entered nested calls), before suspending it.
-                    observer
-                        .frames
-                        .last_mut()
-                        .ok_or("missing caller frame")?
-                        .bindings
-                        .clone_from(env);
+                    if observer.hook.is_some() {
+                        observer.frames.last_mut().ok_or("missing caller frame")?.bindings.clone_from(env);
+                    }
                     observer.enter(*id);
                 }
                 if let Some(stats) = profile {
@@ -415,6 +547,7 @@ impl Expr {
                 let result = f
                     .body
                     .eval(&mut callee, functions, depth + 1, fuel, debug, profile, host);
+                if let Some(shadow)=host.as_mut().and_then(|h|h.shadow.as_mut()) {shadow.leave(*id,&result,*fuel);}
                 if let Some(stats) = profile {
                     stats.suspended_bindings -= env.len();
                 }
@@ -437,6 +570,7 @@ impl Expr {
                 env.remove(id);
                 result
             }
+            Self::ArrayFold(..) => self.eval_array_fold(env, functions, depth, fuel, debug, profile, host),
             Self::While(id, init, condition, step) => {
                 let value = init.eval(env, functions, depth, fuel, debug, profile, host)?;
                 if env.contains_key(id) {
@@ -492,6 +626,12 @@ impl Expr {
                     _ => {}
                 }
                 let b = b.eval(env, functions, depth, fuel, debug, profile, host)?;
+                if matches!(op, Op::Assert) {
+                    let (Val::Bool(condition), Val::Bytes(message)) = (a,b) else {
+                        return Err("invalid assertion operand types".into());
+                    };
+                    return super::assertion::bina_check_assert(condition,message.as_slice()).map(Val::Bool);
+                }
                 if matches!(op, Op::Eq | Op::Ne) {
                     return Ok(Val::Bool(if matches!(op, Op::Eq) {
                         a == b
@@ -533,7 +673,13 @@ impl Expr {
                 let (Val::Int(a), Val::Int(b)) = (a, b) else {
                     return Err("expected Int".into());
                 };
+                if matches!(op,Op::Div | Op::Rem) && b==0 {return Err("integer division by zero".into());}
+                if matches!(op, Op::Shl | Op::Shr) && !(0..64).contains(&b) {return Err("invalid shift count".into());}
                 let n = match op {
+                    Op::BitAnd => Some(a & b), Op::BitOr => Some(a | b), Op::BitXor => Some(a ^ b),
+                    Op::Shl => Some(a.wrapping_shl(b as u32)), Op::Shr => Some(a.wrapping_shr(b as u32)),
+                    Op::Div => a.checked_div(b),
+                    Op::Rem => a.checked_rem(b),
                     Op::Add => a.checked_add(b),
                     Op::Sub => a.checked_sub(b),
                     Op::Mul => a.checked_mul(b),
@@ -578,6 +724,7 @@ impl Expr {
                 init.rust_for(native),
                 body.rust_for(native)
             ),
+            Self::ArrayFold(..) => "panic!(\"array fold unsupported in native\")".into(),
             Self::While(id, init, condition, step) => format!(
                 "{{ let mut binding_{0} = {1}; while {2} {{ if *fuel == 0 {{ panic!(\"loop budget exceeded\"); }} *fuel -= 1; binding_{0} = {3}; }} binding_{0} }}",
                 id.0, init.rust_for(native), condition.rust_for(native), step.rust_for(native)
@@ -588,6 +735,7 @@ impl Expr {
             Self::Lit(Val::Bytes(b))=>format!("BinaBytes(vec!{:?})",b.as_slice()),
             Self::ByteLen(a)=>format!("(({}).0.len() as i64)",a.rust_for(native)),
             Self::ByteSlice(a,b,c)=>format!("{{let bytes={};let start={};let end={};BinaBytes(bytes.0.get(usize::try_from(start).expect(\"byte slice out of bounds\")..usize::try_from(end).expect(\"byte slice out of bounds\")).expect(\"byte slice out of bounds\").to_vec())}}",a.rust_for(native),b.rust_for(native),c.rust_for(native)),
+            Self::Bin(Op::Assert,a,b)=>format!("{{let condition={};let message={};bina_check_assert(condition,&message.0).unwrap_or_else(|err|panic!(\"{{}}\",err))}}",a.rust_for(native),b.rust_for(native)),
             Self::Bin(Op::ByteConcat,a,b)=>format!("bina_concat({}, {})",a.rust_for(native),b.rust_for(native)),
             Self::Bin(Op::BytePush,a,b)=>format!("bina_concat({}, BinaBytes(vec![u8::try_from({}).expect(\"byte value out of range\")]))",a.rust_for(native),b.rust_for(native)),
             Self::Bin(Op::ByteAt,a,b)=>format!("{{let bytes={};let index={}; *bytes.0.get(usize::try_from(index).expect(\"byte index out of bounds\")).expect(\"byte index out of bounds\") as i64}}",a.rust_for(native),b.rust_for(native)),
@@ -615,6 +763,13 @@ impl Expr {
                 };
                 format!("({} {symbol} {})", a.rust_for(native), b.rust_for(native))
             }
+            Self::Bin(op @ (Op::BitAnd | Op::BitOr | Op::BitXor), a, b) => format!("({} {} {})", a.rust_for(native), match op {Op::BitAnd=>"&",Op::BitOr=>"|",_=>"^"},b.rust_for(native)),
+            Self::Bin(op @ (Op::Shl | Op::Shr), a, b) => format!("{{let left={};let right={};if !(0..64).contains(&right){{panic!(\"invalid shift count\");}}left.{}(right as u32)}}",a.rust_for(native),b.rust_for(native),if matches!(op,Op::Shl){"wrapping_shl"}else{"wrapping_shr"}),
+            Self::Bin(op @ (Op::Div | Op::Rem), a, b) => format!(
+                "{{let left={};let right={};if right==0{{panic!(\"integer division by zero\");}}left.{}(right).expect(\"integer overflow\")}}",
+                a.rust_for(native),b.rust_for(native),
+                if matches!(op,Op::Div) {"checked_div"} else {"checked_rem"}
+            ),
             Self::Bin(op, a, b) => format!(
                 "({}).{}({}).expect(\"integer overflow\")",
                 a.rust_for(native),
@@ -659,12 +814,30 @@ pub struct Import {
 pub trait HostImports {
     fn supports(&self, import: &Import) -> bool;
     fn invoke(&mut self, import: &Import, args: &[Val]) -> R<Val>;
+    /// Optional read-only, stable, scoped cache image; no generic graph grant.
+    fn native_cache_view(&self)->Option<(u64,&[i64])>{None}
+    fn native_cache_charge(&mut self,_count:usize)->bool{false}
+    /// Trusted local hosts may opt in to protected Vec traversal. Hosts
+    /// that do not implement the guard fail closed; no new import exists.
+    fn begin_vec_iteration(&mut self, _value:&Val)->R<()> { Err("host lacks protected Vec traversal".into()) }
+    fn end_vec_iteration(&mut self, _value:&Val)->R<()> { Err("host lacks protected Vec traversal".into()) }
 }
 
 struct HostContext<'a> {
     imports: &'a BTreeMap<NodeId, Import>,
     capabilities: &'a mut dyn HostImports,
+    shadow: Option<&'a mut super::native_shadow::NativeShadow>,
 }
+// Keep the optional compiled path off the recursive interpreter frame. This
+// matters for the existing wide-AST debug-stack budget even when host=None.
+#[inline(never)]
+fn native_before_call(h:&mut HostContext<'_>,id:NodeId,f:&Function,callee:&BTreeMap<NodeId,Val>,fuel:&mut usize)->Option<i64>{
+    let shadow=h.shadow.as_mut()?;
+    let values=f.params.iter().filter_map(|(p,_)|callee.get(p).cloned()).collect::<Vec<_>>();
+    if let Some(value)=shadow.try_native(id,&values,fuel,h.capabilities){return Some(value);}
+    shadow.enter(id,values.into_iter(),*fuel,h.capabilities.native_cache_view());None
+}
+
 fn value_has_type(value: &Val, ty: Ty) -> bool {
     matches!((value, ty), (Val::Int(_), Ty::Int) | (Val::Bool(_), Ty::Bool) | (Val::Bytes(_), Ty::Bytes) | (Val::Ref(_), Ty::Ref))
 }
@@ -681,6 +854,17 @@ impl Executable {
         self.main.ty()
     }
     pub fn run(&self) -> R<Val> {
+        self.run_observer(&mut None)
+    }
+    pub(super) fn run_with_fault(&self)->(R<Val>,Option<DebugFault>){
+        let mut debug=Some(DebugContext{
+            hook:None,frames:vec![DebugFrame{function:None,bindings:BTreeMap::new()}],
+            sequence:0,entry:true,fault:None,hook_failed:false,
+        });
+        let result=self.run_observer(&mut debug);
+        (result,debug.and_then(|d|d.fault))
+    }
+    fn run_observer(&self,debug:&mut Option<DebugContext<'_>>) -> R<Val> {
         if !self.imports.is_empty() {
             return Err("program has unresolved package imports".into());
         }
@@ -690,20 +874,46 @@ impl Executable {
             &self.functions,
             0,
             &mut fuel,
-            &mut None,
+            debug,
             &mut None,
             &mut None,
         )
     }
     pub fn run_with_host(&self, capabilities: &mut dyn HostImports) -> R<Val> {
+        self.run_with_host_observer(capabilities, &mut None, None)
+    }
+    fn run_with_host_observer(
+        &self, capabilities: &mut dyn HostImports, debug: &mut Option<DebugContext<'_>>,shadow:Option<&mut super::native_shadow::NativeShadow>,
+    ) -> R<Val> {
         for import in self.imports.values() {
             if !capabilities.supports(import) {
                 return Err(format!("ungranted host import {}.{}", import.alias, import.name));
             }
         }
         let mut fuel = MAX_CALLS;
-        self.main.eval(&mut BTreeMap::new(), &self.functions, 0, &mut fuel,
-            &mut None, &mut None, &mut Some(HostContext { imports: &self.imports, capabilities }))
+        self.main.eval(
+            &mut BTreeMap::new(), &self.functions, 0, &mut fuel,
+            debug, &mut None,
+            &mut Some(HostContext { imports: &self.imports, capabilities, shadow }),
+        )
+    }
+    /// Same checked host invocation; only the first fault and stack are kept.
+    /// No variable snapshots, pauses, replay or extra evaluation are performed.
+    pub(super) fn run_with_host_fault(
+        &self, capabilities: &mut dyn HostImports,
+    ) -> (R<Val>, Option<DebugFault>) {
+        self.run_with_host_fault_shadow(capabilities,None)
+    }
+    pub(super) fn run_with_host_fault_shadow(
+        &self,capabilities:&mut dyn HostImports,shadow:Option<&mut super::native_shadow::NativeShadow>,
+    )->(R<Val>,Option<DebugFault>){
+        let mut debug = Some(DebugContext {
+            hook: None,
+            frames: vec![DebugFrame { function: None, bindings: BTreeMap::new() }],
+            sequence: 0, entry: true, fault: None, hook_failed: false,
+        });
+        let result = self.run_with_host_observer(capabilities, &mut debug,shadow);
+        (result, debug.and_then(|d| d.fault))
     }
     pub fn profile_run(&self) -> (R<Val>, ExecutionStats) {
         if !self.imports.is_empty() {
@@ -737,7 +947,7 @@ impl Executable {
         }
         let mut fuel = MAX_CALLS;
         let mut debug = Some(DebugContext {
-            hook,
+            hook: Some(hook),
             frames: vec![DebugFrame {
                 function: None,
                 bindings: BTreeMap::new(),
@@ -794,7 +1004,7 @@ impl Executable {
                 return Err(format!("ungranted host import {}.{}",import.alias,import.name));
             }
         }
-        self.call_export_inner(name,args,&mut Some(HostContext{imports:&self.imports,capabilities}))
+        self.call_export_inner(name,args,&mut Some(HostContext{imports:&self.imports,capabilities,shadow:None}))
     }
     fn call_export_inner(&self,name:&str,args:&[Val],host:&mut Option<HostContext<'_>>)->R<Val>{
         let id = self.exports.get(name).ok_or("function is not exported")?;
@@ -823,6 +1033,45 @@ impl Executable {
             host,
         )
     }
+    pub(super) fn contains_division(&self) -> bool {
+        fn uses(expr:&Expr)->bool {
+            match expr {
+                Expr::Bin(Op::Div|Op::Rem,_,_) => true,
+                Expr::Located(_,a)|Expr::ByteLen(a)=>uses(a),
+                Expr::Let(_,a,b)|Expr::Bin(_,a,b)=>uses(a)||uses(b),
+                Expr::If(a,b,c)|Expr::While(_,a,b,c)|Expr::ByteSlice(a,b,c)|Expr::ArrayFold(_,a,b,c)=>uses(a)||uses(b)||uses(c),
+                Expr::Call(_,_,args)=>args.iter().any(uses),
+                Expr::Lit(_)|Expr::Ref(..)=>false,
+            }
+        }
+        uses(&self.main)||self.functions.values().any(|f|uses(&f.body))
+    }
+    pub(super) fn contains_assertion(&self) -> bool {
+        fn uses(expr:&Expr)->bool {
+            match expr {
+                Expr::Bin(Op::Assert,_,_)=>true,
+                Expr::Located(_,a)|Expr::ByteLen(a)=>uses(a),
+                Expr::Let(_,a,b)|Expr::Bin(_,a,b)=>uses(a)||uses(b),
+                Expr::If(a,b,c)|Expr::While(_,a,b,c)|Expr::ByteSlice(a,b,c)|Expr::ArrayFold(_,a,b,c)=>uses(a)||uses(b)||uses(c),
+                Expr::Call(_,_,args)=>args.iter().any(uses),
+                Expr::Lit(_)|Expr::Ref(..)=>false,
+            }
+        }
+        uses(&self.main)||self.functions.values().any(|f|uses(&f.body))
+    }
+    pub(super) fn contains_bitwise(&self) -> bool {
+        fn uses(expr:&Expr)->bool {
+            match expr {
+                Expr::Bin(Op::BitAnd|Op::BitOr|Op::BitXor|Op::Shl|Op::Shr,_,_) => true,
+                Expr::Located(_,a)|Expr::ByteLen(a)=>uses(a),
+                Expr::Let(_,a,b)|Expr::Bin(_,a,b)=>uses(a)||uses(b),
+                Expr::If(a,b,c)|Expr::While(_,a,b,c)|Expr::ByteSlice(a,b,c)|Expr::ArrayFold(_,a,b,c)=>uses(a)||uses(b)||uses(c),
+                Expr::Call(_,_,args)=>args.iter().any(uses),
+                Expr::Lit(_)|Expr::Ref(..)=>false,
+            }
+        }
+        uses(&self.main)||self.functions.values().any(|f|uses(&f.body))
+    }
     pub(super) fn contains_type(&self, ty:Ty) -> bool {
         fn uses(e: &Expr, ty:Ty) -> bool {
             if e.ty() == ty {
@@ -832,7 +1081,7 @@ impl Executable {
                 Expr::Located(_, a) | Expr::ByteLen(a) => uses(a,ty),
                 Expr::Call(_, _, args) => args.iter().any(|a|uses(a,ty)),
                 Expr::Let(_, a, b) | Expr::Bin(_, a, b) => uses(a,ty) || uses(b,ty),
-                Expr::If(a, b, c) | Expr::ByteSlice(a, b, c) | Expr::While(_, a, b, c) => uses(a,ty) || uses(b,ty) || uses(c,ty),
+                Expr::If(a, b, c) | Expr::ByteSlice(a, b, c) | Expr::While(_, a, b, c) | Expr::ArrayFold(_,a,b,c) => uses(a,ty) || uses(b,ty) || uses(c,ty),
                 _ => false,
             }
         }
@@ -856,6 +1105,7 @@ impl Executable {
             }
         }
         let mut out = String::from("#![allow(unused_variables, unused_parens, dead_code)]\n");
+        if self.contains_assertion() { out.push_str(include_str!("assertion.rs")); }
         if self.contains_type(Ty::Bytes) {
             out.push_str(r#"#[derive(Clone, PartialEq, Eq)] struct BinaBytes(Vec<u8>);
 fn bina_concat(mut a:BinaBytes,b:BinaBytes)->BinaBytes{
@@ -998,4 +1248,12 @@ fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{write!(f,"0x")?;f
         out.push_str(&format!("fn main() {{ let depth = 0usize; let mut budget = {MAX_CALLS}usize; let fuel = &mut budget; let value = {}; println!(\"{{}}\", value); }}",self.main.rust()));
         out
     }
+}
+
+// The 64-bit pre-fold layout was 40 bytes. A previous inline fold variant
+// grew it to 64, increasing memory/stack cost for unrelated expressions.
+#[cfg(all(test, target_pointer_width = "64"))]
+#[test]
+fn common_expression_layout_stays_within_pre_fold_budget() {
+    assert!(std::mem::size_of::<Expr>() <= 40);
 }

@@ -1,0 +1,15 @@
+fn main()->Bool {
+    let s:Bytes="中文🙂é";
+    let v:Ref=vec.new();
+    let pushed:Bool=vec.push(v,int.parse("-42"));
+    let hi:Int=int.parse("9223372036854775807");
+    let lo:Int=int.parse("-9223372036854775808");
+    pushed && vec.get(v,0)==-42 && int.format(hi)=="9223372036854775807" &&
+      int.format(lo)=="-9223372036854775808" && int.parse(int.format(lo))==lo &&
+      int.parse("+00042")==42 && int.format(int.parse("-0"))=="0" &&
+      utf8.valid(s) && utf8.valid(bytes(0xff))==false &&
+      byte_len(s)==13 && utf8.len(s)==5 && utf8.at(s,2)==128578 &&
+      utf8.at(s,4)==769 && utf8.slice(s,2,4)=="🙂e" &&
+      utf8.slice(s,5,5)==bytes(0x) && utf8.from_codepoint(769)==bytes(0xcc81) &&
+      utf8.from_codepoint(128578)=="🙂"
+}

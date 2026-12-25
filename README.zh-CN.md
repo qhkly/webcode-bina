@@ -8,7 +8,7 @@
 
 让传统内存地址指针从语言的概念体系中消失，以统一的二元网络表达数据、关系、事件和程序，支持原生持久化，目标是既成为编程语言，也成为可演化的数据库。让 AI 更容易理解、编写和修改程序，降低开发复杂度，加快软件迭代速度。
 
-[English](README.md) · [设计初衷](docs/DESIGN.zh-CN.md) · [路线图](ROADMAP.md) · [语言参考](docs/LANGUAGE.md)
+[English](README.md) · [设计初衷](docs/DESIGN.zh-CN.md) · [路线图](ROADMAP.md) · [语言参考](docs/LANGUAGE.md) · [AI 编程智能体快速上手](docs/AGENT-QUICKSTART.md)
 
 > **推荐阅读：[从 A+B 到二元网络：贝贝与 Bina 的二十问](docs/BINA-QA.zh-CN.md)。** 一位初三 OI 编程爱好者的真实追问，以及这些问题如何推动语言设计。[English Q&A](docs/BINA-QA.md)
 
@@ -18,9 +18,11 @@
 
 首次公开预览：2026 年 12 月 13 日，v0.1.0-alpha.1。
 
+**本地开发候选，不是新的公开发布。** 已验证的研究切片单独记录：[商城索引演进](docs/MALL-INDEX-PILOT.md)、[优化单元与编译产物](docs/BOU-REGISTRY-PILOT.md)、[原生调用契约](docs/NATIVE-CALL-PILOT.md)、[动态值身份和本机跨进程事务](docs/decision/bina-immutable-value-domains.md)。这些隔离试验不表示已发布 alpha 具备生产数据库、网络服务或原生沙箱保证。
+
 为什么现实世界能够不断变化，而我们的程序、数据库结构和类型定义却难以同步演化？Bina 希望用节点和无标签的有向二元连接统一表达程序、数据、类型与上下文。文本代码是方便人类使用的表达，持久化二元图可以直接被检查、编译和执行。AI 可以参与构建网络，但不替代确定性的编译器。
 
-当前已经实现 Int、Bool、不可变局部变量、词法作用域、算术、相等和条件表达式，以及从持久化图生成原生可执行文件。完整函数、闭包、类、包、HTTP、FFI、MCP、IDE 与完整自举仍在研发路线图中。
+当前开发版已实现 Int、Bool、Bytes、逻辑引用 Ref、带类型的不可变局部绑定、函数、局部状态循环和从持久化图生成原生可执行文件。本地包锁与 MCP 编辑已有预览，订单样板已实现显式授权的对象持久化、关系查询及原子更新。文本类声明、生产级数据库服务、索引、并发、远程 MCP、完整 IDE 集成仍在路线图中；完整自举是可选研究。
 
 ## Bina 的四个核心理念
 
@@ -48,7 +50,7 @@ Bina 希望让内存地址指针从语言的概念体系中消失，而不是禁
 
 Bina 本身原生支持持久化是我们的目标：类、属性、实例、关系及业务逻辑使用同一种二元表达，不需要传统 ORM 映射和独立维护关系表。通过类型检查、版本化迁移和事务保护，让程序与持久化数据共同演化。统一存储引擎既可嵌入程序，也可作为 Docker 数据库服务独立运行；网络发布和原生二进制发布均保留数据持久化能力。
 
-商城和编译器自举并行开发。[本地商城示例](examples/mall/README.md)用模拟交易检验字节处理、库存和订单持久化。编译器逐步用 Bina 实现，最终要能脱离 Rust 编译器连续构建自身并编译商城。当前仍需 Rust 生成和检查通用程序图。[原生持久化设计](docs/PERSISTENCE.md) · [路线图](ROADMAP.md)
+优先完成可用语言和商城验收。[本地商城示例](examples/mall/README.md)用模拟交易检验字节处理、库存和订单持久化。Rust 可长期承担通用编译器、运行时和存储工作；保留已有 Bina 编译器成果，只在确有实际收益时继续迁移。[原生持久化设计](docs/PERSISTENCE.md) · [路线图](ROADMAP.md)
 
 安装当前稳定 Rust 工具链和系统链接器，然后运行：
 ```sh
@@ -61,7 +63,7 @@ bina store examples/binary-programming/variables.bina demo-store
 bina build demo-store demo
 ./demo
 ```
-输出 42。在 Windows 上使用 demo.exe。请使用新的存储目录和输出路径。本版仅在 macOS ARM64 完成实机验证，跨平台 CI 已配置，尚不承诺生产安全或性能。语言使用 MIT 开源许可，AI Studio 独立商业化。欢迎参与设计与测试。
+输出 42。在 Windows 上使用 demo.exe。请使用新的存储目录和输出路径。本版仅在 macOS ARM64 完成实机验证，跨平台 CI 已配置，尚不承诺生产安全或性能。当前版本采用 MITNC-1.0 源码可见许可（并非标准 MIT，见下方许可证），AI Studio 独立商业化。欢迎参与设计与测试。
 
 ## 长期愿景：让软件持续生长
 

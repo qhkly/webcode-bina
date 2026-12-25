@@ -1,0 +1,82 @@
+bapp 1
+# Named nominal types and their exact field contracts.
+class Product
+class RequestIdentity
+class StockState
+class OrderState
+class StockUnit stock-product:Product stock-status:StockState
+class Order order-product:Product unit:StockUnit request:RequestIdentity order-status:OrderState
+objects Product tea cup
+objects RequestIdentity req-a req-b req-c req-d
+objects StockState available reserved
+objects OrderState open
+object StockUnit tea-one stock-product=tea stock-status=available
+object StockUnit tea-two stock-product=tea stock-status=available
+object StockUnit cup-one stock-product=cup stock-status=available
+collection stock StockUnit tea-one tea-two cup-one
+collection orders Order
+# op name source input-types constants scopes create-scope write-budget output
+op stock reference-mall-stock-session.bina Product available stock:r,orders:r - 0 stock
+op orders reference-mall-orders.bina - open stock:r,orders:r - 0 orders
+op reserve reference-mall-reserve-session.bina Product,RequestIdentity available,reserved,open stock:w,orders:r orders 1 result=0:sold-out,1:created,2:already-created,3:request-conflict
+
+# BOU-1 registry: stable anchors, durable units, immutable version records.
+class BOUKind
+class BOUState
+class BOUValidation
+class BOUCostEvidence
+class BOUDigest
+class BOUDefinition bou-definition-digest:BOUDigest
+class BOUScope bou-scope-product:Product
+class BOUKey bou-key-unit:BOUUnit bou-key-scope:BOUScope
+class BOUUnit bou-unit-key:BOUKey bou-unit-kind:BOUKind bou-unit-scope:BOUScope bou-unit-state:BOUState bou-unit-current:BOUVersion
+class BOUDependency bou-dep-key:BOUKey bou-dep-product:Product bou-dep-sample:StockUnit
+class BOUVersion bou-ver-unit:BOUUnit bou-ver-previous:BOUVersion bou-ver-definition:BOUDefinition bou-ver-dependency:BOUDependency bou-ver-validation:BOUValidation bou-ver-cost:BOUCostEvidence
+objects BOUKind bou-index
+objects BOUState bou-missing bou-registered bou-withdrawn
+objects BOUValidation bou-unverified
+objects BOUCostEvidence bou-unmeasured
+objects BOUDigest bou-digest-none bou-digest-b5f5a9be0cdb26e0d1d70b811f8684a99fc8062a72ad27a97d5517954982fe4f bou-digest-785306ff7048ed5669350fca6836e3c34b2109c4cb49c21e8897cf5778206234
+object BOUDefinition bou-def-none bou-definition-digest=bou-digest-none
+object BOUDefinition bou-def-stock-v1 bou-definition-digest=bou-digest-b5f5a9be0cdb26e0d1d70b811f8684a99fc8062a72ad27a97d5517954982fe4f
+object BOUDefinition bou-def-stock-v2 bou-definition-digest=bou-digest-785306ff7048ed5669350fca6836e3c34b2109c4cb49c21e8897cf5778206234
+object BOUScope bou-scope-tea bou-scope-product=tea
+object BOUScope bou-scope-cup bou-scope-product=cup
+object BOUKey bou-key-tea bou-key-unit=bou-no-unit bou-key-scope=bou-scope-tea
+object BOUKey bou-key-cup bou-key-unit=bou-no-unit bou-key-scope=bou-scope-cup
+object BOUUnit bou-no-unit bou-unit-key=bou-key-tea bou-unit-kind=bou-index bou-unit-scope=bou-scope-tea bou-unit-state=bou-missing bou-unit-current=bou-no-version
+object BOUDependency bou-dep-none bou-dep-key=bou-key-tea bou-dep-product=tea bou-dep-sample=tea-one
+object BOUDependency bou-dep-tea bou-dep-key=bou-key-tea bou-dep-product=tea bou-dep-sample=tea-one
+object BOUDependency bou-dep-cup bou-dep-key=bou-key-cup bou-dep-product=cup bou-dep-sample=cup-one
+object BOUVersion bou-no-version bou-ver-unit=bou-no-unit bou-ver-previous=bou-no-version bou-ver-definition=bou-def-none bou-ver-dependency=bou-dep-none bou-ver-validation=bou-unverified bou-ver-cost=bou-unmeasured
+collection bou-definitions BOUDefinition bou-def-none bou-def-stock-v1 bou-def-stock-v2
+collection bou-tea-key BOUKey bou-key-tea
+collection bou-cup-key BOUKey bou-key-cup
+collection bou-tea-scope BOUScope bou-scope-tea
+collection bou-cup-scope BOUScope bou-scope-cup
+collection bou-tea-deps BOUDependency bou-dep-tea
+collection bou-cup-deps BOUDependency bou-dep-cup
+collection bou-tea-units BOUUnit
+collection bou-cup-units BOUUnit
+collection bou-tea-versions BOUVersion
+collection bou-cup-versions BOUVersion
+op bou-tea-register reference-bou-register.bina BOUKey,BOUKind bou-no-unit,bou-registered,bou-no-version bou-tea-key:w,bou-tea-units:r bou-tea-units 1 result=0:failed,1:registered,2:exists
+op bou-tea-revise reference-bou-revise.bina BOUKey,BOUDefinition,BOUDefinition,BOUDependency bou-no-unit,bou-withdrawn,bou-no-version,bou-digest-none,bou-unverified,bou-unmeasured bou-tea-key:r,bou-tea-units:w,bou-tea-versions:r,bou-tea-deps:r,bou-tea-scope:r,bou-definitions:r bou-tea-versions 1 result=0:missing,1:revised,2:already-current,3:withdrawn,4:wrong-dependency,5:stale-definition
+op bou-tea-status reference-bou-status.bina BOUKey bou-no-unit,bou-withdrawn,bou-no-version bou-tea-key:r,bou-tea-units:r - 0 result=0:missing,1:registered,2:withdrawn,3:versioned
+op bou-tea-matches reference-bou-matches.bina BOUKey,BOUDefinition bou-no-unit,bou-no-version bou-tea-key:r,bou-tea-units:r,bou-tea-versions:r - 0 matches
+op bou-tea-reverse reference-bou-reverse.bina BOUDependency bou-no-unit,bou-withdrawn,bou-no-version bou-tea-key:r,bou-tea-units:r,bou-tea-versions:r,bou-tea-deps:r - 0 affected
+op bou-tea-withdraw reference-bou-state.bina BOUKey bou-withdrawn,bou-no-unit bou-tea-key:r,bou-tea-units:w - 1 result=0:missing,1:changed,2:unchanged
+op bou-tea-restore reference-bou-state.bina BOUKey bou-registered,bou-no-unit bou-tea-key:r,bou-tea-units:w - 1 result=0:missing,1:changed,2:unchanged
+op bou-cup-register reference-bou-register.bina BOUKey,BOUKind bou-no-unit,bou-registered,bou-no-version bou-cup-key:w,bou-cup-units:r bou-cup-units 1 result=0:failed,1:registered,2:exists
+op bou-cup-revise reference-bou-revise.bina BOUKey,BOUDefinition,BOUDefinition,BOUDependency bou-no-unit,bou-withdrawn,bou-no-version,bou-digest-none,bou-unverified,bou-unmeasured bou-cup-key:r,bou-cup-units:w,bou-cup-versions:r,bou-cup-deps:r,bou-cup-scope:r,bou-definitions:r bou-cup-versions 1 result=0:missing,1:revised,2:already-current,3:withdrawn,4:wrong-dependency,5:stale-definition
+op bou-cup-status reference-bou-status.bina BOUKey bou-no-unit,bou-withdrawn,bou-no-version bou-cup-key:r,bou-cup-units:r - 0 result=0:missing,1:registered,2:withdrawn,3:versioned
+op bou-cup-matches reference-bou-matches.bina BOUKey,BOUDefinition bou-no-unit,bou-no-version bou-cup-key:r,bou-cup-units:r,bou-cup-versions:r - 0 matches
+op bou-cup-reverse reference-bou-reverse.bina BOUDependency bou-no-unit,bou-withdrawn,bou-no-version bou-cup-key:r,bou-cup-units:r,bou-cup-versions:r,bou-cup-deps:r - 0 affected
+op bou-cup-withdraw reference-bou-state.bina BOUKey bou-withdrawn,bou-no-unit bou-cup-key:r,bou-cup-units:w - 1 result=0:missing,1:changed,2:unchanged
+op bou-cup-restore reference-bou-state.bina BOUKey bou-registered,bou-no-unit bou-cup-key:r,bou-cup-units:w - 1 result=0:missing,1:changed,2:unchanged
+# BOU-2 pilot: generic graph-path binding of one read-only operation to one
+# current unit/version/scope/definition/dependency and exact source dependencies.
+op bou-tea-stock reference-mall-stock-session.bina - tea,available stock:r,orders:r - 0 stock
+op bou-cup-stock reference-mall-stock-session.bina - cup,available stock:r,orders:r - 0 stock
+artifact bou-tea-stock bou-key-tea bou-key-unit bou-unit-key bou-unit-state:bou-registered bou-unit-current bou-ver-unit bou-ver-definition bou-definition-digest bou-ver-dependency bou-dep-key bou-dep-product bou-unit-scope bou-scope-product tea bou-digest- stock,reserve
+artifact bou-cup-stock bou-key-cup bou-key-unit bou-unit-key bou-unit-state:bou-registered bou-unit-current bou-ver-unit bou-ver-definition bou-definition-digest bou-ver-dependency bou-dep-key bou-dep-product bou-unit-scope bou-scope-product cup bou-digest- stock,reserve

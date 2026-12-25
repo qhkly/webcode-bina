@@ -1,0 +1,8 @@
+import io.read_int()->Int;
+import io.write(data:Bytes)->Int;
+
+fn main()->Int {
+    let a:Int=io.read_int();
+    let b:Int=io.read_int();
+    io.write(byte_push(int.format(a+b),10))
+}

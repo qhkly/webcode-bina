@@ -1,0 +1,70 @@
+import keys.input(index:Int)->Bytes;
+import keys.slice_intern(start:Int,end:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.ordinal(value:Ref)->Int;
+import refs.input(index:Int)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.create(fields:Bytes)->Int;
+import scratch.alloc(n:Int)->Bool;
+import scratch.read(i:Int)->Int;
+import scratch.write(i:Int,v:Int)->Bool;
+fn two_digits(i:Int)->Bytes {
+    let digits:Bytes="0123456789";
+    byte_concat(byte_slice(digits,i/10,i/10+1),byte_slice(digits,i%10,i%10+1))
+}
+fn part(i:Int)->Bytes{byte_concat("part-",two_digits(i))}
+
+fn width(raw:Bytes,i:Int)->Int {
+    let first:Int=byte_at(raw,i);
+    if first<128 {1} else {if first<224 {2} else {if first<240 {3} else {4}}}
+}
+fn end_of_chunk(raw:Bytes,start:Int,i:Int)->Int {
+    if i==byte_len(raw) {i} else {
+        let next:Int=i+width(raw,i);
+        if next-start>15 {i} else {end_of_chunk(raw,start,next)}
+    }
+}
+fn u16(n:Int)->Bytes{
+    let table:Bytes=byte_concat(byte_concat(byte_concat(byte_concat(byte_concat(byte_concat(byte_concat(byte_concat(byte_concat(byte_concat(byte_concat(byte_concat(byte_concat(byte_concat(byte_concat(bytes(0x000102030405060708090a0b0c0d0e0f),bytes(0x101112131415161718191a1b1c1d1e1f)),bytes(0x202122232425262728292a2b2c2d2e2f)),bytes(0x303132333435363738393a3b3c3d3e3f)),bytes(0x404142434445464748494a4b4c4d4e4f)),bytes(0x505152535455565758595a5b5c5d5e5f)),bytes(0x606162636465666768696a6b6c6d6e6f)),bytes(0x707172737475767778797a7b7c7d7e7f)),bytes(0x808182838485868788898a8b8c8d8e8f)),bytes(0x909192939495969798999a9b9c9d9e9f)),bytes(0xa0a1a2a3a4a5a6a7a8a9aaabacadaeaf)),bytes(0xb0b1b2b3b4b5b6b7b8b9babbbcbdbebf)),bytes(0xc0c1c2c3c4c5c6c7c8c9cacbcccdcecf)),bytes(0xd0d1d2d3d4d5d6d7d8d9dadbdcdddedf)),bytes(0xe0e1e2e3e4e5e6e7e8e9eaebecedeeef)),bytes(0xf0f1f2f3f4f5f6f7f8f9fafbfcfdfeff));
+    byte_concat(byte_slice(table,n%256,n%256+1),byte_slice(table,n/256,n/256+1))
+}
+fn packed(field:Ref,value:Ref)->Bytes{
+    byte_concat(u16(refs.ordinal(field)),u16(refs.ordinal(value)))
+}
+fn item(i:Int,n:Int)->Ref{
+    refs.input(scratch.read(if i<=n {i} else {1}))
+}
+fn equal(record:Ref,extent:Ref,n:Int)->Bool{
+    let reached:Int=while i:Int=1; if i<=22 {refs.get(record,part(i))==item(i,n)} else {false} {i+1};
+    reached==23 && refs.get(record,"text-extent")==extent
+}
+fn main()->Int{
+    let raw:Bytes=keys.input(1);
+    let allocated:Bool=scratch.alloc(23);
+    let zeroed:Bool=scratch.write(0,0);
+    let n:Int=while i:Int=0; if i<22 {scratch.read(0)<byte_len(raw)} else {false} {
+        let start:Int=scratch.read(0);
+        let end:Int=end_of_chunk(raw,start,start);
+        let v:Ref=keys.slice_intern(start,end);
+        let saved:Bool=scratch.write(i+1,refs.ordinal(v));
+        let advanced:Bool=scratch.write(0,end);
+        i+1
+    };
+    let complete:Bool=assert(scratch.read(0)==byte_len(raw),"whole text not covered");
+    let extent:Ref=refs.named(byte_concat("count-",two_digits(n)));
+    let first:Ref=item(1,n);
+    let field:Ref=refs.named("part-01");
+    let count:Int=refs.count(field,first);
+    let at:Int=while i:Int=0;if i<count {!equal(refs.select(field,first,i),extent,n)} else {false} {i+1};
+    if at<count {0} else {
+        let head:Bytes=packed(refs.named("text-extent"),extent);
+        let rows:Bytes=while data:Bytes=head;byte_len(data)<92 {
+            let i:Int=byte_len(data)/4;
+            byte_concat(data,packed(refs.named(part(i)),item(i,n)))
+        };
+        let record:Int=refs.create(rows);
+        1
+    }
+}

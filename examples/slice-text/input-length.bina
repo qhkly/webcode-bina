@@ -1,0 +1,2 @@
+import keys.input(index:Int)->Bytes;
+fn main()->Int {byte_len(keys.input(1))}

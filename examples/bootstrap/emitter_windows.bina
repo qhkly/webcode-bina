@@ -71,7 +71,8 @@ pub fn dispatch_emission(op:Bytes,a:Bytes,b:Bytes,c:Bytes,d:Bytes)->Bytes {
         if k==2 {driver.emit_export_lower(a,b,c)}else{
         if k==3 {driver.emit_export_fragment(a,b,c,d)}else{
         if k==4 {driver.emit_export_prefix(a,b,id,c,arena)}else{
-        if k==5 {emit_chunk(a,id,arena,b,c)}else{bytes(0x)}
+        if k==5 {emit_chunk(a,id,arena,b,c)}else{
+        if k==25 {fragment(a,b,c)}else{bytes(0x)}}
         }}}}}
     }
 }

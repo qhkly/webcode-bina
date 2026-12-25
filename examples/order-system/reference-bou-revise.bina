@@ -1,0 +1,37 @@
+import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+import refs.create(f1:Bytes,v1:Ref,f2:Bytes,v2:Ref,f3:Bytes,v3:Ref,f4:Bytes,v4:Ref,f5:Bytes,v5:Ref,f6:Bytes,v6:Ref)->Ref;
+
+fn main()->Int {
+    let key:Ref=refs.input(1);
+    let expected:Ref=refs.input(2);
+    let definition:Ref=refs.input(3);
+    let dependency:Ref=refs.input(4);
+    let unit:Ref=refs.get(key,"bou-key-unit");
+    if unit==refs.named("bou-no-unit"){0}else{
+        if refs.get(unit,"bou-unit-state")==refs.named("bou-withdrawn"){3}else{
+            let scope:Ref=refs.get(unit,"bou-unit-scope");
+            if refs.get(dependency,"bou-dep-key")!=key ||
+                refs.get(dependency,"bou-dep-product")!=refs.get(scope,"bou-scope-product"){4}else{
+                let prior:Ref=refs.get(unit,"bou-unit-current");
+                let absent:Bool=prior==refs.named("bou-no-version");
+                if !absent && refs.get(prior,"bou-ver-definition")==definition &&
+                    refs.get(prior,"bou-ver-dependency")==dependency {2}else{
+                    let actual:Ref=if absent{refs.named("bou-def-none")}else{refs.get(prior,"bou-ver-definition")};
+                    if actual!=expected{5}else{
+                        let digest:Ref=refs.get(definition,"bou-definition-digest");
+                        let valid:Bool=assert(digest!=refs.named("bou-digest-none"),"missing source digest");
+                        let version:Ref=refs.create("bou-ver-unit",unit,"bou-ver-previous",prior,
+                            "bou-ver-definition",definition,"bou-ver-dependency",dependency,
+                            "bou-ver-validation",refs.named("bou-unverified"),
+                            "bou-ver-cost",refs.named("bou-unmeasured"));
+                        let linked:Bool=refs.set(unit,"bou-unit-current",version);
+                        if linked{1}else{0}
+                    }
+                }
+            }
+        }
+    }
+}

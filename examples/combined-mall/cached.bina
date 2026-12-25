@@ -1,0 +1,34 @@
+import refs.named(name:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+fn count(field:Ref,product:Ref,i:Int,n:Int)->Int {
+    if i==n {0} else {
+        let unit:Ref=refs.select(field,product,i);
+        (if refs.get(unit,"stock-status")==refs.named("available") {1} else {0})+count(field,product,i+1,n)
+    }
+}
+fn total()->Int {
+    let field:Ref=refs.named("stock-product");
+    let tea:Ref=refs.named("tea");
+    let cup:Ref=refs.named("cup");
+    count(field,tea,0,refs.count(field,tea))+count(field,cup,0,refs.count(field,cup))
+}
+import cache.size()->Int;
+import cache.alloc(n:Int)->Bool;
+import cache.read(i:Int)->Int;
+import cache.write(i:Int,value:Int)->Bool;
+fn main()->Int {
+    if cache.size()<0 {
+        let value:Int=total();
+        let allocated:Bool=cache.alloc(4);
+        let marker:Bool=cache.write(0,5511);
+        let saved:Bool=cache.write(1,value);
+        let hits:Bool=cache.write(3,0);
+        value
+    } else {
+        let valid:Bool=assert(cache.size()==4 && cache.read(0)==5511,"invalid stock cache");
+        let hit:Bool=cache.write(3,cache.read(3)+1);
+        cache.read(1)
+    }
+}

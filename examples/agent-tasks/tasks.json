@@ -1,0 +1,303 @@
+{
+  "format_version": 1,
+  "license": "LicenseRef-MITNC-1.0",
+  "instructions": "Implement only solve and any helper functions. The harness supplies a main entry per case. Do not include main. Use only the checked teaching subset. The cases are public reproducibility examples, not a hidden test set.",
+  "tasks": [
+    {
+      "id": "stock",
+      "prompt": "Implement solve(available:Int,requested:Int)->Bool. Accept positive requests only, never more than available. Negative available or nonpositive requested must return false.",
+      "parameters": [
+        "Int",
+        "Int"
+      ],
+      "returns": "Bool",
+      "cases": [
+        {
+          "args": [
+            8,
+            3
+          ],
+          "expected": "true"
+        },
+        {
+          "args": [
+            8,
+            8
+          ],
+          "expected": "true"
+        },
+        {
+          "args": [
+            8,
+            9
+          ],
+          "expected": "false"
+        },
+        {
+          "args": [
+            8,
+            0
+          ],
+          "expected": "false"
+        },
+        {
+          "args": [
+            -1,
+            -1
+          ],
+          "expected": "false"
+        }
+      ]
+    },
+    {
+      "id": "shipping",
+      "prompt": "Implement solve(units:Int)->Int for nonnegative units. If units are 5 or fewer charge 6 per unit; otherwise charge 30 plus 4 per unit beyond 5.",
+      "parameters": [
+        "Int"
+      ],
+      "returns": "Int",
+      "cases": [
+        {
+          "args": [
+            0
+          ],
+          "expected": "0"
+        },
+        {
+          "args": [
+            1
+          ],
+          "expected": "6"
+        },
+        {
+          "args": [
+            5
+          ],
+          "expected": "30"
+        },
+        {
+          "args": [
+            6
+          ],
+          "expected": "34"
+        },
+        {
+          "args": [
+            12
+          ],
+          "expected": "58"
+        }
+      ]
+    },
+    {
+      "id": "capacity",
+      "prompt": "Implement solve(required:Int)->Int for required between 0 and 1024. Return the smallest power of two that is at least required, starting at 1. Use the local-state while expression.",
+      "parameters": [
+        "Int"
+      ],
+      "returns": "Int",
+      "cases": [
+        {
+          "args": [
+            0
+          ],
+          "expected": "1"
+        },
+        {
+          "args": [
+            1
+          ],
+          "expected": "1"
+        },
+        {
+          "args": [
+            2
+          ],
+          "expected": "2"
+        },
+        {
+          "args": [
+            7
+          ],
+          "expected": "8"
+        },
+        {
+          "args": [
+            1024
+          ],
+          "expected": "1024"
+        }
+      ]
+    }
+  ],
+  "host_tasks": [
+    {
+      "id": "order-persistence",
+      "binary": "order_persistence",
+      "steps": [
+        {
+          "action": "init",
+          "expected": "initialized"
+        },
+        {
+          "action": "create",
+          "expected": "order created"
+        },
+        {
+          "action": "create",
+          "expected": "order created"
+        },
+        {
+          "action": "status",
+          "expected": "2"
+        },
+        {
+          "action": "settle",
+          "expected": "2"
+        },
+        {
+          "action": "status",
+          "expected": "0"
+        },
+        {
+          "action": "settle",
+          "expected": "0"
+        }
+      ]
+    },
+    {
+      "id": "order-relationships",
+      "binary": "order_relationships",
+      "steps": [
+        {
+          "action": "init",
+          "expected": "initialized"
+        },
+        {
+          "action": "pending",
+          "expected": "4"
+        },
+        {
+          "action": "settle-vip",
+          "expected": "2"
+        },
+        {
+          "action": "pending",
+          "expected": "2"
+        },
+        {
+          "action": "settle-vip",
+          "expected": "2"
+        },
+        {
+          "action": "pending",
+          "expected": "2"
+        }
+      ]
+    },
+    {
+      "id": "native-mall",
+      "binary": "native_mall",
+      "steps": [
+        {
+          "action": "init",
+          "args": [],
+          "expected": "{\"result\":\"initialized\"}"
+        },
+        {
+          "action": "stock",
+          "args": [
+            "tea"
+          ],
+          "expected": "{\"stock\":2}"
+        },
+        {
+          "action": "stock",
+          "args": [
+            "cup"
+          ],
+          "expected": "{\"stock\":1}"
+        },
+        {
+          "action": "orders",
+          "args": [],
+          "expected": "{\"orders\":0}"
+        },
+        {
+          "action": "reserve",
+          "args": [
+            "tea",
+            "req-a"
+          ],
+          "expected": "{\"result\":\"created\"}"
+        },
+        {
+          "action": "stock",
+          "args": [
+            "tea"
+          ],
+          "expected": "{\"stock\":1}"
+        },
+        {
+          "action": "reserve",
+          "args": [
+            "tea",
+            "req-a"
+          ],
+          "expected": "{\"result\":\"already-created\"}"
+        },
+        {
+          "action": "reserve",
+          "args": [
+            "cup",
+            "req-a"
+          ],
+          "expected": "{\"result\":\"request-conflict\"}"
+        },
+        {
+          "action": "reserve",
+          "args": [
+            "tea",
+            "req-b"
+          ],
+          "expected": "{\"result\":\"created\"}"
+        },
+        {
+          "action": "reserve",
+          "args": [
+            "tea",
+            "req-c"
+          ],
+          "expected": "{\"result\":\"sold-out\"}"
+        },
+        {
+          "action": "stock",
+          "args": [
+            "tea"
+          ],
+          "expected": "{\"stock\":0}"
+        },
+        {
+          "action": "reserve",
+          "args": [
+            "cup",
+            "req-c"
+          ],
+          "expected": "{\"result\":\"created\"}"
+        },
+        {
+          "action": "stock",
+          "args": [
+            "cup"
+          ],
+          "expected": "{\"stock\":0}"
+        },
+        {
+          "action": "orders",
+          "args": [],
+          "expected": "{\"orders\":3}"
+        }
+      ]
+    }
+  ]
+}

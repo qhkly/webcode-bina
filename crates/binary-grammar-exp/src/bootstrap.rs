@@ -24,7 +24,7 @@ const MODULES: &[(&str, &str)] = &[
     ("assemble", "compile_assemble.bina"),
     ("driver", "compile_body.bina"),
 ];
-const COMPILER_DEPS: &str = "root app driver\ndep driver lexer lexer\ndep driver assemble assemble\ndep assemble output output\ndep driver functions functions\ndep functions syntax syntax\ndep functions lowering lowering\ndep driver globals globals\ndep driver index index\ndep index syntax syntax\ndep driver syntax syntax\ndep driver lowering lowering\ndep driver module module\ndep module syntax syntax\ndep module declarations declarations\ndep declarations syntax syntax\ndep module lowering lowering\ndep module output output\ndep module exports exports\ndep exports output output\ndep lowering types types\ndep lowering output output\ndep lowering calls calls\ndep calls output output\n";
+const COMPILER_DEPS: &str = "root app driver\ndep driver lexer lexer\ndep lexer chars lexer_chars\ndep lexer utf8 lexer_utf8\ndep driver assemble assemble\ndep assemble output output\ndep driver functions functions\ndep functions syntax syntax\ndep functions lowering lowering\ndep driver globals globals\ndep driver index index\ndep index syntax syntax\ndep driver syntax syntax\ndep driver lowering lowering\ndep driver module module\ndep module syntax syntax\ndep module declarations declarations\ndep declarations syntax syntax\ndep module lowering lowering\ndep module output output\ndep module exports exports\ndep exports output output\ndep lowering types types\ndep lowering output output\ndep lowering calls calls\ndep calls output output\n";
 
 fn source(path: &Path) -> R<String> {
     let metadata = fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -45,38 +45,14 @@ fn source(path: &Path) -> R<String> {
     String::from_utf8(bytes).map_err(|_| format!("source is not UTF-8: {}", path.display()))
 }
 
-fn without_main(text: &str) -> R<&str> {
-    text.rsplit_once("\nfn main(")
-        .map(|(body, _)| body)
-        .ok_or_else(|| "lexer component lacks its sample main".into())
-}
-
-#[derive(Clone, Copy)]
-enum SourceRecipe<'a> {
-    File(&'a str),
-    Lexer,
-}
-
-impl SourceRecipe<'_> {
-    fn load(self, dir: &Path) -> R<String> {
-        match self {
-            Self::File(file) => source(&dir.join(file)),
-            Self::Lexer => {
-                let chars = source(&dir.join("lexer_chars.bina"))?;
-                let utf8 = source(&dir.join("utf8.bina"))?;
-                let tokens = source(&dir.join("lexer_tokens.bina"))?;
-                Ok(format!("{}\n{}\n{}", without_main(&chars)?, without_main(&utf8)?, tokens))
-            }
-        }
-    }
-}
-
-type SourceRecipes = Vec<(&'static str, SourceRecipe<'static>)>;
+type SourceRecipes = Vec<(&'static str, &'static str)>;
 
 fn compiler_source_recipes() -> SourceRecipes {
-    core::iter::once(("lexer", SourceRecipe::Lexer))
-        .chain(MODULES.iter().map(|&(name, file)| (name, SourceRecipe::File(file))))
-        .collect()
+    [
+        ("lexer_chars", "lexer_chars.bina"),
+        ("lexer_utf8", "utf8.bina"),
+        ("lexer", "lexer_tokens.bina"),
+    ].into_iter().chain(MODULES.iter().copied()).collect()
 }
 
 fn load_sources(
@@ -85,7 +61,7 @@ fn load_sources(
     should_load: impl Fn(&str) -> bool,
 ) -> R<Vec<(&'static str, String)>> {
     recipes.into_iter().filter(|(name, _)| should_load(name))
-        .map(|(name, recipe)| Ok((name, recipe.load(dir)?)))
+        .map(|(name, file)| Ok((name, source(&dir.join(file))?)))
         .collect()
 }
 
@@ -150,7 +126,6 @@ fn emitter_source_recipes() -> SourceRecipes {
         ("driver", "native_arm64.bina"),
     ]
     .into_iter()
-    .map(|(name, file)| (name, SourceRecipe::File(file)))
     .collect()
 }
 
@@ -671,7 +646,15 @@ fn link_native_controller(
             dependencies: if *alias == "window" {
                 std::collections::BTreeMap::from([("driver".into(), driver.clone())])
             } else if *alias == "ranges" {
-                std::collections::BTreeMap::from([("output".into(),"standalone_output".into())])
+                let mut deps = std::collections::BTreeMap::from([("output".into(),"standalone_output".into())]);
+                if extra_modules.iter().any(|(name,_)| *name=="type_scan") {
+                    deps.insert("type_scan".into(),"standalone_type_scan".into());
+                } else if extra_modules.iter().any(|(name,_)| *name=="rules") {
+                    deps.insert("rules".into(),"standalone_rules".into());
+                }
+                deps
+            } else if *alias == "type_scan" {
+                std::collections::BTreeMap::from([("output".into(),"standalone_output".into()),("rules".into(),"standalone_rules".into())])
             } else { Default::default() },
         });
         dependencies.insert((*alias).into(), name);
@@ -727,13 +710,16 @@ pub fn build_standalone_emitter(
         )?;
         let dispatch = compiler::load_compiled_package(&code)?;
         let mut extras = Vec::new();
-        for (alias, file) in [("output", "package_writer.bina"), ("header", "macho_header.bina"), ("sign", "macho_signature.bina"), ("hash", "sha256.bina"), ("ranges", "package_ranges.bina"), ("window", "emitter_windows.bina")] {
+        for (alias, file) in [("output", "package_writer.bina"), ("header", "macho_header.bina"), ("sign", "macho_signature.bina"), ("hash", "sha256.bina"), ("ranges", "package_ranges.bina"), ("window", "emitter_windows.bina"), ("symbols", "link_symbols.bina"), ("rules", "type_rules.bina"), ("type_scan", "native_type_scan.bina")] {
             if dispatch.imports().iter().any(|i| i.alias == alias) {
-                extras.push((alias, call_standalone(
+                let bytes = call_standalone(
                     &fs::canonicalize(compiler_executable).map_err(|e| e.to_string())?,
                     &scratch_dir,
                     source(&controller_source.with_file_name(file))?.as_bytes(),
-                )?));
+                ).map_err(|e| format!("compile emitter module {file}: {e}"))?;
+                compiler::load_compiled_package(&bytes)
+                    .map_err(|e| format!("invalid emitter module {file}: {e}"))?;
+                extras.push((alias, bytes));
             }
         }
         let extras: Vec<_> = extras.iter().map(|(alias, bytes)| (*alias, bytes.as_slice())).collect();
@@ -864,6 +850,22 @@ fn fresh_dependencies(
             return Err("duplicate fresh ranges output edge".into());
         }
     }
+    if has_module("standalone_type_scan") {
+        for (module,alias,target) in [
+            ("standalone_ranges","type_scan","standalone_type_scan"),
+            ("standalone_type_scan","rules","standalone_rules"),
+            ("standalone_type_scan","output","standalone_output"),
+        ] {
+            if !has_module(module) || !has_module(target) ||
+                declared.insert((module.into(),alias.into()),target.into()).is_some() {
+                return Err("invalid fresh type scan edge".into());
+            }
+        }
+    } else if has_module("standalone_ranges") && has_module("standalone_rules") {
+        if declared.insert(("standalone_ranges".into(),"rules".into()),"standalone_rules".into()).is_some() {
+            return Err("duplicate fresh ranges type rules edge".into());
+        }
+    }
     if has_module("standalone_window") {
         if declared.insert(("standalone_window".into(), "driver".into()), driver.into()).is_some() {
             return Err("duplicate fresh emission-window driver edge".into());
@@ -939,18 +941,27 @@ fn link_fresh_module_plan(
             .map(|(i,name)| (name.clone(), (i+1) as u16)).collect();
         let root_id = *ids.get(root).ok_or("missing fresh module")?;
         let mut graph = Vec::new();
+        // Reuse the same checked alias table for reachability and binding.
+        // Keep unresolved aliases until reachability is known: an unreachable
+        // module may have imports outside the selected source plan.
+        let mut bindings = BTreeMap::new();
         for (name,program) in &modules {
             let aliases = if let Some(tables) = native_aliases {
                 tables.get(name).ok_or("missing native import table")?.clone()
             } else {
                 program.imports().into_iter().map(|i| i.alias).collect()
             };
+            let mut rows = Vec::with_capacity(aliases.len());
             for alias in aliases {
-                if let Some(target) = declared.get(&(name.clone(),alias)) {
+                let key = (name.clone(),alias);
+                let target = declared.get(&key);
+                if let Some(target) = target {
                     graph.extend_from_slice(&ids[name].to_be_bytes());
                     graph.extend_from_slice(&ids[target].to_be_bytes());
                 }
+                rows.push((key,target));
             }
+            bindings.insert(name.clone(),rows);
         }
         let request = [(modules.len() as u16).to_be_bytes(),root_id.to_be_bytes()].concat();
         let flags = policy(9,&graph,&request)?.ok_or("native module graph unavailable")?;
@@ -962,9 +973,8 @@ fn link_fresh_module_plan(
         let mut edges = BTreeMap::new();
         for (name,program) in modules {
             if flags[ids[&name] as usize-1] == 0 { continue; }
-            for import in program.imports() {
-                let key = (name.clone(),import.alias);
-                let target = declared.get(&key).ok_or("undeclared fresh module dependency")?;
+            for (key,target) in bindings.remove(&name).ok_or("missing native module bindings")? {
+                let target = target.ok_or("undeclared fresh module dependency")?;
                 if flags[ids[target] as usize-1] != 1 {
                     return Err("incomplete native module closure".into());
                 }
@@ -1023,9 +1033,8 @@ mod fresh_module_tests {
         let temp = crate::native_compiler::Scratch::new(&root)?;
         fs::write(temp.0.join("selected.bina"), "fn main()->Int{42}").map_err(|e| e.to_string())?;
         let recipes = vec![
-            ("unused", SourceRecipe::File("intentionally-missing.bina")),
-            ("unused_lexer", SourceRecipe::Lexer),
-            ("selected", SourceRecipe::File("selected.bina")),
+            ("unused", "intentionally-missing.bina"),
+            ("selected", "selected.bina"),
         ];
         let loaded = load_sources(&temp.0, recipes.clone(), |name| name=="selected")?;
         assert_eq!(loaded,[("selected","fn main()->Int{42}".into())]);
@@ -1034,16 +1043,16 @@ mod fresh_module_tests {
     }
 
     #[test]
-    fn lexer_source_recipe_preserves_real_line_breaks() -> R<()> {
-        let temp = crate::native_compiler::Scratch::new(&std::env::temp_dir())?;
-        for (file,content) in [
-            ("lexer_chars.bina", "chars\nfn main()->Int{0}"),
-            ("utf8.bina", "utf8\nfn main()->Int{0}"),
-            ("lexer_tokens.bina", "tokens"),
-        ] {
-            fs::write(temp.0.join(file),content).map_err(|e|e.to_string())?;
-        }
-        assert_eq!(SourceRecipe::Lexer.load(&temp.0)?,"chars\nutf8\ntokens");
+    fn lexer_components_use_declared_file_dependencies() -> R<()> {
+        let sources: std::collections::BTreeMap<_, _> = compiler_source_recipes().into_iter().collect();
+        assert_eq!(sources.get("lexer"), Some(&"lexer_tokens.bina"));
+        assert_eq!(sources.get("lexer_chars"), Some(&"lexer_chars.bina"));
+        assert_eq!(sources.get("lexer_utf8"), Some(&"utf8.bina"));
+        let graph = fresh_dependencies(COMPILER_DEPS, "pipeline", &[], |name| {
+            name == "pipeline" || sources.contains_key(name)
+        })?;
+        assert_eq!(graph.get(&("lexer".into(), "chars".into())).map(String::as_str), Some("lexer_chars"));
+        assert_eq!(graph.get(&("lexer".into(), "utf8".into())).map(String::as_str), Some("lexer_utf8"));
         Ok(())
     }
 
@@ -1064,6 +1073,34 @@ mod fresh_module_tests {
         assert!(!programs.contains_key("unused"));
         let linked = compiler::link("pipeline",programs,&edges)?;
         assert_eq!(linked.call_export("run",&[])?,compiler::Val::Int(42));
+        Ok(())
+    }
+
+    #[test]
+    fn native_alias_plan_binds_the_same_edges_it_used_for_reachability() -> R<()> {
+        // Inject the output of the alias layer to isolate this test from the
+        // Rust program parser. Rebuild cross-checks that output before planning.
+        let mut aliases = BTreeMap::from([
+            ("pipeline".into(),vec!["alternate".into()]),
+            ("driver".into(),vec!["leaf".into()]),
+            ("leaf".into(),Vec::new()),
+            ("unused".into(),vec!["not_declared".into()]),
+        ]);
+        let declared = BTreeMap::from([
+            (("pipeline".into(),"alternate".into()),"driver".into()),
+            (("driver".into(),"leaf".into()),"leaf".into()),
+        ]);
+        let mut plan = |op,a:&[u8],b:&[u8]| {
+            assert_eq!(op,9);
+            assert_eq!(a,&[0,1,0,2,0,3,0,1]);
+            assert_eq!(b,&[0,4,0,3]);
+            Ok(Some(vec![1,1,1,0]))
+        };
+        let (selected,edges)=link_fresh_module_plan(fixture()?,"pipeline",declared.clone(),Some(&mut plan),Some(&aliases))?;
+        assert!(!selected.contains_key("unused"));
+        assert_eq!(edges,declared);
+        aliases.get_mut("pipeline").unwrap().push("not_declared".into());
+        assert!(link_fresh_module_plan(fixture()?,"pipeline",declared,Some(&mut plan),Some(&aliases)).is_err());
         Ok(())
     }
 
@@ -1185,6 +1222,58 @@ fn native_paired_plan_checks_dependencies_and_compatibility() {
 }
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+struct NativeRecipePlan {
+    root: String,
+    entry: String,
+    recipes: Vec<(String,String)>,
+    declared: std::collections::BTreeMap<(String,String),String>,
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn decode_native_recipe(reply:&[u8])->R<NativeRecipePlan> {
+    use std::collections::{BTreeMap,BTreeSet};
+    fn field(input:&mut &[u8])->R<String>{
+        let (&n,rest)=input.split_first().ok_or("missing native recipe field")?;
+        let n=usize::from(n);
+        if n==0 || n>128 || rest.len()<n {return Err("invalid native recipe field length".into());}
+        let (bytes,next)=rest.split_at(n);
+        *input=next;
+        std::str::from_utf8(bytes).map(str::to_owned).map_err(|_|"invalid native recipe text".into())
+    }
+    fn ident(s:&str)->bool{
+        !s.is_empty() && s.bytes().all(|b|b.is_ascii_alphanumeric() || b==b'_')
+    }
+    if reply.first()!=Some(&9) || reply.len()>16384 {return Err("invalid native recipe manifest".into());}
+    let mut input=&reply[1..];
+    let mut root=None;
+    let mut recipes=Vec::new();
+    let mut names=BTreeSet::new();
+    let mut declared=BTreeMap::new();
+    while let Some((&kind,tail))=input.split_first(){
+        input=tail;
+        let a=field(&mut input)?;
+        let b=field(&mut input)?;
+        if !ident(&a) {return Err("invalid native recipe name".into());}
+        match kind {
+            b'R' if root.is_none() && ident(&b)=>root=Some((a,b)),
+            b'M' if b.strip_suffix(".bina").is_some_and(ident) && names.insert(a.clone())=>recipes.push((a,b)),
+            b'D' if ident(&b)=>{
+                let to=field(&mut input)?;
+                if !ident(&to) || declared.insert((a,b),to).is_some(){
+                    return Err("duplicate or invalid native recipe dependency".into());
+                }
+            }
+            _=>return Err("invalid native recipe record".into()),
+        }
+    }
+    let (root,entry)=root.ok_or("missing native recipe root")?;
+    if !names.contains(&root) || names.len()>128 || declared.iter().any(|((from,_),to)|!names.contains(from)||!names.contains(to)){
+        return Err("unknown native recipe module".into());
+    }
+    Ok(NativeRecipePlan{root,entry,recipes,declared})
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 fn rebuild_fresh_target(
     sources: &Path,
     previous: &Path,
@@ -1219,12 +1308,33 @@ fn rebuild_fresh_target(
         } else { expected_symbols };
         Ok((checked,aliases,symbols,bytes))
     };
+    // Current generated Bina parses the source manifest. The host reads
+    // and checks names and paths before starting any child. Old source
+    // directories without this optional helper retain the seed recipe.
+    let manifest_source=sources.join("rebuild_recipe_plan.bina");
+    let prepared=if raw_link && path_input && emitter.supports_link_target_planner(&manifest_source)? {
+        let manifest_path=sources.join(match &target {
+            PairedTarget::Compiler=>"rebuild_compiler.plan",
+            PairedTarget::Emitter=>"rebuild_emitter.plan",
+        });
+        let content=source(&manifest_path)?;
+        let plan_scratch=crate::native_compiler::Scratch::new(&temp.0)?;
+        let package=crate::native_compiler::compile_standalone_source_path(previous,temp,&manifest_source)?;
+        let planner=emitter.build_link_target_planner(&plan_scratch,&package,"parse_recipe_manifest")?;
+        let raw=emitter.run_link_target_planner(&planner,content.as_bytes())?;
+        Some(decode_native_recipe(&raw)?)
+    }else{None};
     let build = |modules: SourceRecipes, deps: &str, root: &str, entry: &str,
                  filename: &str, extras: &[(&str,&str)]| -> R<Vec<u8>> {
         let mut programs = BTreeMap::new();
         let mut aliases = BTreeMap::new();
         let mut symbols = BTreeMap::new();
         let mut packages = BTreeMap::new();
+        let (all_recipes,names,declared)=if let Some(plan)=prepared {
+            if plan.root!=root || plan.entry!=entry {return Err("native manifest root or export mismatch".into());}
+            let names=plan.recipes.iter().map(|(name,_)|name.clone()).collect();
+            (plan.recipes,names,plan.declared)
+        }else{
         let targets: Vec<_> = extras.iter().map(|(alias,_)|(*alias,format!("standalone_{alias}"))).collect();
         let extra_edges: Vec<_> = targets.iter().map(|(alias,name)|(*alias,name.as_str())).collect();
         let mut names: std::collections::BTreeSet<_> = modules.iter().map(|(name,_)|(*name).to_owned()).collect();
@@ -1233,6 +1343,11 @@ fn rebuild_fresh_target(
         }
         if !names.insert(root.into()) { return Err("duplicate fresh root".into()); }
         let declared = fresh_dependencies(deps,root,&extra_edges,|name| names.contains(name))?;
+            let mut all:Vec<_>=modules.into_iter().map(|(name,file)|(name.to_owned(),file.to_owned())).collect();
+            all.extend(extras.iter().zip(targets).map(|((_,file),(_,name))|(name,(*file).to_owned())));
+            all.push((root.into(),filename.to_owned()));
+            (all,names,declared)
+        };
         let mut policy = |op,a:&[u8],b:&[u8]| {
             let result = if op >= 11 && !native_writer {
                 None
@@ -1249,33 +1364,30 @@ fn rebuild_fresh_target(
         } else {
             names
         };
-        let mut recipes = Vec::new();
-        for (name, recipe) in modules {
-            if planned.contains(name) { recipes.push((name.to_owned(), recipe)); }
-        }
-        for ((_, file), (_, name)) in extras.iter().zip(targets) {
-            if planned.contains(&name) { recipes.push((name, SourceRecipe::File(file))); }
-        }
-        recipes.push((root.into(), SourceRecipe::File(filename)));
+        let recipes:Vec<_>=all_recipes.into_iter().filter(|(name,_)|planned.contains(name)).collect();
+        let planner_source=sources.join("link_target_plan.bina");
+        let includes_planner=raw_link && path_input && emitter.supports_link_target_planner(&planner_source)?;
+        let module_source=sources.join("link_module_plan.bina");
+        let includes_modules=raw_link && path_input && emitter.supports_link_target_planner(&module_source)?;
+        let binding_source=sources.join("link_bind_plan.bina");
+        let includes_bindings=raw_link && path_input && emitter.supports_link_target_planner(&binding_source)?;
+        let whole_source=sources.join("link_whole_plan.bina");
+        let includes_whole=includes_planner && emitter.supports_link_target_planner(&whole_source)?;
         let mut compiled_files = if native_batch {
-            let files: Vec<_> = recipes.iter().filter_map(|(_, recipe)| match recipe {
-                SourceRecipe::File(file) => Some(sources.join(file)),
-                SourceRecipe::Lexer => None,
-            }).collect();
+            let mut files: Vec<_> = recipes.iter().map(|(_, file)| sources.join(file)).collect();
+            if includes_planner {files.push(planner_source.clone());}
+            if includes_modules {files.push(module_source.clone());}
+            if includes_bindings {files.push(binding_source.clone());}
+            if includes_whole {files.push(whole_source.clone());}
             crate::native_compiler::compile_standalone_batch(previous, temp, &files)?
         } else { Vec::new() }.into_iter();
-        for (name, recipe) in recipes {
-            let compiled = match recipe {
-                SourceRecipe::File(_) if native_batch => compiled_files.next()
-                    .ok_or_else(|| "native source batch omitted a package".to_owned()),
-                SourceRecipe::File(file) if path_input => crate::native_compiler::compile_standalone_source_path(
-                    previous, temp, &sources.join(file),
-                ),
-                SourceRecipe::File(file) => crate::native_compiler::compile_standalone_source_file(
-                    previous, temp, &sources.join(file),
-                ),
-                SourceRecipe::Lexer => recipe.load(sources).and_then(|code|
-                    crate::native_compiler::call_standalone(previous,temp,code.as_bytes())),
+        for (name, file) in recipes {
+            let compiled = if native_batch {
+                compiled_files.next().ok_or_else(|| "native source batch omitted a package".to_owned())
+            } else if path_input {
+                crate::native_compiler::compile_standalone_source_path(previous, temp, &sources.join(file))
+            } else {
+                crate::native_compiler::compile_standalone_source_file(previous, temp, &sources.join(file))
             };
             let (program,imports,exports,bytes) = compiled.and_then(&verify)
                 .map_err(|e|format!("{name}: {e}"))?;
@@ -1284,13 +1396,89 @@ fn rebuild_fresh_target(
             symbols.insert(name.clone(),exports);
             packages.insert(name,bytes);
         }
+        let planner_package=if includes_planner {
+            let bytes=if native_batch {
+                compiled_files.next().ok_or("native source batch omitted the linker package")?
+            }else{
+                crate::native_compiler::compile_standalone_source_path(previous,temp,&planner_source)
+                    .map_err(|e|format!("compile native link target planner: {e}"))?
+            };
+            Some(bytes)
+        }else{None};
+        let module_package=if includes_modules {
+            let bytes=if native_batch {
+                compiled_files.next().ok_or("native source batch omitted module material package")?
+            }else{
+                crate::native_compiler::compile_standalone_source_path(previous,temp,&module_source)?
+            };
+            Some(bytes)
+        }else{None};
+        let binding_package=if includes_bindings {
+            let bytes=if native_batch {
+                compiled_files.next().ok_or("native source batch omitted link bindings package")?
+            }else{
+                crate::native_compiler::compile_standalone_source_path(previous,temp,&binding_source)?
+            };
+            Some(bytes)
+        }else{None};
+        let whole_package=if includes_whole {
+            let bytes=if native_batch {
+                compiled_files.next().ok_or("native source batch omitted whole link planner")?
+            }else{
+                crate::native_compiler::compile_standalone_source_path(previous,temp,&whole_source)?
+            };
+            Some(bytes)
+        }else{None};
         if compiled_files.next().is_some() { return Err("extra native source batch package".into()); }
         // Verify the loaded modules' actual imports; a stale declared graph
         // must not silently change which functions are linked into the output.
         let (programs,edges) = link_fresh_module_plan(programs,root,declared,
             if extended { Some(&mut policy) } else { None },Some(&aliases))?;
         if raw_link {
-            return compiler::link_encoded_unit(root,entry,&programs,&edges,&packages,&symbols,&mut policy,require_native_link);
+            let planner_scratch=crate::native_compiler::Scratch::new(&temp.0)?;
+            let planner=planner_package.as_deref()
+                .map(|bytes|emitter.build_link_target_planner(&planner_scratch,bytes,"link_targets")).transpose()?;
+            let material_scratch=crate::native_compiler::Scratch::new(&temp.0)?;
+            let material=module_package.as_deref()
+                .map(|bytes|emitter.build_link_target_planner(&material_scratch,bytes,"module_material")).transpose()?;
+            let collect=|frame:&[u8]| emitter.run_link_target_planner(
+                material.as_deref().ok_or("missing native module material planner")?,frame,
+            );
+            let plan=|frame:&[u8]| emitter.run_link_target_planner(
+                planner.as_deref().ok_or("missing native link target planner")?,frame,
+            );
+            let binding_scratch=crate::native_compiler::Scratch::new(&temp.0)?;
+            let binding=binding_package.as_deref()
+                .map(|bytes|emitter.build_link_target_planner(&binding_scratch,bytes,"bind_modules")).transpose()?;
+            let bind=|frame:&[u8]| emitter.run_link_target_planner(
+                binding.as_deref().ok_or("missing native binding planner")?,frame,
+            );
+            let whole_scratch=crate::native_compiler::Scratch::new(&temp.0)?;
+            let whole=whole_package.as_deref()
+                .map(|bytes|emitter.build_link_target_planner(&whole_scratch,bytes,"whole_link")).transpose()?;
+            let run_whole=|frame:&[u8]| -> R<Vec<u8>> {
+                let stage=|input:&[u8]| emitter.run_link_target_planner(
+                    whole.as_deref().ok_or("missing whole link planner")?,input);
+                let graph=stage(frame)?;
+                if !graph.starts_with(&[255,255]) {return Err("native whole link graph rejected".into());}
+                let dense=plan(&graph)?;
+                if dense.first()!=Some(&4) || dense.len()>4097 || 4+dense.len()+frame.len()>65_534 {
+                    return Err("native whole link density rejected".into());
+                }
+                let mut request=vec![255,247];
+                request.extend_from_slice(&(dense.len() as u16).to_be_bytes());
+                request.extend_from_slice(&dense);
+                request.extend_from_slice(frame);
+                let job=stage(&request)?;
+                if !job.starts_with(&[255,249]) {return Err("native whole link assembly plan rejected".into());}
+                plan(&job)
+            };
+            return compiler::link_encoded_unit(root,entry,&programs,&edges,&packages,&symbols,
+                &mut policy,require_native_link,
+                planner.as_ref().map(|_| &plan as &dyn Fn(&[u8])->R<Vec<u8>>),
+                material.as_ref().map(|_| &collect as &dyn Fn(&[u8])->R<Vec<u8>>),
+                binding.as_ref().map(|_| &bind as &dyn Fn(&[u8])->R<Vec<u8>>),
+                whole.as_ref().map(|_| &run_whole as &dyn Fn(&[u8])->R<Vec<u8>>));
         }
         let linked = if relocation {
             compiler::link_relocated_with_symbols(root,programs,&edges,&mut policy,&symbols)?
@@ -1306,7 +1494,7 @@ fn rebuild_fresh_target(
             "native_emitter_dispatch.bina",&[
                 ("output","package_writer.bina"),("header","macho_header.bina"),
                 ("sign","macho_signature.bina"),("hash","sha256.bina"),("ranges","package_ranges.bina"),
-                ("window","emitter_windows.bina"),
+                ("window","emitter_windows.bina"),("symbols","link_symbols.bina"),("rules","type_rules.bina"),("type_scan","native_type_scan.bina"),
             ]),
     }
 }
@@ -1404,6 +1592,130 @@ pub fn rebuild_standalone_toolchain_native_plan(
     output: &Path,
 ) -> R<()> {
     rebuild_standalone_toolchain_with_policy(sources, previous_compiler, previous_emitter, scratch, output, true, true)
+}
+
+/// Apply one requested effect in a private rebuild workspace. This worker
+/// has no scheduling loop and never publishes the completed toolchain.
+pub fn apply_standalone_rebuild_phase(
+    sources: &Path,
+    previous_compiler: &Path,
+    previous_emitter: &Path,
+    workspace: &Path,
+    phase: u8,
+) -> R<()> {
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    {
+        use crate::native_compiler::{self, Scratch, StandaloneEmitter};
+        fn directory(path: &Path) -> R<()> {
+            if !path.symlink_metadata().map_err(|e| format!("{}: {e}", path.display()))?.is_dir() {
+                return Err(format!("expected a real staging directory: {}", path.display()));
+            }
+            Ok(())
+        }
+        let step = PairedStep::decode(phase)?;
+        directory(workspace)?;
+        let ready = workspace.join("ready");
+        directory(&ready)?;
+        let target = match step {
+            PairedStep::Link(target) | PairedStep::Emit(target) => target,
+        };
+        let (unit_name, file, entry) = match target {
+            PairedTarget::Compiler => ("compiler.bpk", "compiler.native", "compile_pipeline"),
+            PairedTarget::Emitter => ("emitter.bpk", "emitter.native", "emit_stage"),
+        };
+        let unit_file = workspace.join(unit_name);
+        let previous = fs::canonicalize(previous_compiler).map_err(|e| e.to_string())?;
+        let scratch = Scratch::new(workspace)?;
+        let mut emitter = StandaloneEmitter::open(previous_emitter, workspace)?;
+        match step {
+            PairedStep::Link(_) => {
+                if unit_file.symlink_metadata().is_ok() {
+                    return Err(format!("linked unit already exists: {unit_name}"));
+                }
+                let unit = rebuild_fresh_target(sources, &previous, &scratch, &emitter, true, target)?;
+                if native_compiler::stage_standalone_linked_package(&previous, &scratch, &unit_file, &unit)? {
+                    Ok(())
+                } else {
+                    packages::write_new(&unit_file, &unit).map_err(|e| e.to_string())
+                }
+            }
+            PairedStep::Emit(_) => {
+                const MAX_UNIT: u64 = 64 * 1024 * 1024;
+                let dest = ready.join(file);
+                if dest.symlink_metadata().is_ok() {
+                    return Err(format!("staged executable already exists: {file}"));
+                }
+                let meta = unit_file.symlink_metadata()
+                    .map_err(|_| format!("missing linked unit for {file}"))?;
+                if !meta.is_file() || meta.len() > MAX_UNIT {
+                    return Err(format!("invalid linked unit for {file}"));
+                }
+                let image = match emitter.emit_rebuild_file(&unit_file, meta.len(), entry)? {
+                    Some(image) => image,
+                    None => {
+                        let mut unit = Vec::new();
+                        fs::File::open(&unit_file).and_then(|f| f.take(MAX_UNIT + 1).read_to_end(&mut unit))
+                            .map_err(|e| e.to_string())?;
+                        if unit.len() as u64 > MAX_UNIT { return Err("linked unit exceeds size limit".into()); }
+                        emitter.emit_linked_executable(&unit, entry, Some(&unit_file))?
+                    }
+                };
+                if native_compiler::standalone_output_abi(&previous)? >= 1 {
+                    native_compiler::write_standalone_executable(&previous, &scratch, &dest, &image)
+                } else {
+                    packages::write_new_executable(&dest, &image).map_err(|e| e.to_string())
+                }
+            }
+        }
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+    {
+        let _ = (sources, previous_compiler, previous_emitter, workspace, phase);
+        Err("standalone rebuild phases require ARM64 macOS".into())
+    }
+}
+
+/// CLI entry for the strict rebuild. A capable emitter drives and
+/// publishes the four phases itself; earlier emitters retain the strict
+/// host loop. The explicit worker still supplies individual Rust effects.
+pub fn rebuild_standalone_toolchain_supervised(
+    sources: &Path,
+    previous_compiler: &Path,
+    previous_emitter: &Path,
+    scratch: &Path,
+    output: &Path,
+    worker: &Path,
+) -> R<()> {
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    {
+        use crate::native_compiler::{self, Scratch};
+        if native_compiler::native_stage_abi(previous_emitter)? >= 3 {
+            if output.symlink_metadata().is_ok() { return Err("output already exists".into()); }
+            let output = std::path::absolute(output).map_err(|e| e.to_string())?;
+            let parent = output.parent().ok_or("missing output parent")?;
+            let workspace = Scratch::new(parent)?;
+            fs::create_dir(workspace.0.join("ready")).map_err(|e| e.to_string())?;
+            let absolute = |path: &Path| std::path::absolute(path).map_err(|e| e.to_string());
+            let result = std::process::Command::new(absolute(previous_emitter)?)
+                .arg("rebuild-phases").arg(absolute(worker)?).arg(absolute(sources)?)
+                .arg(absolute(previous_compiler)?).arg(&workspace.0).arg(&output)
+                .env_clear().current_dir(scratch).stdin(std::process::Stdio::null())
+                .output().map_err(|e| e.to_string())?;
+            if !result.status.success() {
+                return Err(format!("native rebuild supervisor failed: {}", String::from_utf8_lossy(&result.stderr).trim()));
+            }
+            if workspace.0.join("ready").exists() ||
+                !["compiler.native", "emitter.native"].iter().all(|file| output.join(file).is_file())
+            {
+                return Err("native supervisor did not publish both executables".into());
+            }
+            fs::File::open(parent).and_then(|dir| dir.sync_all())
+                .map_err(|e| format!("toolchain published but directory sync failed: {e}"))?;
+            return Ok(());
+        }
+    }
+    let _ = worker;
+    rebuild_standalone_toolchain_native_plan(sources, previous_compiler, previous_emitter, scratch, output)
 }
 
 // Stage on the destination filesystem. A reader sees either no directory

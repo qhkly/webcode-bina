@@ -44,28 +44,11 @@ Linput:
   mov x19, sp
   add x20, x19, #16, lsl #12
   add x20, x20, #32
-  mov x21, #0
-Lread:
+  add x19, x19, #8
   mov x22, #1
-  lsl x22, x22, #16
-  sub x22, x22, x21
-  cbnz x22, Lmore
-  mov x22, #1
-Lmore:
-  add x1, x19, #8
-  add x1, x1, x21
-  mov x0, x27
-  mov x2, x22
-  mov x16, #3
-  svc #0x80
-  b.cs Lfail
-  cbz x0, Lrun
-  cmp x0, x22
-  b.hi Lfail
-  add x21, x21, x0
-  cmp x21, #16, lsl #12
-  b.hi Lfail
-  b Lread
+  movk x22, #1, lsl #16
+  bl Lread_bounded
+  sub x19, x19, #8
 Lrun:
   str x21, [x19]
   sub x2, x20, #16
@@ -86,10 +69,10 @@ Lrun:
   mov x27, #1
   cbz x28, Lwrite
   cbz x21, Lfail
-  mov x0, x28
-  mov x1, #2561
   mov x2, #384
 Lopen_output:
+  mov x0, x28
+  mov x1, #2561
   mov x16, #5
   svc #0x80
   b.cs Lfail
@@ -151,6 +134,10 @@ Ldispatch:
   adr x10, Lrun_flag
   mov w13, #4
   b.eq Lflag
+  cmp w11, #108
+  adr x10, Lfile_batch_flag
+  mov w13, #8
+  b.eq Lflag
   adr x10, Lhandoff_flag
   mov w13, #0
 Lflag:
@@ -159,6 +146,7 @@ Lflag:
   cmp w11, w12
   b.ne Lfail
   cbnz w12, Lflag
+  tbnz w13, #3, Lfile_batch
   tbnz w13, #2, Lspawn
   cmp w14, #4
   b.ne Lfail
@@ -172,6 +160,69 @@ Lflag:
   mov x16, #59
   svc #0x80
   b Lfail
+Lfile_batch:
+  cmp w14, #4
+  b.ne Lfail
+  ldr x20, [x1, #16]
+  ldr x0, [x1, #24]
+  mov x1, #260
+  mov x2, #0
+  mov x16, #5
+  svc #0x80
+  b.cs Lfail
+  mov x27, x0
+  sub sp, sp, #160
+  mov x1, sp
+  mov x16, #339
+  svc #0x80
+  b.cs Lfail
+  ldrh w9, [sp, #4]
+  add sp, sp, #160
+  and w9, w9, #0xf000
+  cmp w9, #8, lsl #12
+  b.ne Lfail
+  sub sp, sp, #16, lsl #12
+  sub sp, sp, #1040
+  mov x19, sp
+  mov x22, #1
+  movk x22, #1, lsl #16
+  bl Lread_bounded
+  mov x0, x27
+  mov x16, #6
+  svc #0x80
+  b.cs Lfail
+  cmp x21, #3
+  b.lo Lfail
+  add x24, x19, x21
+  ldrb w23, [x19]
+  cbz w23, Lfail
+  cmp w23, #64
+  b.hi Lfail
+  lsl w21, w23, #1
+  add x9, x19, #1
+  add x19, sp, #16, lsl #12
+  add x19, x19, #16
+  mov x11, #0
+Lfile_batch_path:
+  cmp x9, x24
+  b.hs Lfail
+  ldrb w12, [x9]
+  cmp w12, #47
+  b.ne Lfail
+  str x9, [x19, x11, lsl #3]
+Lfile_batch_scan:
+  cmp x9, x24
+  b.hs Lfail
+  ldrb w12, [x9], #1
+  cbnz w12, Lfile_batch_scan
+  add x11, x11, #1
+  cmp x11, x21
+  b.lo Lfile_batch_path
+  cmp x9, x24
+  b.ne Lfail
+  sub sp, sp, #64
+  str xzr, [sp, #16]
+  b Lspawn_one
 Lspawn:
   // One source in stdout mode, or up to 64 source/output pairs.
   sub w21, w14, #3
@@ -229,25 +280,21 @@ Lpublish:
   b.cc Lsuccess
   b Lfail
 Lraw:
+  ldr x9, [x1, #16]
+  ldrb w24, [x9]
+  cmp w24, #112
+  b.ne Lraw_setup
+  ldrb w9, [x9, #1]
+  cbnz w9, Lfail
+Lraw_setup:
   ldr x28, [x1, #24]
   sub sp, sp, #257, lsl #12
   mov x19, sp
-  mov x21, #0
   mov x22, #1
   movk x22, #16, lsl #16
-Lraw_read:
-  mov x0, #0
-  add x1, x19, x21
-  sub x2, x22, x21
-  mov x16, #3
-  svc #0x80
-  b.cs Lfail
-  cbz x0, Lraw_complete
-  add x21, x21, x0
-  cmp x21, x22
-  b.hs Lfail
-  b Lraw_read
-Lraw_complete:
+  bl Lread_bounded
+  cmp w24, #112
+  b.eq Lraw_package
   cmp x21, #4
   b.lo Lfail
   ldr w9, [x19]
@@ -255,10 +302,37 @@ Lraw_complete:
   movk w10, #0xfeed, lsl #16
   cmp w9, w10
   b.ne Lfail
-  mov x0, x28
-  mov x1, #2561
   mov x2, #448
   b Lopen_output
+Lraw_package:
+  cmp x21, #20
+  b.lo Lfail
+  ldr x9, [x19]
+  adr x10, Lpackage_magic
+  ldr x10, [x10]
+  cmp x9, x10
+  b.ne Lfail
+  mov x2, #384
+  b Lopen_output
+// x22 is the payload limit plus one overflow-probe byte.
+Lread_bounded:
+  mov x21, #0
+Lread_more:
+  mov x0, x27
+  add x1, x19, x21
+  sub x2, x22, x21
+  mov x16, #3
+  svc #0x80
+  b.cs Lfail
+  cbz x0, Lread_done
+  cmp x0, x2
+  b.hi Lfail
+  add x21, x21, x0
+  cmp x21, x22
+  b.hs Lfail
+  b Lread_more
+Lread_done:
+  ret
 Lraw_flag:
   .asciz "write-executable"
   .byte 0, 0
@@ -272,5 +346,10 @@ Lpublish_flag:
 Lrun_flag:
   .asciz "run-compiler"
   .p2align 2
-  .ascii "BINAWR04"
+Lfile_batch_flag:
+  .asciz "load-compiler-plan"
+  .p2align 2
+Lpackage_magic:
+  .ascii "BINAIR01"
+  .ascii "BINAWR06"
 Lbody:

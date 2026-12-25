@@ -1,0 +1,25 @@
+import keys.input(index:Int)->Bytes;
+import keys.exists(value:Bytes)->Bool;
+import keys.lookup(value:Bytes)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+fn postings(field:Ref,term:Ref,i:Int,n:Int)->Int {
+    if i==n {0} else {
+        let product:Ref=refs.get(refs.select(field,term,i),"tagged-product");
+        let bit:Int=if product==refs.named("tea") {1} else {
+            let valid:Bool=assert(product==refs.named("cup"),"unknown product");
+            2
+        };
+        bit+postings(field,term,i+1,n)
+    }
+}
+fn main()->Int {
+    let term:Bytes=keys.input(1);
+    if keys.exists(term) {
+        let identity:Ref=keys.lookup(term);
+        let field:Ref=refs.named("word");
+        postings(field,identity,0,refs.count(field,identity))
+    } else {0}
+}

@@ -1,0 +1,21 @@
+bapp 1
+# Named nominal types and their exact field contracts.
+class Product
+class RequestIdentity
+class StockState
+class OrderState
+class StockUnit stock-product:Product stock-status:StockState
+class Order order-product:Product unit:StockUnit request:RequestIdentity order-status:OrderState
+objects Product tea cup
+objects RequestIdentity req-a req-b req-c req-d
+objects StockState available reserved
+objects OrderState open
+object StockUnit tea-one stock-product=tea stock-status=available
+object StockUnit tea-two stock-product=tea stock-status=available
+object StockUnit cup-one stock-product=cup stock-status=available
+collection stock StockUnit tea-one tea-two cup-one
+collection orders Order
+# op name source input-types constants scopes create-scope write-budget output
+op stock reference-mall-stock-session.bina Product available stock:r,orders:r - 0 stock
+op orders reference-mall-orders.bina - open stock:r,orders:r - 0 orders
+op reserve reference-mall-reserve-session.bina Product,RequestIdentity available,reserved,open stock:w,orders:r orders 1 result=0:sold-out,1:created,2:already-created,3:request-conflict

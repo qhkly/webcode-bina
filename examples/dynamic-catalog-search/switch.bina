@@ -1,0 +1,17 @@
+import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+fn main()->Int {
+    let product:Ref=refs.input(1);
+    let document:Ref=refs.input(2);
+    let state:Ref=refs.input(3);
+    let exists:Bool=assert(refs.count(refs.named("doc-anchor"),document)==1,"document not ready");
+    let doc_changed:Bool=refs.get(product,"current-doc")!=document;
+    let state_changed:Bool=refs.get(product,"visibility")!=state;
+    let doc_ok:Bool=if doc_changed {refs.set(product,"current-doc",document)} else {true};
+    let state_ok:Bool=if state_changed {refs.set(product,"visibility",state)} else {true};
+    let checked:Bool=assert(refs.get(product,"current-doc")==document && refs.get(product,"visibility")==state,"switch not staged");
+    if doc_changed || state_changed {1} else {0}
+}

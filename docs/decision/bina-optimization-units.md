@@ -4,6 +4,10 @@ Status: **development objectives and architectural decisions, 2026-12-25.** This
 
 状态：**2026-12-25 开发目标与架构决策**。本文规定 Bina 优化与服务体系的发展方向及验收边界，不是现已发布的 API、文件格式、产品版本，也不代表公开 alpha.1 已具备这些能力。Bina Optimization Unit（BOU，优化单元）及 `.bopt` 为暂定名称。
 
+No conflicting tracked repository use of the working names was found at this decision. The [mall index pilot](../MALL-INDEX-PILOT.md) proves a limited dynamic source/native execution path, not the full proposed system. / 记录决策时未发现已跟踪内容重名；[商城索引试验](../MALL-INDEX-PILOT.md)只证明受限动态源码与原生执行。
+
+A bounded [BOU-1 registry pilot](../BOU-REGISTRY-PILOT.md) now implements real mall graph registration, immutable versions, scoped dependency navigation and withdrawal/restoration. It records declared source identities, not automatic artifact activation; arbitrary anchor/digest registration and full BOU-2/3 remain goals. A bounded version-linked local machine-code artifact prototype is also described there; it separates load-only and compile-enabled runtime modes without claiming portable whole-application native packaging. / 已有受限的 [BOU-1 注册表试验](../BOU-REGISTRY-PILOT.md)，真实商城图内登记、不可变版本、授权依赖导航与撤回恢复；记录声明摘要，不自动激活，任意锚点/摘要注册和完整 BOU-2/3 仍属后续目标。试验文档也记录了版本关联的本机机器码缓存，明确纯加载与允许编译模式分离，不代表可移植整包原生发布已实现。
+
 ## 1. One semantic source, independently evolving optimizations / 一个语义来源，独立演进的优化
 
 - **BOU is an identifiable object in the authoritative binary network**, not a second representation of business truth. It relates stable identity, kind, scope, immutable definition version, source/IR and dependency identities, applicable capability/security contract, validation evidence, measured cost, lifecycle state and derived artifact references. A logical optimization may have several candidate implementations; the original relationship semantics remain authoritative. No Rust container type becomes the only way to express an optimization.
@@ -62,6 +66,11 @@ For example, the useful characteristics of PostgreSQL-style transactional data, 
 
 **能力硬要求：由 Bina 定义专长，而不是只接外部服务。** 服务是否拆分只是部署选择，不是目的。事务关系型/文档式数据、Lucene 式全文检索、缓存、队列和日志管道等，要按需逐步成为由同一个 Bina 二元网络定义、实际执行的能力；其可扩展结构、操作与可观察语义由 Bina 掌握。允许复用成熟存储、内存、分词、索引及消息等底层实现，但仅套一层外部数据库或做接口转译不算达到该目标。每种专长应从真实业务需求出发，用实际应用验收其特性（例如事务回滚、分词/倒排查询、缓存失效、队列交付、日志重放）、权限、恢复和端到端实测提效。嵌入式调用与跨进程粗粒度调用必须保持同样的用户层契约；不预先承诺全部数据库/协议兼容、所有负载都提速，也不强行让不同能力拥有相同一致性和持久性保证。
 
+**Public naming / 对外命名：** Use one Bina name plus a descriptive capability: Bina persistence, transactions, query, cache, search, message queues, log streams, and document/relational capabilities when needed. They share Bina semantics and can be composed or deployed independently; specialization or deployment does not create a separate product brand. Internal technical type and interface names such as Store are unaffected.
+
+统一采用 Bina 加能力描述：Bina 持久化、事务、查询、缓存、搜索、消息队列、日志流，按需增加文档、关系式等能力。共享 Bina 语义，可组合或独立部署，不因专长或部署另造品牌；Store 等内部技术类型与接口名称无需因此重构。
+
+The first [independent local data-process pilot](../LOCAL-DATA-SERVICE-PILOT.md) exercises the same Bina query and Store through an authenticated Unix socket and a separately selected loopback-only HTTP/1.1 adapter, without exposing external networks or remote writes. / 首个独立本地数据进程试验已复用原 Bina 查询与 Store，支持本机 IPC 和仅回环地址的标准 HTTP，未开放外网或远程写入。
 
 Remote operation should first expose bounded read-only discovery, status and queries through a standard authenticated, authorized and audited interface. Permission checks are scoped to the exact network/unit and operation; remote writes need explicit grants and normal transaction/rollback semantics. No raw process-memory access, arbitrary native executable upload or unrestricted mutation exposed as management APIs. External gRPC is a possible later interoperability adapter, not the internal semantic authority or a requirement for BOU semantics. AI Studio should visualize the same network identities, dependencies, version/activation and cost/verification evidence, not maintain a parallel model. Only add a service or protocol when a real use case and tests justify it.
 
@@ -84,6 +93,10 @@ Remote operation should first expose bounded read-only discovery, status and que
 **逻辑契约、调用消息、传输分层。** 调用消息表达稳定服务与方法身份、明确兼容版本、带类型的参数值或引用，收到带类型的返回或明确错误。跨边界引用序列化稳定身份，不传进程内指针或临时句柄。内部实现、存储布局变化不改变服务身份，公开签名的版本不能用整个文件或应用哈希代替。兼容新增保持原有方法身份与签名；类型、必填参数、返回/行为或权限的变化必须显式版本化并验证，不悄悄强制转换；旧版本不能绕过撤权。嵌入和独立部署共用逻辑契约及授权，传输失败、超时、取消、重试和事务范围仍显式表达。跨进程/网络必须有身份认证、授权、请求上限和审计。
 
 **按需实现和验收。** 先在真实应用证明由网络派生接口发现、验证版本绑定动态调用：旧兼容调用不受影响，新增能力可发现，不兼容版本拒绝，按权限过滤发现，重启身份一致、读端不改图。先复用经过验证的可靠本机调用/消息机制和可读结构化编码；紧凑二进制编码、批处理或压缩凭实测收益推进，不预先规定必须自造某种编码。外部 gRPC/Protobuf、HTTP/REST 等仅在互通需要时派生或动态适配，不主导 Bina 的权威契约，不要求人工重复写模式。独立部署需验证真实故障隔离与数据完整性，不能假装分布式事务等同本地调用。这是开发目标，不是宣称当前 alpha 已完成原生协议、全部外部适配或生产远程传输。
+
+Implementation evidence is tracked in the [native call graph pilot](../NATIVE-CALL-PILOT.md), including a local CAS-managed same-Store publication subset, explicitly separate from the complete development target. / 首个网络接口和同一Store本机CAS发布子集试验证据另见[原生调用试验](../NATIVE-CALL-PILOT.md)，不等于全部开发目标已经完成。
+
+For the root transaction, child-method participation and failure semantics, see [Bina transaction boundaries](bina-transaction-boundaries.md); independent services do not acquire atomicity by sharing a propagation identifier. / 根事务、子方法参与和失败边界详见[Bina事务边界](bina-transaction-boundaries.md)，独立服务不能靠传播编号获得原子性。
 
 ## 5. Demand-driven deployment: three hard decision gates / 按需部署拆分：三条硬判据
 

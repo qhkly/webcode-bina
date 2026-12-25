@@ -1,0 +1,29 @@
+fn bump(m:Ref,key:Bytes)->Bool {
+    let n:Int=if hashmap_bytes_int.contains(m,key){hashmap_bytes_int.get(m,key)}else{0};
+    hashmap_bytes_int.set(m,key,n+1)
+}
+fn main()->Bool {
+    let words=vec_bytes.new();
+    let a:Bool=vec_bytes.push(words,"中文");
+    let b:Bool=vec_bytes.push(words,"🙂");
+    let c:Bool=vec_bytes.set(words,1,bytes(0xf09f9982));
+    let d:Bool=vec_bytes.push(words,bytes(0x));
+    let e:Bool=vec_bytes.push(words,bytes(0xff));
+    let last:Bytes=vec_bytes.pop(words);
+    let empty:Bytes=vec_bytes.pop(words);
+    let m=hashmap_bytes_int.new();
+    let w1:Bool=bump(m,vec_bytes.get(words,0));
+    let w2:Bool=bump(m,byte_concat("中","文"));
+    let w3:Bool=bump(m,vec_bytes.get(words,1));
+    let w4:Bool=bump(m,"é");
+    let w5:Bool=bump(m,"é");
+    let w6:Bool=bump(m,last);
+    let w7:Bool=bump(m,empty);
+    let before:Bool=hashmap_bytes_int.len(m)==6 && hashmap_bytes_int.get(m,"中文")==2 &&
+      hashmap_bytes_int.get(m,"é")==1 && hashmap_bytes_int.get(m,"é")==1 &&
+      hashmap_bytes_int.get(m,bytes(0xff))==1 && hashmap_bytes_int.contains(m,bytes(0x));
+    let removed:Bool=hashmap_bytes_int.remove(m,bytes(0xff));
+    a && b && c && d && e && w1 && w2 && w3 && w4 && w5 && w6 && w7 &&
+      before && removed && hashmap_bytes_int.contains(m,bytes(0xff))==false &&
+      vec_bytes.len(words)==2 && vec_bytes.get(words,1)=="🙂" && utf8.valid(last)==false
+}

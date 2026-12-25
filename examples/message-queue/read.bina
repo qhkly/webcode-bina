@@ -1,0 +1,15 @@
+import refs.named(name:Bytes)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+import refs.input(index:Int)->Ref;
+fn main()->Int {
+    let position:Ref=refs.input(1);
+    let n:Int=refs.count(refs.named("message-slot"),position);
+    if n==0 {0} else {
+        let valid:Bool=assert(n==1,"duplicate sequence");
+        let event:Ref=refs.select(refs.named("message-slot"),position,0);
+        if refs.get(position,"slot-state")==refs.named("acknowledged") {3}
+        else {if refs.get(event,"message-kind")==refs.named("tea") {1} else {2}}
+    }
+}

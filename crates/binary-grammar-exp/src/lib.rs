@@ -28,6 +28,8 @@ pub mod verify;
 pub mod wml;
 
 pub mod compiler;
+pub mod collections;
+pub mod app;
 
 pub mod editor;
 
@@ -54,3 +56,6 @@ pub mod reference_io;
 
 /// Graph-derived typed property access.
 pub mod typed_reference_io;
+
+// Bounded graph-native immutable value identity experiment; not yet an App capability.
+mod value_domain;

@@ -1,0 +1,32 @@
+bapp 1
+# Named nominal types and their exact field contracts.
+class Product
+class KeyIdentity
+class Buyer
+class KeyServiceScope
+class BatchVersion
+class BatchSlot
+class StockState
+class OrderState
+class StockUnit stock-product:Product stock-status:StockState
+class Order order-product:Product unit:StockUnit request:KeyIdentity order-status:OrderState order-batch:KeyIdentity batch-slot:BatchSlot batch-version:BatchVersion order-buyer:Buyer
+objects Product tea cup
+objects BatchVersion batch-v1 batch-v2
+objects KeyServiceScope mall-key-scope
+objects Buyer buyer-a buyer-b
+objects BatchSlot first second
+objects StockState available reserved
+objects OrderState open
+object StockUnit tea-one stock-product=tea stock-status=available
+object StockUnit tea-two stock-product=tea stock-status=available
+object StockUnit cup-one stock-product=cup stock-status=available
+collection stock StockUnit tea-one tea-two cup-one
+collection orders Order
+# op name source input-types constants scopes create-scope write-budget output
+op stock reference-mall-stock.bina Product available stock:r,orders:r - 0 stock
+op orders reference-mall-orders.bina - open stock:r,orders:r - 0 orders
+value-domain mall-keys KeyIdentity mall-key-scope
+op purchase reference-mall-dynamic-purchase.bina KeyIdentity,Product,KeyIdentity,Product,KeyIdentity available,reserved,open,buyer-a,batch-v1,first,second stock:w,orders:r orders:2 2 orders
+value-use purchase mall-keys 3 order-batch,request
+op batch-status reference-mall-dynamic-status.bina KeyIdentity buyer-a,batch-v1,batch-v2,first,second stock:r,orders:r - 0 result=0:unknown,1:committed
+value-use batch-status mall-keys 0 -

@@ -1,0 +1,25 @@
+import keys.bytes(value:Ref)->Bytes;
+import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+fn checksum(chunk:Bytes,i:Int,acc:Int)->Int {
+    if i==byte_len(chunk) {acc} else {
+        checksum(chunk,i+1,(acc*257+byte_at(chunk,i))%1000003)
+    }
+}
+fn main()->Int {
+    let anchor:Ref=refs.input(1);
+    let field:Ref=refs.named("doc-anchor");
+    let n:Int=refs.count(field,anchor);
+    if n==0 {0} else {
+        let unique:Bool=assert(n==1,"duplicate document anchor");
+        let record:Ref=refs.select(field,anchor,0);
+        let extent:Ref=refs.get(record,"doc-extent");
+        let a:Int=checksum(keys.bytes(refs.get(record,"part-one")),0,1);
+        let b:Int=if extent==refs.named("one") {a} else {checksum(keys.bytes(refs.get(record,"part-two")),0,a)};
+        let c:Int=if extent==refs.named("one") || extent==refs.named("two") {b} else {checksum(keys.bytes(refs.get(record,"part-three")),0,b)};
+        if extent==refs.named("four") {checksum(keys.bytes(refs.get(record,"part-four")),0,c)} else {c}
+    }
+}

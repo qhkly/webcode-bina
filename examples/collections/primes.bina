@@ -1,0 +1,13 @@
+fn is_prime(n:Int)->Bool {
+    if n<2 {false} else {
+        let d:Int=while (candidate:Int=2; candidate<=n/candidate && n%candidate!=0) {
+            next: candidate+1
+        };
+        d>n/d
+    }
+}
+fn main()->Bool {
+    is_prime(2) && is_prime(97) && is_prime(65521) &&
+    is_prime(1)==false && is_prime(0-7)==false &&
+    is_prime(91)==false && is_prime(100)==false && is_prime(65535)==false
+}

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bina 优化单元 | WebCode Bina</title><link rel="stylesheet" href="capabilities.css"></head>
+<body><main>
+<nav aria-label="主导航"><strong>WebCode Bina</strong><a href="../index.html">中文首页</a><a href="index.html">能力总览</a><a href="en/optimization.html">English</a><a href="https://github.com/qhkly/webcode-bina">GitHub</a></nav>
+<p class="breadcrumbs"><a href="index.html">Bina 能力总览</a> / Bina 优化单元</p>
+<span class="badge public">公开代码可运行</span><p class="eyebrow">证据快照 · 2026-12-25</p>
+<h1>Bina 优化单元</h1>
+<p class="lede">让高效结构随网络规律生长、独立验证及撤回。</p>
+<section><h2>解决什么问题</h2>
+<p>程序不能为了索引或热点速度把每种布局写死在宿主中；也不能让编译缓存替代权威业务事实。</p>
+</section>
+<section><h2>如何用二元语义定义</h2>
+<p>BOU 是权威二元网络中的稳定对象，关联定义版本、范围、依赖、安全与验证证据；.bopt 是可丢弃、经验证的本地编译产物。更新不改变原关系语义，失败应回退。</p>
+</section>
+<pre><code>设计示意（不是源码）
+BOU → stable scope / dependency
+BOU → active verified version
+version → trusted compiled artifact (.bopt)
+missing/stale/revoked → safe fallback</code></pre>
+<section><h2>实现状态：明确区分三层</h2>
+<div class="status-list"><article><h3>公开 main</h3>
+<p>公开源码包含有界 BOU/.bopt 注册、版本、依赖、撤回、重启本机编译产物缓存和安全回退试验。无工具链的加载与可重编译明确分离。这不是稳定的通用管理/加载 API，也不是业务数据缓存。 <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">查看公开样板/设计源码 →</a></p>
+</article>
+<article><h3>未公开本地候选</h3>
+<p>本次公开上述本机实验实现；没有另行承诺通用进程内动态机器码加载或跨机器分发。</p>
+</article>
+<article><h3>目标及边界</h3>
+<p>当前为本机进程隔离、受控候选；通用自动晋升、跨机器分发、所有目标 ABI、进程内任意机器码和整包原生应用热替换均非公开完成能力。</p>
+</article>
+</div>
+</section>
+<section><h2>公开样板行为（非通用稳定操作命令）</h2>
+<pre><code>register stock BOU v1
+compile and validate scoped worker
+restart with empty PATH, load-only
+verify same version and payload → use artifact
+withdraw or invalidate → ordinary checked path</code></pre>
+<p>公开源码的商城本机样板已跑通真实编译缓存跨重启、空 PATH 纯加载和安全拒绝/回退；不承诺独立原生商城的任意产物热换。</p>
+</section>
+<section><h2>实测与限制</h2>
+<p>本机候选在部分重复计算较重的查询上有实测收益，但简单查询或少量访问未必值得编译和进程通信成本。按实际工作量验证、只在有净收益时启用；没有通用 Bina 性能或 .bopt 负载保证。</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">查看已公开架构设计目标</a></p>
+</section>
+<div class="cap-nav" aria-label="其他能力"><a href="persistence.html">Bina 持久化</a><a href="transactions.html">Bina 事务</a><a href="query.html">Bina 查询</a><a href="cache.html">Bina 缓存</a><a href="search.html">Bina 搜索</a><a href="queues.html">Bina 消息队列</a><a href="logs.html">Bina 日志流</a><a href="calls.html">Bina 内部服务调用</a></div>
+<footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">路线图</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">架构开发目标</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">许可证</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.zh-CN.md">贝贝与 Bina 的二十问</a></footer>
+</main></body></html>

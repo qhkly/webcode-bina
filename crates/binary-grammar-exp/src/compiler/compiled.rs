@@ -18,7 +18,7 @@ fn valid_name(s: &str) -> bool {
         && (s.as_bytes()[0].is_ascii_alphabetic() || s.as_bytes()[0] == b'_')
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
-fn ty(t: Ty) -> u8 {
+pub(super) fn ty(t: Ty) -> u8 {
     match t {
         Ty::Int => 0,
         Ty::Bool => 1,
@@ -42,6 +42,25 @@ fn op(o: Op) -> u8 {
         Op::ByteAt => 11,
         Op::ByteConcat => 12,
         Op::BytePush => 13,
+        Op::Div => 14,
+        Op::Rem => 15,
+        Op::BitAnd => 16,
+        Op::BitOr => 17,
+        Op::BitXor => 18,
+        Op::Shl => 19,
+        Op::Shr => 20,
+        Op::Assert => 21,
+
+    }
+}
+#[cfg(test)]
+#[test]
+fn stable_compiled_operator_tags() {
+    let tags = [Op::Add, Op::Sub, Op::Mul, Op::Eq, Op::Ne, Op::Lt, Op::Le,
+        Op::Gt, Op::Ge, Op::And, Op::Or, Op::ByteAt, Op::ByteConcat,
+        Op::BytePush, Op::Div, Op::Rem, Op::BitAnd, Op::BitOr, Op::BitXor, Op::Shl, Op::Shr, Op::Assert];
+    for (expected, operator) in tags.into_iter().enumerate() {
+        assert_eq!(op(operator), expected as u8);
     }
 }
 struct Writer(Vec<u8>);
@@ -141,6 +160,13 @@ impl Writer {
                 self.u8(op(*o));
                 self.expr(a, depth + 1, budget)?;
                 self.expr(b, depth + 1, budget)?;
+            }
+            Expr::ArrayFold(fold_ids,source,init,step) => {
+                self.u8(11);
+                for id in fold_ids.iter() { self.id(*id); }
+                self.expr(source,depth+1,budget)?;
+                self.expr(init,depth+1,budget)?;
+                self.expr(step,depth+1,budget)?;
             }
             Expr::While(id, init, condition, step) => {
                 self.u8(9);
@@ -273,12 +299,16 @@ impl BinaWriter<'_, '_> {
                     Op::Lt => 10, Op::Le => 11, Op::Gt => 12, Op::Ge => 13,
                     Op::And => 14, Op::Or => 15, Op::ByteAt => 16, Op::ByteConcat => 17,
                     Op::BytePush => 18,
+                    Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr => return Err("strict Bina record writer does not support bitwise operations yet".into()),
+                    Op::Assert => return Err("strict Bina record writer does not support assert yet".into()),
+                    Op::Div | Op::Rem => return Err("strict Bina record writer does not support integer division/remainder yet".into()),
                 };
                 self.record(11,&[rule])?;
                 vec![a,b]
             }
             Expr::If(c,a,b) => { self.record(12,&[])?; vec![c,a,b] }
             Expr::ByteLen(a) => { self.record(13,&[])?; vec![a] }
+            Expr::ArrayFold(..) => return Err("strict Bina record writer does not support array fold".into()),
             Expr::While(id,init,c,step) => {
                 self.record(14,&id.0.to_be_bytes())?;
                 vec![init,c,step]
@@ -358,6 +388,22 @@ pub(super) fn write_raw_native_link<'h>(
     policy: &mut super::LinkPolicy<'_>,
 ) -> R<Vec<u8>> {
     const RAW_CHUNK: usize = 8192;
+    const ROW_MODE: &[u8] = &[0,0,0,0];
+    let functions: Vec<_> = functions.collect();
+    if functions.len()!=function_count {return Err("raw package function count mismatch".into());}
+    let tail_len: usize = functions.iter().map(|(_, tail)| tail.len()).sum();
+    let use_native_rows = (1..=254).contains(&function_count) && tail_len<=16_384
+        && functions.iter().enumerate().all(|(i,(id,_))| *id==i as u64+1)
+        && policy(20,&[],ROW_MODE)?.as_deref()==Some(&[5]);
+    let rows = if use_native_rows {
+        let mut frame=vec![function_count as u8];
+        for (_,tail) in &functions {frame.extend_from_slice(tail);}
+        let data=policy(20,&frame,ROW_MODE)?.ok_or("missing native linked function rows")?;
+        if data.len()!=1+8*function_count+tail_len || data[0]!=5 {
+            return Err("invalid native linked function rows".into());
+        }
+        Some(data)
+    }else{None};
     let mut w = BinaWriter {
         bytes: Vec::new(),
         policy: RecordPolicy::Native(policy),
@@ -366,14 +412,16 @@ pub(super) fn write_raw_native_link<'h>(
     let count = u32::try_from(function_count).map_err(|_| "IR count overflow")?;
     let counts = [count.to_be_bytes(), 0u32.to_be_bytes(), 1u32.to_be_bytes()].concat();
     w.record(0, &counts)?;
-    let mut written = 0usize;
-    for (id, tail) in functions {
-        w.id(NodeId(id))?;
-        w.record(7, tail)?;
-        written += 1;
-    }
-    if written != function_count {
-        return Err("raw package function count mismatch".into());
+    if let Some(rows)=rows {
+        // The native row writer already returned canonical bytes. Flush the
+        // preceding counts, then consume those bytes without an identity RPC.
+        w.flush()?;
+        w.append(&rows[1..])?;
+    }else{
+        for (id,tail) in functions {
+            w.id(NodeId(id))?;
+            w.record(7,tail)?;
+        }
     }
     w.name(entry)?;
     w.id(NodeId(entry_id))?;
@@ -436,6 +484,57 @@ fn raw_native_packager_batches_semantic_records_and_bounds_raw_fragments() {
     assert!(output == expected);
     assert_eq!(calls.iter().filter(|(op,_)| *op == 12).copied().collect::<Vec<_>>(), [(12, 8192)]);
 }
+#[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
+#[test]
+fn raw_native_packager_consumes_directory_without_replaying_records() {
+    let tail = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let functions = (1..=64).map(|id| (id, tail.as_slice()));
+    let encode = |native_rows: bool| {
+        let mut write = |op: u8, a: &[u8], _b: &[u8]| -> R<Option<Vec<u8>>> {
+            if op == 20 {
+                if !native_rows { return Ok(None); }
+                let mut result = vec![5];
+                if let Some((&n, signatures)) = a.split_first() {
+                    assert_eq!(usize::from(n)*tail.len(), signatures.len());
+                    for (i, sig) in signatures.chunks_exact(tail.len()).enumerate() {
+                        result.extend_from_slice(&(i as u64+1).to_le_bytes());
+                        result.extend_from_slice(sig);
+                    }
+                }
+                return Ok(Some(result));
+            }
+            assert_eq!(op, 11, "canonical directory must not be echoed");
+            let mut data=a;
+            let mut out=vec![1];
+            while !data.is_empty() {
+                let kind=data[0];
+                let len=u16::from_be_bytes([data[1],data[2]]) as usize;
+                let bytes=&data[3..3+len];
+                match kind {
+                    0 => {
+                        out.extend_from_slice(COMPILED_MAGIC);
+                        for word in bytes.chunks_exact(4) {
+                            out.extend(word.iter().rev());
+                        }
+                    }
+                    1 => out.extend(bytes.iter().rev()),
+                    2 => {out.push(len as u8);out.extend_from_slice(bytes);}
+                    4 => {out.push(0);out.extend(bytes.iter().rev());}
+                    7 => {
+                        assert!(!native_rows, "native rows must not enter the record batch");
+                        out.extend_from_slice(bytes);
+                    }
+                    _ => panic!("unexpected package record kind {kind}"),
+                }
+                data=&data[3+len..];
+            }
+            Ok(Some(out))
+        };
+        write_raw_native_link(64, functions.clone(), "run", 1, &[], &mut write).unwrap()
+    };
+    assert_eq!(encode(true),encode(false));
+}
+
 fn write_records(p: &Executable, mut w: BinaWriter<'_, '_>) -> R<Vec<u8>> {
     let mut header = Vec::new();
     for n in [p.functions.len(),p.imports.len(),p.exports.len()] {
@@ -530,6 +629,15 @@ fn normalize(e: &mut Expr, globals: &mut CanonicalIds<'_>, locals: &mut Canonica
             *id = locals.step(0,old)?;
             normalize(b, globals, locals)?;
             locals.step(2,old)?;
+        }
+        Expr::ArrayFold(fold_ids,source,init,step) => {
+            let [item,acc,len,get]=fold_ids.as_mut();
+            *len=globals.step(1,*len)?; *get=globals.step(1,*get)?;
+            normalize(source,globals,locals)?; normalize(init,globals,locals)?;
+            let old_item=*item; let old_acc=*acc;
+            *item=locals.step(0,old_item)?; *acc=locals.step(0,old_acc)?;
+            normalize(step,globals,locals)?;
+            locals.step(2,old_acc)?; locals.step(2,old_item)?;
         }
         Expr::While(id, init, condition, step) => {
             normalize(init, globals, locals)?;
@@ -797,6 +905,15 @@ impl<'a> Reader<'a> {
                     11 => Op::ByteAt,
                     12 => Op::ByteConcat,
                     13 => Op::BytePush,
+                    14 => Op::Div,
+                    15 => Op::Rem,
+                    16 => Op::BitAnd,
+                    17 => Op::BitOr,
+                    18 => Op::BitXor,
+                    19 => Op::Shl,
+                    20 => Op::Shr,
+                    21 => Op::Assert,
+
 
                     _ => return Err("invalid IR operator".into()),
                 };
@@ -807,6 +924,7 @@ impl<'a> Reader<'a> {
                     Op::And | Op::Or => a.ty() == Ty::Bool && b.ty() == Ty::Bool,
                     Op::ByteAt | Op::BytePush => a.ty() == Ty::Bytes && b.ty() == Ty::Int,
                     Op::ByteConcat => a.ty() == Ty::Bytes && b.ty() == Ty::Bytes,
+                    Op::Assert => a.ty()==Ty::Bool && b.ty()==Ty::Bytes,
                     _ => a.ty() == Ty::Int && b.ty() == Ty::Int,
                 };
                 if !valid {
@@ -859,25 +977,45 @@ impl<'a> Reader<'a> {
                 }
                 Expr::ByteSlice(Box::new(a), Box::new(b), Box::new(c))
             }
+            11 => {
+                let item=self.id()?; let acc=self.id()?; let len=self.id()?; let get=self.id()?;
+                let source=self.expr(env,sigs,depth+1)?;
+                let init=self.expr(env,sigs,depth+1)?;
+                if source.ty()!=Ty::Ref || init.ty()==Ty::Ref || item==acc ||
+                    env.contains_key(&item) || env.contains_key(&acc) {
+                    return Err("invalid IR array fold state".into());
+                }
+                env.insert(item,Ty::Int); env.insert(acc,init.ty());
+                let step=self.expr(env,sigs,depth+1)?;
+                env.remove(&item); env.remove(&acc);
+                if step.ty()!=init.ty() { return Err("invalid IR array fold step type".into()); }
+                Expr::ArrayFold(Box::new([item,acc,len,get]),Box::new(source),Box::new(init),Box::new(step))
+            }
             _ => return Err("unknown IR opcode".into()),
         };
         Ok(e)
     }
 }
 pub(super) fn decode(bytes: &[u8]) -> R<Executable> {
-    decode_impl(bytes, None)
+    decode_impl(bytes, None, None)
 }
 
 pub(super) fn decode_with_body_ranges(
     bytes: &[u8],
 ) -> R<(Executable, Vec<std::ops::Range<usize>>)> {
     let mut ranges = Vec::new();
-    let program = decode_impl(bytes, Some(&mut ranges))?;
+    let program = decode_impl(bytes, Some(&mut ranges), None)?;
     Ok((program, ranges))
 }
 
+pub(super) fn decode_with_body_start(bytes: &[u8]) -> R<(Executable, usize)> {
+    let mut start = 0;
+    let program = decode_impl(bytes, None, Some(&mut start))?;
+    Ok((program, start))
+}
+
 fn decode_impl(
-    bytes: &[u8], mut ranges: Option<&mut Vec<std::ops::Range<usize>>>,
+    bytes: &[u8], mut ranges: Option<&mut Vec<std::ops::Range<usize>>>, start: Option<&mut usize>,
 ) -> R<Executable> {
     if bytes.len() > MAX_BYTES || !bytes.starts_with(COMPILED_MAGIC) {
         return Err("invalid compiled IR header".into());
@@ -939,6 +1077,7 @@ fn decode_impl(
             return Err("invalid IR export".into());
         }
     }
+    if let Some(start) = start { *start = r.pos; }
     let mut functions = BTreeMap::new();
     for (id, ps) in params {
         let mut env = ps.iter().copied().collect();
@@ -956,6 +1095,8 @@ fn decode_impl(
     if r.pos != bytes.len() {
         return Err("trailing compiled IR bytes".into());
     }
+    main.check_fold_imports(&imports)?;
+    for f in functions.values() { f.body.check_fold_imports(&imports)?; }
     Ok(Executable {
         main,
         functions,
@@ -1000,6 +1141,48 @@ pub(super) fn relocate_expression(
 #[cfg(test)]
 mod native_identity_tests {
     use super::*;
+
+    #[test]
+    fn checked_assertion_rejects_non_bool_or_non_bytes_operands() -> R<()> {
+        for (a,b) in [
+            (Val::Int(1),Val::Bytes(Bytes::new(b"message")?)),
+            (Val::Bool(true),Val::Int(1)),
+        ] {
+            let expr=Expr::Bin(Op::Assert,Box::new(Expr::Lit(a)),Box::new(Expr::Lit(b)));
+            let bytes=expression_bytes(&expr)?;
+            let mut reader=Reader{bytes:&bytes,pos:0,budget:MAX_EXPRS};
+            assert!(reader.expr(&mut BTreeMap::new(),&BTreeMap::new(),0).err().unwrap().contains("invalid IR operand types"));
+        }
+        Ok(())
+    }
+    #[test]
+    fn checked_array_fold_rejects_forged_import_and_unproven_source() -> R<()> {
+        let src="fn main()->Int{let v=vec.new();let a=array.new(3,4);for x in a with sum:Int=0{next:sum+x}}";
+        let mut p=super::super::check_source(src)?;
+        let good=encode(&p.0)?;
+        assert!(decode(&good).is_ok());
+        let import=p.0.imports.values_mut().find(|i|i.alias=="array" && i.name=="len").unwrap();
+        import.alias="vec".into(); // Same signature, wrong capability.
+        let forged=encode(&p.0)?;
+        assert!(decode(&forged).err().unwrap().contains("exact standard array or Vec imports"));
+        let mut p=super::super::check_source(src)?;
+        for import in p.0.imports.values_mut().filter(|i|i.alias=="array" && matches!(i.name.as_str(),"len"|"get")){
+            import.alias="vec".into(); // Valid pair, wrong source kind.
+        }
+        let forged=encode(&p.0)?;
+        assert!(decode(&forged).err().unwrap().contains("mismatched kind"));
+        let mut p=super::super::check_source(src)?;
+        fn bare(e:&mut Expr)->&mut Expr {
+            match e {Expr::Located(_,inner)=>bare(inner),_=>e}
+        }
+        let Expr::Let(vec_id,_,rest)=bare(&mut p.0.main) else {panic!("outer let")};
+        let Expr::Let(_,_,rest)=bare(rest) else {panic!("inner let")};
+        let Expr::ArrayFold(_,source,_,_)=bare(rest) else {panic!("fold")};
+        *source=Box::new(Expr::Ref(*vec_id,Ty::Ref));
+        let forged=encode(&p.0)?;
+        assert!(decode(&forged).err().unwrap().contains("local fixed Array"));
+        Ok(())
+    }
 
     #[test]
     fn native_export_canonicalizes_sparse_function_ids() -> R<()> {

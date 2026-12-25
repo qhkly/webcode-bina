@@ -510,7 +510,9 @@ fn network_native_and_interpreted_match() {
         );
         std::fs::remove_file(exe).unwrap();
     }
-    std::fs::remove_dir(dir).unwrap();
+    // The freshly created scratch directory can contain platform-specific
+    // native build artifacts in addition to the executable.
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 // The package adapter only installs and links Bina programs. Source text

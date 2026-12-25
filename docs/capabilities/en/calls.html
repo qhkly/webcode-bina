@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bina Internal Service Calls | WebCode Bina</title><link rel="stylesheet" href="../capabilities.css"></head>
+<body><main>
+<nav aria-label="Main navigation"><strong>WebCode Bina</strong><a href="../../index.html">Home (Chinese)</a><a href="index.html">Capabilities</a><a href="../calls.html">简体中文</a><a href="https://github.com/qhkly/webcode-bina">GitHub</a></nav>
+<p class="breadcrumbs"><a href="index.html">Bina Capabilities</a> / Bina Internal Service Calls</p>
+<span class="badge public">Runnable public source</span><p class="eyebrow">Evidence snapshot · 2026-12-25</p>
+<h1>Bina Internal Service Calls</h1>
+<p class="lede">One network defines services, methods, types, versions and authorization.</p>
+<section><h2>The problem</h2>
+<p>Splitting modules into processes should not create a second manually maintained language for interfaces, types and permissions. Clients need to know what they may call without bypassing versions or authority.</p>
+</section>
+<section><h2>How binary relations define it</h2>
+<p>Service identity → method identity → signature version → parameter/result/grant relationships are the sole authority. Discovery returns only authorized methods; calls explicitly pin a compatible version. The logical contract, messages and transport remain distinct.</p>
+</section>
+<pre><code>Relationship illustration (not source code)
+Service shop → Method stock
+Method stock → Signature version
+Signature → parameter Product
+Signature → result Int
+Principal → permitted Method</code></pre>
+<section><h2>Implementation status: three explicit levels</h2>
+<div class="status-list"><article><h3>Public main</h3>
+<p>Public source contains independent data processes, controlled IPC/loopback HTTP, graph-derived authorized discovery, version binding, withdrawal and restart, plus an isolated Key128 composite-command and durable receipt pilot. Local experimentation only; ordinary entrances stay read-only. No production service or public Internet API. <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/NATIVE-CALL-PILOT.md">View public sample/design source →</a></p>
+</article>
+<article><h3>Unpublished local candidate</h3>
+<p>An explicitly authorized 15-byte exact UTF-8 text-read contract, independent client discovery and sequential browser/native handoff on one Store have local acceptance evidence, but their implementation is not public. No new remote write authority or simultaneous multi-process shared writes.</p>
+</article>
+<article><h3>Goals and boundaries</h3>
+<p>Ordinary services remain read-only first. The command pilot does not enable public remote writes, external listeners, production TLS, general multi-principal ACLs or a released binary network protocol. Derive external gRPC/REST on demand. Default to one process unless independent survival, authority isolation or measured benefit justifies splitting, preserving atomicity within one authoritative transaction.</p>
+</article>
+</div>
+</section>
+<section><h2>Public sample call flow (state sketch, not an Internet wire format)</h2>
+<pre><code>discover authorized methods → stock(Product) : Int @ v1
+invoke stock(tea) @ v1 → 1
+publish additional method orders
+invoke stock(tea) @ v1 → 1
+revoke orders → old orders call denied</code></pre>
+<p>This behavior was verified locally and its source is public; it is not a command you can send to a running public service.</p>
+</section>
+<section><h2>Measurements and limitations</h2>
+<p>Actual local process trials verify versions, denials, restart, idempotence, explicit short-text reads and sequential same-Store handoff. No unpublished implementation, test endpoint or private performance metric is supplied; no production QPS, TLS or cross-machine networking promise.</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Read the public architecture objectives</a></p>
+</section>
+<div class="cap-nav" aria-label="Other capabilities"><a href="persistence.html">Bina Persistence</a><a href="transactions.html">Bina Transactions</a><a href="query.html">Bina Queries</a><a href="cache.html">Bina Caching</a><a href="search.html">Bina Search</a><a href="queues.html">Bina Message Queues</a><a href="logs.html">Bina Log Streams</a><a href="optimization.html">Bina Optimization Units</a></div>
+<footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">Roadmap</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Architecture objectives</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">License</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.md">Twenty questions with Beibei</a></footer>
+</main></body></html>

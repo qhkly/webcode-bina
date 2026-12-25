@@ -1,0 +1,50 @@
+bapp 1
+class Product
+class StockState
+class RequestKey
+class LogScope
+class SequenceCode
+class Cursor cursor-code:SequenceCode
+class StockUnit stock-product:Product stock-status:StockState
+class ReservationEvent event-scope:LogScope event-sequence:Cursor event-product:Product event-unit:StockUnit event-request:RequestKey
+objects Product tea cup
+objects StockState available reserved
+objects LogScope public-log private-log
+objects SequenceCode zero-code one-code two-code three-code four-code
+object Cursor zero cursor-code=zero-code
+object Cursor one cursor-code=one-code
+object Cursor two cursor-code=two-code
+object Cursor three cursor-code=three-code
+object Cursor four cursor-code=four-code
+collection cursors Cursor zero one two three four
+object StockUnit tea-one stock-product=tea stock-status=available
+object StockUnit tea-two stock-product=tea stock-status=available
+object StockUnit cup-one stock-product=cup stock-status=available
+object StockUnit cup-two stock-product=cup stock-status=available
+object StockUnit cup-three stock-product=cup stock-status=available
+object StockUnit private-tea stock-product=tea stock-status=available
+object StockUnit private-cup stock-product=cup stock-status=available
+collection public-stock StockUnit tea-one tea-two cup-one cup-two cup-three
+collection private-stock StockUnit private-tea private-cup
+collection public-events ReservationEvent
+collection private-events ReservationEvent
+value-domain public-requests RequestKey public-log
+value-domain private-requests RequestKey private-log
+op reserve reserve.bina RequestKey,Product public-log,available,reserved,one,two,three,four public-stock:w,public-events:r public-events 1 result=0:sold-out,1:reserved,2:already-reserved,3:request-conflict,4:log-full
+value-use reserve public-requests 1 event-request
+op private-reserve reserve.bina RequestKey,Product private-log,available,reserved,one,two,three,four private-stock:w,private-events:r private-events 1 result=0:sold-out,1:reserved,2:already-reserved,3:request-conflict,4:log-full
+value-use private-reserve private-requests 1 event-request
+op next next.bina Cursor public-log,zero-code,one-code,two-code,three-code,four-code cursors:r,public-events:r - 0 sequence
+op private-next next.bina Cursor private-log,zero-code,one-code,two-code,three-code,four-code cursors:r,private-events:r - 0 sequence
+op read read.bina Cursor tea,cup public-events:r - 0 result=0:absent,1:tea-reserved,2:cup-reserved
+op private-read read.bina Cursor tea,cup private-events:r - 0 result=0:absent,1:tea-reserved,2:cup-reserved
+op status status.bina RequestKey zero-code,one-code,two-code,three-code,four-code cursors:r,public-events:r - 0 sequence
+value-use status public-requests 0 -
+op private-status status.bina RequestKey zero-code,one-code,two-code,three-code,four-code cursors:r,private-events:r - 0 sequence
+value-use private-status private-requests 0 -
+op stock stock.bina Product available public-stock:r - 0 available
+op replay replay.bina Product public-log,one,two,three,four public-stock:r,public-events:r - 0 available
+op private-stock stock.bina Product available private-stock:r - 0 available
+op private-replay replay.bina Product private-log,one,two,three,four private-stock:r,private-events:r - 0 available
+op read-unit read-unit.bina Cursor tea-one,tea-two,cup-one,cup-two,cup-three public-events:r,public-stock:r - 0 result=0:absent,1:tea-one,2:tea-two,3:cup-one,4:cup-two,5:cup-three
+op private-read-unit private-read-unit.bina Cursor private-tea,private-cup private-events:r,private-stock:r - 0 result=0:absent,1:private-tea,2:private-cup

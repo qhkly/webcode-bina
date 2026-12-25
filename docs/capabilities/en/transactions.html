@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bina Transactions | WebCode Bina</title><link rel="stylesheet" href="../capabilities.css"></head>
+<body><main>
+<nav aria-label="Main navigation"><strong>WebCode Bina</strong><a href="../../index.html">Home (Chinese)</a><a href="index.html">Capabilities</a><a href="../transactions.html">简体中文</a><a href="https://github.com/qhkly/webcode-bina">GitHub</a></nav>
+<p class="breadcrumbs"><a href="index.html">Bina Capabilities</a> / Bina Transactions</p>
+<span class="badge public">Runnable public source</span><p class="eyebrow">Evidence snapshot · 2026-12-25</p>
+<h1>Bina Transactions</h1>
+<p class="lede">A business operation succeeds completely or does not commit.</p>
+<section><h2>The problem</h2>
+<p>If reserving inventory and creating an order succeed separately, partial orders can remain. The transaction needs an explicit owning store and atomicity boundary.</p>
+</section>
+<section><h2>How binary relations define it</h2>
+<p>A root business operation carries its authorization and effects. Nested methods share staged relationships and budgets within the same transaction. The root commits only after successful validation; errors must propagate, rather than guessing rollback from ordinary numeric return values.</p>
+</section>
+<pre><code>Relationship illustration (not Bina source)
+reserve root → reserve stock
+reserve root → create order
+reserve root → validate both
+success → one atomic change set
+failure → no staged changes committed</code></pre>
+<section><h2>Implementation status: three explicit levels</h2>
+<div class="status-list"><article><h3>Public main</h3>
+<p>Public source includes authorized writes, rollback, shared root transactions for shop submethods, atomic two-product reservation, durable idempotent receipts, and atomic inventory/request/event commits in one Store. The local browser shop source and restart verification are also included. No actual payment or cross-Store atomicity. <a href="https://github.com/qhkly/webcode-bina/blob/main/examples/combined-mall/README.md">View public sample/design source →</a></p>
+</article>
+<article><h3>Unpublished local candidate</h3>
+<p>A separate local candidate hands the same shop Store to a native text-read service; that increment is not public and adds no remote business write authority.</p>
+</article>
+<article><h3>Goals and boundaries</h3>
+<p>Independent stores/processes, asynchronous messages and external payments are not one atomic domain. Distributed transactions and production payment guarantees are not enabled by default; explicit idempotency, failure and compensation rules are needed.</p>
+</article>
+</div>
+</section>
+<section><h2>Public source: order rules and rollback tests</h2>
+<p>Run from the public GitHub repository root; a Rust toolchain is needed.</p>
+<pre><code>cargo run --locked -p binary-grammar-exp --bin bina -- run examples/order-system/order.bina
+cargo test --locked -p binary-grammar-exp --test reference_io
+cargo test --locked -p binary-grammar-exp --example mall_checkout</code></pre>
+<p>The order rule returns 5997 cents; the regression exercises actual authorized mutation, recovery after failure and order edge cases.</p>
+</section>
+<section><h2>Measurements and limitations</h2>
+<p>Evidence concerns graph, revision, order and inventory correctness; no generalized transaction TPS figure.</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/PERSISTENCE.md">Read the public technical documentation</a></p>
+</section>
+<div class="cap-nav" aria-label="Other capabilities"><a href="persistence.html">Bina Persistence</a><a href="query.html">Bina Queries</a><a href="cache.html">Bina Caching</a><a href="search.html">Bina Search</a><a href="queues.html">Bina Message Queues</a><a href="logs.html">Bina Log Streams</a><a href="calls.html">Bina Internal Service Calls</a><a href="optimization.html">Bina Optimization Units</a></div>
+<footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">Roadmap</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Architecture objectives</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">License</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.md">Twenty questions with Beibei</a></footer>
+</main></body></html>

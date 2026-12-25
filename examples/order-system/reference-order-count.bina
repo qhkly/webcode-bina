@@ -1,0 +1,6 @@
+import refs.named(name:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+
+fn main()->Int {
+    refs.count(refs.named("status"),refs.named("pending"))
+}

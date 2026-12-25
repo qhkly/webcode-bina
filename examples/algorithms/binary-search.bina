@@ -1,0 +1,24 @@
+fn lower_bound(values:Ref,lo:Int,hi:Int,key:Int)->Int {
+    if lo==hi { lo } else {
+        let mid:Int=lo+(hi-lo)/2;
+        if array.get(values,mid)<key {
+            lower_bound(values,mid+1,hi,key)
+        } else {
+            lower_bound(values,lo,mid,key)
+        }
+    }
+}
+
+fn main()->Bool {
+    let values=array.new(5,3);
+    let a:Bool=array.set(values,0,1);
+    let b:Bool=array.set(values,3,7);
+    let c:Bool=array.set(values,4,9);
+    let empty=array.new(0,0);
+    let pos:Int=lower_bound(values,0,array.len(values),3);
+    pos==1 && pos<array.len(values) && array.get(values,pos)==3 &&
+        lower_bound(values,0,5,4)==3 &&
+        lower_bound(values,0,5,10)==5 &&
+        lower_bound(values,0,5,0)==0 &&
+        lower_bound(empty,0,0,3)==0
+}

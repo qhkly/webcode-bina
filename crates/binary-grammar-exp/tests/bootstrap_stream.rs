@@ -10,7 +10,7 @@ fn scanner_source() -> String {
         "{}\n{}\n{}",
         defs(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
         defs(include_str!("../../../examples/bootstrap/utf8.bina")),
-        include_str!("../../../examples/bootstrap/lexer_tokens.bina")
+        lexer_tokens_fixture::unlinked_tokens()
     )
 }
 
@@ -199,3 +199,6 @@ fn malformed_input_and_invalid_continuations_are_rejected() -> Result<(), String
     }
     Ok(())
 }
+
+#[path = "support/lexer_tokens_fixture.rs"]
+mod lexer_tokens_fixture;

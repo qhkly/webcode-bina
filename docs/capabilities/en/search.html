@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bina Search | WebCode Bina</title><link rel="stylesheet" href="../capabilities.css"></head>
+<body><main>
+<nav aria-label="Main navigation"><strong>WebCode Bina</strong><a href="../../index.html">Home (Chinese)</a><a href="index.html">Capabilities</a><a href="../search.html">简体中文</a><a href="https://github.com/qhkly/webcode-bina">GitHub</a></nav>
+<p class="breadcrumbs"><a href="index.html">Bina Capabilities</a> / Bina Search</p>
+<span class="badge public">Runnable public source</span><p class="eyebrow">Evidence snapshot · 2026-12-25</p>
+<h1>Bina Search</h1>
+<p class="lede">Query exact keywords and UTF-8 prefixes/substrings from relationships; develop full-text indexing as needed.</p>
+<section><h2>The problem</h2>
+<p>Authoritative documents and external search indexes can drift apart, duplicating identity, fields, tokenization and index state.</p>
+</section>
+<section><h2>How binary relations define it</h2>
+<p>Documents, fields, terms, positions and index definitions should be expressible as stable relationships. An inverted index is a rebuildable query layout; results obey the declared index version and authorization.</p>
+</section>
+<pre><code>Design sketch (not source code)
+Document A → text field → &quot;red tea&quot;
+Term red → posting → Document A
+Term tea → posting → Document A
+result → authorized document IDs</code></pre>
+<section><h2>Implementation status: three explicit levels</h2>
+<div class="status-list"><article><h3>Public main</h3>
+<p>Public source includes exact keyword relationship lookup and dynamic exact UTF-8 prefix/substring samples: bounded input, authorization, active-content pointer switching, hiding, rollback and restart. The combined shop joins keywords and stock; sold-out items disappear only from available results. Not a full-text engine, tokenizer or ranking system. <a href="https://github.com/qhkly/webcode-bina/blob/main/examples/dynamic-catalog-search/README.md">View public sample/design source →</a></p>
+</article>
+<article><h3>Unpublished local candidate</h3>
+<p>A separate explicitly authorized native 15-byte text-read interface and local browser→native service→browser handoff have been tested, but those interface implementations are not public in this release; not a live or public API.</p>
+</article>
+<article><h3>Goals and boundaries</h3>
+<p>These candidates are not a full-text engine. Tokenization, relevance, inverted-index synchronization, language handling, deletion/retention contracts and larger-scale performance are future goals. No Lucene protocol compatibility promise; validate authorization and privacy separately.</p>
+</article>
+</div>
+</section>
+<section><h2>Public sample behavior (state illustration, not a network API)</h2>
+<pre><code>enter keyword 乌龙茶 → product Tea
+keyword query → Tea
+keyword + available stock query → Tea
+reserve until sold out → no available match
+catalog query still finds Tea</code></pre>
+<p>The exact keyword pilot accepts at most 15 UTF-8 bytes; a separate dynamic-text pilot uses bounded segmented text and independent query input. This is not full-text search, tokenization or ranking; hiding is a business filter, separate from scope-based authorization.</p>
+</section>
+<section><h2>Measurements and limitations</h2>
+<p>Small samples were compared with a simple scan, but dynamic substring search did not show a reliably material speed advantage. No unvalidated QPS, latency or competitor performance claim.</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Read the public architecture objectives</a></p>
+</section>
+<div class="cap-nav" aria-label="Other capabilities"><a href="persistence.html">Bina Persistence</a><a href="transactions.html">Bina Transactions</a><a href="query.html">Bina Queries</a><a href="cache.html">Bina Caching</a><a href="queues.html">Bina Message Queues</a><a href="logs.html">Bina Log Streams</a><a href="calls.html">Bina Internal Service Calls</a><a href="optimization.html">Bina Optimization Units</a></div>
+<footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">Roadmap</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Architecture objectives</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">License</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.md">Twenty questions with Beibei</a></footer>
+</main></body></html>

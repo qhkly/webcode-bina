@@ -7,7 +7,7 @@ fn scanner_source() -> String {
     format!("{}\n{}\n{}",
         without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
         without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
-        include_str!("../../../examples/bootstrap/lexer_tokens.bina"))
+        lexer_tokens_fixture::unlinked_tokens())
 }
 fn bytes(v: &[u8]) -> Val { Val::Bytes(Bytes::new(v).unwrap()) }
 fn test_binary_matrix(policy: &Program) -> Result<(), String> {
@@ -162,3 +162,6 @@ fn three_generations_with_type_policy() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[path = "support/lexer_tokens_fixture.rs"]
+mod lexer_tokens_fixture;

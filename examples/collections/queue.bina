@@ -1,0 +1,35 @@
+import queue.new()->Ref;
+import queue.push(q:Ref,value:Int)->Bool;
+import queue.pop(q:Ref)->Int;
+import queue.peek(q:Ref)->Int;
+import queue.len(q:Ref)->Int;
+import deque.new()->Ref;
+import deque.push_front(d:Ref,value:Int)->Bool;
+import deque.push_back(d:Ref,value:Int)->Bool;
+import deque.pop_front(d:Ref)->Int;
+import deque.pop_back(d:Ref)->Int;
+import deque.front(d:Ref)->Int;
+import deque.back(d:Ref)->Int;
+import deque.len(d:Ref)->Int;
+fn main()->Bool {
+    let q:Ref=queue.new();
+    let a:Bool=queue.push(q,10);
+    let b:Bool=queue.push(q,20);
+    let c:Bool=queue.push(q,30);
+    let d:Bool=queue.peek(q)==10 && queue.len(q)==3;
+    let e:Int=queue.pop(q);
+    let f:Bool=queue.push(q,40);
+    let g:Int=queue.pop(q);
+    let h:Int=queue.pop(q);
+    let i:Int=queue.pop(q);
+    let x:Ref=deque.new();
+    let j:Bool=deque.push_back(x,20);
+    let k:Bool=deque.push_front(x,10);
+    let l:Bool=deque.push_back(x,30);
+    let m:Bool=deque.front(x)==10 && deque.back(x)==30;
+    let n:Int=deque.pop_back(x);
+    let o:Int=deque.pop_front(x);
+    let p:Int=deque.pop_front(x);
+    a && b && c && d && f && e==10 && g==20 && h==30 && i==40 &&
+        queue.len(q)==0 && j && k && l && m && n==30 && o==10 && p==20 && deque.len(x)==0
+}

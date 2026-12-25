@@ -1,6 +1,8 @@
 # Bina: progressive self-hosting / 渐进自举
 
-Status: Rust-hosted compiler, experimental. The graph is authoritative after import. The Rust host is a starting point, not a required implementation language forever.
+**Direction updated 2026-12-24:** preserve this document as evidence and a reference for optional compiler research. Rust is a supported long-term host. Do not treat the historical next steps or Stage 3 as mandatory milestones. Maintain tested components, compare behavior and pursue further migration only for concrete capability or measurable benefit. The authoritative graph and deterministic semantics remain requirements; Rust-free multi-generation rebuilding does not. See [compiler boundary decision](decision/compiler-boundary.md).
+
+Historical status at the start of this experiment: Rust-hosted compiler, experimental. The graph is authoritative after import.
 
 ## Stage 0 — Rust host
 Build a usable and precisely specified language first. The shared compiler API separates surface syntax -> WML graph -> checked IR -> execution or native backend. The CLI owns filesystem and rustc process access. The graph kernel and persistent storage may remain in Rust as trusted primitives.
@@ -2243,9 +2245,9 @@ source files. One native supervisor starts and waits for the compiler for
 each source/output pair (up to 64 per batch) and stops on the first failure.
 The host supplies paths derived from the existing source recipes and Bina's
 dependency selection; there is no new manifest. Packages are checked in
-private scratch and discarded on failure. The compound lexer still uses
-the existing synthesized input path, and Rust still coordinates the outer
-link and emission phases.
+private scratch and discarded on failure. The lexer uses three ordinary source modules with declared imports, so
+it runs in the same native batches instead of being synthesized in Rust.
+Rust still coordinates the outer link and emission phases.
 
 The seed emitter can now process a checked linked IR package larger than
 65,534 bytes. The host validates the complete package once and indexes its
@@ -2267,3 +2269,220 @@ standalone linked unit is rejected at 66,400 bytes; with it enabled, the
 regression rebuilds both executables and checks exact equality. The internal
 `emitter_windows.bina` module keeps emission separate from dispatch and
 uses the existing driver through a declared dependency.
+
+BEMIT17 combines page assembly and its first 512 bytes of SHA-256 processing
+in one bounded native request, then accepts up to 512 bytes per follow-up
+request. Older emitters use the existing 256-byte requests. Apart from the
+shared hash setup, this reduces the per-page requests from 18 to 9 without
+altering the executable bytes or the standard digest. The native regression
+compares a complete digest with the reference and rebuilds both executables.
+Rust still advances the page requests and assembles the final file.
+
+New macOS ARM64 stage executables support a resident session as an alternative
+to the original one-request command. The caller starts the emitter once, sends
+a bounded request at a time, and reads a length-prefixed reply. EOF between
+requests ends the session cleanly; malformed or truncated requests fail closed.
+The paired rebuild uses this mode when the trusted emitter carries the session
+marker. Older emitters still use one process per request. Rust still starts the
+emitter once and coordinates the other rebuild effects.
+
+The transitional `bootstrap-standalone-phase --trust-native` worker performs
+only one numbered paired-rebuild operation in a private workspace with an
+existing `ready` directory. Link operations write bounded checked packages;
+emit operations require the corresponding package and stage the resulting
+executable in `ready`. No invocation chooses the next operation or publishes
+the pair. This isolates the Rust effect worker; it does not yet replace it
+with a host-free native rebuild.
+
+On macOS ARM64, the generated emitter also accepts
+`rebuild-phases <trusted-worker> <sources> <previous-compiler> <workspace> [output]`.
+It asks the Bina continuation for each phase, starts the explicit worker
+without a shell, waits for success, and confirms that the plan is complete
+after four distinct operations. It stops immediately on worker failure. With an output path it publishes
+`workspace/ready` with one exclusive rename after all four phases succeed.
+The strict rebuild CLI selects that path for capable emitters and retains
+the old strict loop for compatibility. The worker currently performs the underlying effects in Rust; the native
+supervisor owns the outer loop but this is not yet Rust-free self-hosting.
+
+A capable native emitter also supports `package-machine`: stdin contains
+a little-endian 32-bit machine-code length and arity, followed by exactly
+that many instruction bytes. A successful reply is the completed Mach-O
+image. The native stage chooses its layout, consumes code one page at a
+time, gets each standard page digest from the existing Bina operations,
+and emits the ad-hoc signature. The adapter discards replies from failed
+processes; the native phase worker still links and lowers the checked IR
+before packaging, and the existing staging rules still protect publication.
+
+The native `emit-machine` entry accepts one checked package of at most
+65,534 bytes and an export name. It asks the Bina emitter for the export's
+signature and advances its existing chunk state internally, returning the
+signature followed by complete machine code. The native entry bounds the
+returned machine code and rejects malformed or truncated requests. A
+capable normal rebuild uses this path instead of iterating emitter chunks
+in Rust. Larger linked packages still use the checked per-function window
+adapter; removing that adapter and the linking work are separate tasks.
+
+On stage ABI 7, `emitter.native emit-machine <linked-package-file> <export>`
+accepts the raw contents of a regular linked-package file (at most 65,534
+bytes) without the framed stdin adapter. It emits the same signature and
+machine code as the ordinary `emit-machine` request. This is the bounded
+machine-emission interface for trusted local build artifacts, not a replacement
+for full package semantic validation or a single-command executable builder.
+The existing `package-machine` interface still packages that machine code
+separately. The framed/windowed path remains available for oversized input.
+
+On stage ABI 8, `emitter.native emit-executable <linked-package-file> <export>`
+combines bounded file emission with the existing packager for the same
+Bytes-only export shapes as `package-machine`. It writes the complete Mach-O
+image to stdout only after generation and packaging succeed. There is no
+intermediate file. This command still takes trusted regular linked files of
+at most 65,534 bytes; it does not run the linker or replace semantic validation.
+
+Stage ABI 9 accepts a final `--arena` on `emit-executable`, selecting
+the same input arena as the existing strict rebuild. The transitional phase
+worker passes a private linked file directly to this command when it fits;
+old emitters and oversized input retain the existing path. If the selected
+native command fails, the worker reports its failure without falling back or
+creating a staged executable.
+
+Stage ABI 10 lets the rebuild supervisor run an ordinary emit phase
+without the Rust worker. After checking a regular linked file fits the
+bounded file mode, it invokes Bina to generate, exclusively create, and
+sync the complete staged executable. Existing files are not overwritten
+and a failed emit is not retried through Rust. Only after both tools are
+ready does the supervisor publish the pair. Link phases and oversized
+packages retain their existing worker.
+
+Stage ABI 11 adds `emitter.native scan-linked-window <linked-package-file>`.
+The request on stdin is an eight-byte little-endian offset followed by one
+mode byte: 3 for the directory boundary, or 2 for complete expression ends
+in the current window. The emitter opens the regular file, seeks, and reads
+at most 65,533 bytes before calling the existing Bina scanner. Output matches
+the corresponding in-memory scan; a body-window reply of just byte 2 means
+no complete expression fits. For a private staged oversized package, the
+rebuild worker uses this entry for the directory boundary on ABI 11 or later
+and fails if that scan is invalid. The worker still validates the full
+program and streams the emission frame. On ABI 12, scan mode 5 also reads
+checked body windows directly from disk. Its offset and mode are followed
+by the window length and call-table length as little-endian u16 values,
+then the table. It uses the same Bina call/signature checks as the earlier
+in-memory scanner. Rust still chooses window offsets and sizes and
+performs full semantic validation.
+
+The linker writes a Bina-generated function directory directly into the
+linked output after the package counts. It does not send the completed
+directory back through the record writer as a raw byte record. Older
+linkers still use the existing per-record path.
+
+Stage ABI 13 adds `emit-machine-windows <linked-package-file>`. Its input
+keeps the existing root and export frame, then carries the first body
+offset and the ordered body lengths instead of the body contents. The
+emitter opens and reads those functions directly from the staged file;
+Rust still validates the package and supplies the root and window plan.
+
+Stage ABI 14 sends the directory length before the entry function bytes
+instead of sending the directory and then seeking past it. The emitter
+reads the directory and then the function bodies from one staged file
+cursor. Rust still supplies the entry body and window plan and runs the
+complete semantic checks. ABI 13 keeps its original request format.
+
+Compiler writer ABI 5 adds a bounded package mode (`write-executable p <file>`) for staged
+linked packages. When supported, the linker worker writes via the previous
+native compiler and atomically installs the staged file without overwriting.
+Older compilers and packages beyond the 1 MiB raw writer limit retain the
+host writer; a selected native write failure is not retried through Rust.
+
+Stage ABI 15 replaces the entry bytes with their file offset. The
+emitter reads the entry before preparing emission, then seeks back to
+the first body. The emission request contains only metadata and the
+export name; all package bytes come from the staged file. Rust still
+validates the package and provides the ordered body lengths.
+
+The next native stage ABI also accepts oversized linked input for
+`emit-machine`. The checked adapter indexes the original IR once and
+streams the unchanged header/main and ordered length-prefixed bodies in
+one request. The emitter advances function windows, collects fragments,
+and emits the original function table layout itself. It checks that each
+window is consumed exactly and that the stream ends after the declared
+function count. Previous emitters retain their existing function-window
+adapter. The checked host still validates and indexes the input before
+launching this mode.
+
+
+### Rust-free rebuild acceptance
+
+On macOS ARM64, run:
+
+```sh
+BINA_VERIFY_RUST_FREE=1 cargo test --locked -p binary-grammar-exp \
+  --test bootstrap_pipeline -- --ignored --nocapture
+```
+
+This opt-in check prepares the ordinary and unchanged oversized seed pairs,
+then runs their native supervisor with an empty environment and a worker
+that records and refuses every phase request instead of running Rust. Each
+fixture must produce three generations of byte-identical compiler/emitter
+pairs. Failure reports the first rejected phase; the gate must pass before
+claiming Rust-free self-hosting. The default regression suite still exercises
+the compatible Rust-backed path. The standalone compiler/emitter pair and
+oversized emitter fixtures are separate opt-in research checks. As of
+2026-12-24, both fail the bounded 512 KiB ARM64 machine-code unit limit
+(BEMIT17). Run them without the environment variable to diagnose the
+Rust-backed standalone build; run the command above for the strict Rust-free
+gate. Neither failure is waived or counted as a pass. Do not raise the limit
+without coordinating image validation, native transport, Mach-O layout and
+signature bounds. See [the current compiler boundary](decision/compiler-boundary.md).
+
+
+`link_target_plan.bina` is an independently compiled and executed prototype
+for the bounded local/import target table. It is not included in the emitter
+image. The previous Bina compiler compiles it in the same native batch as
+the selected modules when batch compilation is available. The worker uses
+its output for module target tables of up to 254 records. Older snapshots
+without the source or file-emission capability, and larger tables, retain
+the existing path. Once the helper is selected, rejection does not fall back. Eligible module
+tables are processed in bounded batches, and a malformed table rejects the
+whole batch rather than yielding partial bindings.
+The helper also computes reachable functions and their dense numbering
+together for graphs within its input window. The worker validates the
+returned numbering and closure before use; large graphs keep the previous
+emitter path. The helper also rewrites target IDs in bounded function bodies;
+a missing target or malformed body is rejected. When a whole link job fits
+the input and output windows, the helper rewrites all bodies and assembles
+the final package in one call, with no partial results. Dense jobs send the
+numbering table once; Bina derives each function's relocation map itself. If the complete linked
+package fits the native output window, the helper assembles it in a single
+request, including its directory and deterministic root. When only the
+framing fits, the helper emits the prefix and root trailer and the host
+inserts the previously relocated bodies without re-encoding them. Older
+workers and larger directories retain the chunked writer. Rust still
+orchestrates the link and fully validates the assembled packages.
+
+
+The fresh raw linker requests initial function ordinals from the native
+allocator in bounded batches. Module identities can coincide across source
+files; the host preserves module ordering, verifies returned IDs and
+associates each native ordinal with its originating module and function.
+
+
+The independent module-material reader consumes ordinary compiled source
+packages directly. It returns function identities, directory and body ranges,
+and raw import records together. The host checks the result against its
+semantic loader while the link orchestrator is migrated. Earlier source
+snapshots without the reader retain the established emitter scanner.
+
+
+For bounded fresh modules, the independent binding planner accepts the raw
+imports, declared alias-to-module edges, and checked export tables. It
+resolves every typed import itself and returns the concrete target module
+and function identity. The host retains package verification and checks
+the reply's declared dependency and identities; unsupported larger frames
+and older snapshots retain the existing per-target lookup path.
+
+The independent Bina import binder also accepts a bounded whole-unit batch: one shared export table followed by each selected module’s raw imports and declared alias rows. Any malformed module rejects the entire batch; oversized frames retain the checked per-module path. This is native import binding, not a Rust-free rebuild-phase driver.
+
+The bounded whole-link job transfers all function rows, bodies and native bound call records, including unreachable ones, to the standalone Bina whole-link planner. This planner constructs the reachability request (0xfff8), then turns the native dense result into the selected relocation and assembly job (0xfff7). The existing target linker performs dense reachability, relocation and assembly; the host only transfers these frames. Separate executable sources preserve the compiler token budget without duplicating graph or assembly algorithms. Host-side collection and full semantic verification remain; larger units continue through the checked windowed path.
+
+Current standalone rebuilds use the explicit rebuild_compiler.plan and rebuild_emitter.plan source recipes. The previous Bina compiler and emitter build rebuild_recipe_plan.bina, which parses the target recipe into bounded length-prefixed records before the source batch runs. The host still verifies names, file paths, dependency integrity, and the link result. Old source bundles without this helper retain the legacy recipe. These manifests give a future Rust-free phase driver the same declared graph without depending on host hard-coded tables.
+
+The BINAWR06 filter supports load-compiler-plan: a regular file containing a one-byte job count (1–64) followed by NUL-terminated absolute source/output pairs, bounded to 65536 bytes. The native supervisor validates the entire frame before spawning any child; it then uses its existing sequential spawn/wait path, rejecting failures and preserving exclusive output creation. The current rebuild uses this native file-driven batch for supported preceding compilers and retains the older argv interface for older versions/oversized plans. The full Rust-free link-phase worker remains unfinished.

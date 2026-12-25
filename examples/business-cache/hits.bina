@@ -1,0 +1,3 @@
+import cache.size()->Int;
+import cache.read(i:Int)->Int;
+fn main()->Int {if cache.size()==4 {cache.read(3)} else {-1}}

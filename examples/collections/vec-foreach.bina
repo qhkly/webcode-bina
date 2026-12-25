@@ -1,0 +1,8 @@
+fn main()->Int {
+    let values=vec.new();
+    let first:Bool=vec.push(values,3);
+    let second:Bool=vec.push(values,5);
+    let alias:Ref=values;
+    let count:Int=for item in alias { vec.set(values,1,item+1) };
+    count*10+vec.get(values,1)
+}

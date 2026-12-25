@@ -37,7 +37,7 @@ fn explicit_stack_emits_real_postfix_without_recursive_traversal() {
     let scanner = check_source(&format!("{}\n{}\n{}",
         without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
         without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
-        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+        lexer_tokens_fixture::unlinked_tokens(),
     )).unwrap();
     let chain = (1..=32).map(|i|i.to_string()).collect::<Vec<_>>().join("+");
     let nested = format!("{}1{}", "(".repeat(31), ")".repeat(31));
@@ -77,7 +77,7 @@ fn bina_reads_stack_parser_source_without_reference_fallback() {
     let scanner = check_source(&format!("{}\n{}\n{}",
         without_main(include_str!("../../../examples/bootstrap/lexer_chars.bina")),
         without_main(include_str!("../../../examples/bootstrap/utf8.bina")),
-        include_str!("../../../examples/bootstrap/lexer_tokens.bina"),
+        lexer_tokens_fixture::unlinked_tokens(),
     )).unwrap();
     let parser = check_source(include_str!("../../../examples/bootstrap/parser_expression.bina")).unwrap();
     let source = include_str!("../../../examples/bootstrap/parser_stack.bina");
@@ -99,3 +99,6 @@ fn bina_reads_stack_parser_source_without_reference_fallback() {
         assert!(source_to_graph_with_bina_audit(&text, &scanner, &parser, true).is_err());
     }
 }
+
+#[path = "support/lexer_tokens_fixture.rs"]
+mod lexer_tokens_fixture;

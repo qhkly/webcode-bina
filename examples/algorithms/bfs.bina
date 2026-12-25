@@ -1,0 +1,29 @@
+fn main()->Bool {
+    let n:Int=5;
+    let edges=array.new(n*n,0);
+    let e1:Bool=array.set(edges,0*n+1,1);
+    let e2:Bool=array.set(edges,0*n+2,1);
+    let e3:Bool=array.set(edges,1*n+3,1);
+    let e4:Bool=array.set(edges,2*n+3,1);
+    let e5:Bool=array.set(edges,3*n+0,1);
+    let visited=array.new(n,0);
+    let distance=array.new(n,0);
+    let q=queue.new();
+    let marked:Bool=array.set(visited,0,1);
+    let queued:Bool=queue.push(q,0);
+    let visits:Int=while done:Int=0;queue.len(q)>0 {
+        let u:Int=queue.pop(q);
+        let scanned:Int=while v:Int=0;v<n {
+            let added:Bool=if array.get(edges,u*n+v)==1 && array.get(visited,v)==0 {
+                let marked_next:Bool=array.set(visited,v,1);
+                let saved:Bool=array.set(distance,v,array.get(distance,u)+1);
+                queue.push(q,v)
+            } else { false };
+            v+1
+        };
+        done+1
+    };
+    visits==4 && queue.len(q)==0 && array.get(visited,4)==0 &&
+        array.get(distance,0)==0 && array.get(distance,1)==1 &&
+        array.get(distance,2)==1 && array.get(distance,3)==2
+}

@@ -157,4 +157,19 @@ pub fn compress_blocks(state:Bytes,data:Bytes)->Bytes {
         byte_slice(work,0,32)
     }
 }
+pub fn page_initial_blocks(page:Bytes)->Bytes {
+    if byte_len(page)!=4096 {bytes(0x)}else{
+        let init:Bytes=setup(4096);
+        let state:Bytes=compress_blocks(byte_slice(init,0,32),byte_slice(page,0,256));
+        compress_blocks(state,byte_slice(page,256,512))
+    }
+}
+pub fn page_blocks(state:Bytes,data:Bytes)->Bytes {
+    if byte_len(data)<=256 {compress_blocks(state,data)}else{
+        if byte_len(data)!=512 {bytes(0x)}else{
+            let step:Bytes=compress_blocks(state,byte_slice(data,0,256));
+            compress_blocks(step,byte_slice(data,256,512))
+        }
+    }
+}
 fn main()->Int { 0 }

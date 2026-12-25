@@ -949,10 +949,17 @@ impl PackageStore {
             false,
             &objects,
         )?;
-        File::open(&executable)
+        // Windows FlushFileBuffers requires a handle opened for writing.
+        // Sync before publishing, so failure cannot expose an incomplete file.
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        options.write(true);
+        options.open(&executable)
             .and_then(|f| f.sync_all())
-            .map_err(|e| e.to_string())?;
-        fs::hard_link(&executable, out).map_err(|e| e.to_string())?;
+            .map_err(|e| format!("sync linked executable: {e}"))?;
+        fs::hard_link(&executable, out)
+            .map_err(|e| format!("publish linked executable: {e}"))?;
         #[cfg(unix)]
         File::open(parent)
             .and_then(|f| f.sync_all())

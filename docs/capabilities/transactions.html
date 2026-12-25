@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bina 事务 | WebCode Bina</title><link rel="stylesheet" href="capabilities.css"></head>
+<body><main>
+<nav aria-label="主导航"><strong>WebCode Bina</strong><a href="../index.html">中文首页</a><a href="index.html">能力总览</a><a href="en/transactions.html">English</a><a href="https://github.com/qhkly/webcode-bina">GitHub</a></nav>
+<p class="breadcrumbs"><a href="index.html">Bina 能力总览</a> / Bina 事务</p>
+<span class="badge public">公开代码可运行</span><p class="eyebrow">证据快照 · 2026-12-25</p>
+<h1>Bina 事务</h1>
+<p class="lede">一项业务全部成功，或完全不提交。</p>
+<section><h2>解决什么问题</h2>
+<p>扣库存和建订单分开成功，就可能留下半张订单。事务要明确由哪个权威存储拥有、哪些动作必须一起完成。</p>
+</section>
+<section><h2>如何用二元语义定义</h2>
+<p>根业务操作带授权与效果边界；子方法在同一根事务中共享暂存关系与资源预算。根验证成功才提交；错误必须传播，不能用普通返回数字猜测是否回滚。</p>
+</section>
+<pre><code>关系示意（不是 Bina 源码）
+reserve root → reserve stock
+reserve root → create order
+reserve root → validate both
+success → one atomic change set
+failure → no staged changes committed</code></pre>
+<section><h2>实现状态：明确区分三层</h2>
+<div class="status-list"><article><h3>公开 main</h3>
+<p>公开源码包含受权修改、失败回滚、商城子方法共享根事务、双商品原子预订与持久幂等回执，及单 Store 内库存变更、请求身份和不可变事件的原子提交。另有薄商城浏览器本机演示源码与重启后读取校验。不是实际支付或跨 Store 原子性。 <a href="https://github.com/qhkly/webcode-bina/blob/main/examples/combined-mall/README.md">查看公开样板/设计源码 →</a></p>
+</article>
+<article><h3>未公开本地候选</h3>
+<p>另有独立原生文本只读服务接续同一商城 Store 的本机候选，尚未公开。它不增加远程业务写权。</p>
+</article>
+<article><h3>目标及边界</h3>
+<p>独立 Store/跨进程、异步消息、外部支付不是同一原子域。没有默认分布式事务或生产支付保证；需明确幂等、故障和补偿。</p>
+</article>
+</div>
+</section>
+<section><h2>公开代码：订单规则和回滚回归</h2>
+<p>在公开 GitHub 仓库根目录运行；需要 Rust 工具链。</p>
+<pre><code>cargo run --locked -p binary-grammar-exp --bin bina -- run examples/order-system/order.bina
+cargo test --locked -p binary-grammar-exp --test reference_io
+cargo test --locked -p binary-grammar-exp --example mall_checkout</code></pre>
+<p>订单规则返回 5997（分）；回归实际执行受权修改、失败后恢复，以及商城订单的边界条件。</p>
+</section>
+<section><h2>实测与限制</h2>
+<p>正确性证据是完整图、版本及订单/库存对照；尚无可泛化的事务 TPS 指标。</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/PERSISTENCE.md">查看已公开技术文档</a></p>
+</section>
+<div class="cap-nav" aria-label="其他能力"><a href="persistence.html">Bina 持久化</a><a href="query.html">Bina 查询</a><a href="cache.html">Bina 缓存</a><a href="search.html">Bina 搜索</a><a href="queues.html">Bina 消息队列</a><a href="logs.html">Bina 日志流</a><a href="calls.html">Bina 内部服务调用</a><a href="optimization.html">Bina 优化单元</a></div>
+<footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">路线图</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">架构开发目标</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">许可证</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.zh-CN.md">贝贝与 Bina 的二十问</a></footer>
+</main></body></html>

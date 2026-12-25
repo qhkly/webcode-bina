@@ -1,7 +1,14 @@
 //! Small human-facing syntax; emits WML facts, never executable Rust text.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use super::diagnostic::{SourceDiagnostic, SourceSpan};
 type R<T> = Result<T, String>;
+#[derive(Default)]
+struct ParseTrace {
+    nodes: BTreeMap<String, (usize, usize)>,
+    error: Option<(usize, usize)>,
+}
 struct Parser<'a> {
+    trace: Option<&'a mut ParseTrace>,
     operators: Option<&'a super::Program>,
     arithmetic: Option<(&'a super::Program, bool)>,
     tokens: Vec<String>,
@@ -11,6 +18,7 @@ struct Parser<'a> {
     values: BTreeSet<String>,
     depth: usize,
     bindings: Vec<(String, String)>,
+    iteration_kinds: BTreeMap<String, crate::collections::IterationKind>,
     functions: BTreeSet<String>,
     calls: BTreeSet<String>,
     call_sites: Vec<(usize, String, String)>,
@@ -105,23 +113,44 @@ impl Parser<'_> {
         Ok(Some(match token {
             "||" => (1, "or"),
             "&&" => (2, "and"),
-            "==" => (3, "eq"),
-            "!=" => (3, "ne"),
-            "<" => (4, "lt"),
-            "<=" => (4, "le"),
-            ">" => (4, "gt"),
-            ">=" => (4, "ge"),
-            "+" => (5, "add"),
-            "-" => (5, "sub"),
-            "*" => (6, "mul"),
+            "==" => (6, "eq"),
+            "!=" => (6, "ne"),
+            "<" => (7, "lt"),
+            "<=" => (7, "le"),
+            ">" => (7, "gt"),
+            ">=" => (7, "ge"),
+            "+" => (9, "add"),
+            "-" => (9, "sub"),
+            "*" => (10, "mul"),
+            "/" => (10, "div"),
+            "%" => (10, "rem"),
+            "&" => (5, "bit_and"),
+            "|" => (3, "bit_or"),
+            "^" => (4, "bit_xor"),
+            "<<" => (8, "shl"),
+            ">>" => (8, "shr"),
+
             _ => return Ok(None),
         }))
     }
     fn peek(&self) -> &str {
         self.tokens.get(self.pos).map(String::as_str).unwrap_or("")
     }
+    fn mark_error(&mut self, start: usize, end: usize) {
+        if let Some(trace) = self.trace.as_deref_mut() {
+            if trace.error.is_none() {
+                trace.error = Some((start, end));
+            }
+        }
+    }
+    fn mark_last_token(&mut self) {
+        self.mark_error(self.pos.saturating_sub(1), self.pos);
+    }
     fn take(&mut self) -> R<String> {
-        let t = self.tokens.get(self.pos).cloned().ok_or("unexpected EOF")?;
+        let Some(t) = self.tokens.get(self.pos).cloned() else {
+            self.mark_error(self.pos, self.pos);
+            return Err("unexpected EOF".into());
+        };
         self.pos += 1;
         Ok(t)
     }
@@ -130,6 +159,7 @@ impl Parser<'_> {
         if v == w {
             Ok(())
         } else {
+            self.mark_last_token();
             Err(format!("expected {w}, got {v}"))
         }
     }
@@ -139,6 +169,11 @@ impl Parser<'_> {
         self.facts.push(format!("{n} op {op}"));
         self.facts
             .extend(fields.iter().map(|(k, v)| format!("{n} {k} {v}")));
+        if op=="refop" {
+            if let Some(kind)=fields.iter().find(|(k,_)|*k=="binding_role").and_then(|(_,v)|self.iteration_kinds.get(v)).copied(){
+                self.iteration_kinds.insert(n.clone(),kind);
+            }
+        }
         n
     }
     fn literal(&mut self, v: &str, op: &str) -> String {
@@ -161,6 +196,7 @@ impl Parser<'_> {
             ]
             .contains(&n.as_str())
         {
+            self.mark_last_token();
             return Err("invalid identifier".into());
         }
         Ok(n)
@@ -171,7 +207,7 @@ impl Parser<'_> {
             "Bool" => Ok("type_bool".into()),
             "Bytes" => Ok("type_bytes".into()),
             "Ref" => Ok("type_ref".into()),
-            _ => Err("unknown type".into()),
+            _ => { self.mark_last_token(); Err("unknown type".into()) },
         }
     }
     fn list(&mut self, items: Vec<String>) -> String {
@@ -189,6 +225,9 @@ impl Parser<'_> {
         self.calls.insert(name.clone());
         let fact = self.facts.len() + 1;
         let node = self.node("call_op", &[("target_role", Self::target(&name)), ("args_role", args)]);
+        if let Some(kind)=crate::collections::IterationKind::ALL.into_iter().find(|k|k.constructor()==name){
+            self.iteration_kinds.insert(node.clone(),kind);
+        }
         self.call_sites.push((fact, node.clone(), name));
         node
     }
@@ -199,6 +238,38 @@ impl Parser<'_> {
             format!("fn_{name}")
         }
     }
+    // Complete an unresolved, exact standard-library call after all explicit
+    // declarations have been parsed. This emits the very same checked graph
+    // import contract as a user declaration, never a hidden host call.
+    fn standard_collection_import(&mut self, name: &str) -> Option<String> {
+        use super::Ty;
+        let import = crate::collections::standard_import(name)?;
+        let type_node = |ty| match ty {
+            Ty::Int => "type_int", Ty::Bool => "type_bool",
+            Ty::Bytes => "type_bytes", Ty::Ref => "type_ref",
+        };
+        let id = Self::target(name);
+        if !self.nodes.iter().any(|n| n.starts_with("node import_op ")) {
+            self.nodes.push(r#"node import_op label "package-import""#.into());
+        }
+        self.nodes.push(format!(r#"node {id} label "import:{name}""#));
+        let mut params = Vec::new();
+        for (i, ty) in import.parameters.into_iter().enumerate() {
+            let node = format!("param{}", self.nodes.len());
+            self.nodes.push(format!(r#"node {node} label "parameter:_arg{i}""#));
+            self.facts.push(format!("{node} type_role {}", type_node(ty)));
+            params.push(node);
+        }
+        let list = self.list(params);
+        self.facts.extend([
+            format!("{id} op import_op"),
+            format!("{id} params_role {list}"),
+            format!("{id} returns {}", type_node(import.returns)),
+        ]);
+        self.functions.insert(name.to_owned());
+        Some(name.to_owned())
+    }
+
     // The optional Bina production owns header grammar and returns
     // name/parameter/type token positions. Unsupported headers use stage zero.
     fn decline<T>(&mut self, reason: impl Into<String>) -> R<Option<T>> {
@@ -317,6 +388,7 @@ impl Parser<'_> {
         ) {
             return Err("reserved byte intrinsic name".into());
         }
+        if !imported && name=="assert" {return Err("reserved assertion intrinsic name".into());}
         if imported {
             self.expect(".")?;
             name.push('.');
@@ -436,8 +508,17 @@ impl Parser<'_> {
             return Err("syntax depth exceeded".into());
         }
         self.depth += 1;
+        let start = self.pos;
         let result = self.inner(min);
         self.depth -= 1;
+        if let Ok(node) = &result {
+            if let Some(trace) = self.trace.as_deref_mut() {
+                // Keep the first (innermost) expression range for this node.
+                trace.nodes.entry(node.clone()).or_insert((start, self.pos));
+            }
+        } else {
+            self.mark_error(start, self.pos);
+        }
         result
     }
     // A narrow optional production. The host selects a bounded token window
@@ -589,12 +670,15 @@ impl Parser<'_> {
                 let name = self.tokens[self.pos + i + 1].clone();
                 let ty = match self.tokens[self.pos + i + 3].as_str() {
                     "Int" => "type_int", "Bool" => "type_bool", "Bytes" => "type_bytes", "Ref" => "type_ref",
-                    _ => return Err("unknown variable type".into()),
+                    _ => { self.mark_last_token(); return Err("unknown variable type".into()); },
                 };
                 let init = stack.pop().ok_or("missing let AST initializer")?;
                 let binding = format!("binding{}", self.nodes.len());
                 self.nodes.push(format!("node {binding} label \"variable:{name}\""));
                 self.facts.push(format!("{binding} type_role {ty}"));
+                if encoded[i]==b'D' && ty=="type_ref" {
+                    if let Some(kind)=self.iteration_kinds.get(&init).copied(){self.iteration_kinds.insert(binding.clone(),kind);}
+                }
                 self.bindings.push((name, binding.clone()));
                 scopes.push((i, stack.len(), binding, init, frames.len()));
                 continue;
@@ -633,6 +717,15 @@ impl Parser<'_> {
                 let name = self.tokens[self.pos + i].clone();
                 if name == "main" { return Err("main is not callable".into()); }
                 // Slices use the ordinary call grammar, but have a dedicated graph node.
+                if name=="assert" {
+                    if self.audit==Some(true) {return Err("strict Bina frontend does not support assert yet".into());}
+                    if stack.len()!=base+2 {return Err("assert requires exactly two arguments".into());}
+                    let mut args=stack.split_off(base);
+                    let message=args.pop().unwrap();
+                    let condition=args.pop().unwrap();
+                    stack.push(self.node("assert_op",&[("left",condition),("right",message)]));
+                    continue;
+                }
                 if name == "byte_slice" {
                     if stack.len() != base + 3 || arg_base != base + 2 {
                         return Err("invalid byte_slice AST arguments".into());
@@ -760,6 +853,80 @@ impl Parser<'_> {
         self.pos += encoded.len();
         Ok(stack.pop())
     }
+    // The ordinary parser is recursive; keep fold-specific locals out of
+    // every expression's stack frame (including old deeply nested sources).
+    #[inline(never)]
+    fn array_iteration(&mut self) -> R<String> {
+        Ok({
+        if self.audit==Some(true) { return Err("strict Bina frontend does not support array fold".into()); }
+        let item_name=self.take()?;
+        self.expect("in")?;
+        let source_name=self.take()?;
+        let source_binding=self.resolve_local(&source_name)?.ok_or("iteration requires a local fixed Array or Vec")?;
+        let kind=self.iteration_kinds.get(&source_binding).copied().ok_or("iteration requires a local fixed Array or Vec from its exact constructor (not unknown Ref)")?;
+        let source=self.node("refop",&[("binding_role",source_binding)]);
+        let valid_name=|name:&str| !name.is_empty() && !name.as_bytes()[0].is_ascii_digit() &&
+            name.chars().all(|c|c.is_ascii_alphanumeric()||c=='_') &&
+            !["let","if","else","true","false","fn","main","Int","Bool","Bytes","Ref"].contains(&name);
+        if !valid_name(&item_name) {
+            return Err("invalid array iteration item binding".into());
+        }
+        if self.peek()=="{" {
+            self.expect("{")?;
+            let item=format!("binding{}",self.nodes.len());
+            self.nodes.push(format!(r#"node {item} label "variable:{item_name}""#));
+            self.facts.push(format!("{item} type_role type_int"));
+            // Graph-owned internal lexical identities; no names exist in
+            // the source scope for the count or discarded scalar.
+            let count=format!("binding{}",self.nodes.len());
+            self.nodes.push(format!("node {count}"));
+            self.facts.push(format!("{count} type_role type_int"));
+            let discard=format!("binding{}",self.nodes.len());
+            self.nodes.push(format!("node {discard}"));
+            self.bindings.push((item_name,item.clone()));
+            let body=self.expr(0);
+            self.bindings.pop();
+            let body=body?; self.expect("}")?;
+            self.calls.insert(kind.len().into()); self.calls.insert(kind.get().into());
+            self.node("array_foreach_op",&[
+                ("item_role",item),("binding_role",count),("fold_discard",discard),
+                ("fold_len",Self::target(kind.len())),("fold_get",Self::target(kind.get())),
+                ("fold_source",source),("body",body),
+            ])
+        } else {
+            self.expect("with")?;
+            let acc_name=self.take()?;
+            if item_name==acc_name || !valid_name(&acc_name) {
+                return Err("invalid or duplicate array fold binding".into());
+            }
+            self.expect(":")?;
+            let ty=match self.take()?.as_str(){
+                "Int"=>"type_int","Bool"=>"type_bool","Bytes"=>"type_bytes",
+                _=>return Err("array fold accumulator must be Int, Bool or Bytes".into()),
+            };
+            self.expect("=")?;
+            let init=self.expr(0)?;
+            self.expect("{")?; self.expect("next")?; self.expect(":")?;
+            let item=format!("binding{}",self.nodes.len());
+            self.nodes.push(format!(r#"node {item} label "variable:{item_name}""#));
+            self.facts.push(format!("{item} type_role type_int"));
+            let acc=format!("binding{}",self.nodes.len());
+            self.nodes.push(format!(r#"node {acc} label "variable:{acc_name}""#));
+            self.facts.push(format!("{acc} type_role {ty}"));
+            self.bindings.push((item_name,item.clone()));
+            self.bindings.push((acc_name,acc.clone()));
+            let step=self.expr(0);
+            self.bindings.pop(); self.bindings.pop();
+            let step=step?; self.expect("}")?;
+            self.calls.insert(kind.len().into()); self.calls.insert(kind.get().into());
+            self.node("array_fold_op",&[
+                ("item_role",item),("binding_role",acc),("fold_len",Self::target(kind.len())),
+                ("fold_get",Self::target(kind.get())),("fold_source",source),
+                ("init_role",init),("body",step),
+            ])
+        }
+        })
+    }
     fn inner(&mut self, min: u8) -> R<String> {
         if min == 0 {
             if let Some(root) = self.arithmetic_expr()? {
@@ -770,6 +937,7 @@ impl Parser<'_> {
             self.decline_reason = "reference precedence recursion".into();
         }
         self.reference_fallback("expression")?;
+        let start = self.pos;
         let t = self.take()?;
         let mut a = match t.as_str() {
             "(" => {
@@ -786,14 +954,31 @@ impl Parser<'_> {
                     ]
                     .contains(&name.as_str())
                 {
+                    self.mark_last_token();
                     return Err("invalid variable name".into());
                 }
-                self.expect(":")?;
-                let ty = match self.take()?.as_str() {
-                    "Int" => "type_int",
-                    "Bool" => "type_bool",
-                    "Bytes" => "type_bytes", "Ref" => "type_ref",
-                    _ => return Err("unknown variable type".into()),
+                // Limited constructor sugar only: let v=vec.new().
+                // The existing lowerer still verifies the actual initializer
+                // is Ref and the host still verifies the collection kind.
+                let ty = if self.peek() == "=" {
+                    let constructor = self.tokens.get(self.pos+1..self.pos+5).and_then(|tokens| {
+                        if tokens[1] == "." && tokens[2] == "new" && tokens[3] == "(" {
+                            crate::collections::standard_import(&format!("{}.new", tokens[0]))
+                        } else { None }
+                    });
+                    if constructor.as_ref().is_some_and(|import| import.returns == super::Ty::Ref) {
+                        "type_ref"
+                    } else {
+                        self.mark_last_token();
+                        return Err("omitting a let type is only supported for a direct standard collection constructor".into());
+                    }
+                } else {
+                    self.expect(":")?;
+                    match self.take()?.as_str() {
+                        "Int" => "type_int", "Bool" => "type_bool",
+                        "Bytes" => "type_bytes", "Ref" => "type_ref",
+                        _ => { self.mark_last_token(); return Err("unknown variable type".into()); },
+                    }
                 };
                 self.expect("=")?;
                 let init = self.expr(0)?;
@@ -802,6 +987,9 @@ impl Parser<'_> {
                 self.nodes
                     .push(format!("node {binding} label \"variable:{name}\""));
                 self.facts.push(format!("{binding} type_role {ty}"));
+                if ty=="type_ref" {
+                    if let Some(kind)=self.iteration_kinds.get(&init).copied(){self.iteration_kinds.insert(binding.clone(),kind);}
+                }
                 self.bindings.push((name, binding.clone()));
                 let body = self.expr(0);
                 self.bindings.pop();
@@ -814,7 +1002,11 @@ impl Parser<'_> {
                     ],
                 )
             }
-            "while" if self.tokens.get(self.pos + 1).is_some_and(|t| t == ":") => {
+            "for" if self.tokens.get(self.pos+1).is_some_and(|t| t=="in") => self.array_iteration()?,
+            "while" if self.tokens.get(self.pos + 1).is_some_and(|t| t == ":")
+                || (self.peek()=="(" && self.tokens.get(self.pos + 2).is_some_and(|t| t==":")) => {
+                let parenthesized=self.peek()=="(";
+                if parenthesized {self.expect("(")?;}
                 let name = self.take()?;
                 if !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
                     || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -823,6 +1015,7 @@ impl Parser<'_> {
                     ]
                     .contains(&name.as_str())
                 {
+                    self.mark_last_token();
                     return Err("invalid variable name".into());
                 }
                 self.expect(":")?;
@@ -830,7 +1023,7 @@ impl Parser<'_> {
                     "Int" => "type_int",
                     "Bool" => "type_bool",
                     "Bytes" => "type_bytes", "Ref" => "type_ref",
-                    _ => return Err("unknown variable type".into()),
+                    _ => { self.mark_last_token(); return Err("unknown variable type".into()); },
                 };
                 self.expect("=")?;
                 let init = self.expr(0)?;
@@ -842,7 +1035,12 @@ impl Parser<'_> {
                 self.bindings.push((name, binding.clone()));
                 let parts = (|| -> R<(String, String)> {
                     let condition = self.expr(0)?;
+                    if parenthesized {self.expect(")")?;}
                     self.expect("{")?;
+                    // Optional explicit next-state label; same expression and graph.
+                    if self.peek()=="next" && self.tokens.get(self.pos+1).is_some_and(|t|t==":") {
+                        self.expect("next")?; self.expect(":")?;
+                    }
                     let step = self.expr(0)?;
                     self.expect("}")?;
                     Ok((condition, step))
@@ -874,11 +1072,32 @@ impl Parser<'_> {
                 )
             }
             "true" | "false" => self.literal(&t, "bool"),
-            "-" => {
+            "-" if !self.peek().is_empty() && self.peek().bytes().all(|b| b.is_ascii_digit()) => {
+                // Preserve the historical signed literal and its canonical graph,
+                // including i64::MIN (whose magnitude is not a positive i64).
                 let n = self.take()?;
                 let v = format!("-{n}");
                 let parsed = v.parse::<i64>().map_err(|_| "expected signed i64")?;
                 self.literal(&parsed.to_string(), "int")
+            }
+            "-" | "!" | "~" if matches!(self.peek(), "" | ")" | "}" | ";" | ",") => {
+                self.mark_last_token();
+                return Err(format!("expected operand after {t}"));
+            }
+            "-" => {
+                let zero = self.literal("0", "int");
+                let operand = self.expr(11)?;
+                self.node("sub", &[("left", zero), ("right", operand)])
+            }
+            "~" => {
+                let operand = self.expr(11)?;
+                let all = self.literal("-1", "int");
+                self.node("bit_xor", &[("left", operand), ("right", all)])
+            }
+            "!" => {
+                let operand = self.expr(11)?;
+                let no = self.literal("false", "bool");
+                self.node("eq", &[("left", operand), ("right", no)])
             }
             "bytes" if self.peek() == "(" => {
                 self.expect("(")?;
@@ -889,6 +1108,15 @@ impl Parser<'_> {
                 super::Bytes::from_hex(hex)?;
                 self.expect(")")?;
                 self.literal(&format!("hex_{hex}"), "bytes_lit")
+            }
+            "assert" if self.peek()=="(" => {
+                if self.audit==Some(true) {return Err("strict Bina frontend does not support assert yet".into());}
+                self.expect("(")?;
+                let condition=self.expr(0)?;
+                self.expect(",")?;
+                let message=self.expr(0)?;
+                self.expect(")")?;
+                self.node("assert_op",&[("left",condition),("right",message)])
             }
             "byte_len" if self.peek() == "(" => {
                 self.expect("(")?;
@@ -945,12 +1173,17 @@ impl Parser<'_> {
                 if let Ok(parsed) = t.parse::<i64>() {
                     self.literal(&parsed.to_string(), "int")
                 } else {
-                    let binding = self.resolve_local(&t)?
-                        .ok_or_else(|| format!("unknown variable {t}"))?;
+                    let Some(binding) = self.resolve_local(&t)? else {
+                        self.mark_last_token();
+                        return Err(format!("unknown variable {t}"));
+                    };
                     self.node("refop", &[("binding_role", binding)])
                 }
             }
         };
+        if let Some(trace) = self.trace.as_deref_mut() {
+            trace.nodes.entry(a.clone()).or_insert((start, self.pos));
+        }
         loop {
             let Some((prec, op)) = self.operator()? else {
                 break;
@@ -961,24 +1194,30 @@ impl Parser<'_> {
             self.take()?;
             let b = self.expr(prec + 1)?;
             a = self.node(op, &[("left", a), ("right", b)]);
+            if let Some(trace) = self.trace.as_deref_mut() {
+                trace.nodes.entry(a.clone()).or_insert((start, self.pos));
+            }
         }
         Ok(a)
     }
 }
-pub fn graph(source: &str) -> R<String> {
-    graph_with_predicates_impl(source, true, |name, a, b| {
-        Ok(match name {
-            "word" => a.is_ascii_alphanumeric() || a == '_',
-            "whitespace" => a.is_whitespace(),
-            "single" => "(){}+-*:=;,<>.".contains(a),
-            "pair" => b.is_some_and(|b| {
-                (matches!(a, '=' | '!' | '<' | '>') && b == '=')
-                    || (a == '-' && b == '>')
-                    || (matches!(a, '&' | '|') && a == b)
-            }),
-            _ => return Err("unknown lexer predicate".into()),
-        })
+fn reference_predicate(name: &str, a: char, b: Option<char>) -> R<bool> {
+    Ok(match name {
+        "word" => a.is_ascii_alphanumeric() || a == '_',
+        "whitespace" => a.is_whitespace(),
+        "single" => "(){}+-*/%!:=;,<>.&|^~".contains(a),
+        "pair" => b.is_some_and(|b| {
+            (matches!(a, '=' | '!' | '<' | '>') && b == '=')
+                || (matches!(a, '<' | '>') && a == b)
+                || (a == '-' && b == '>')
+                || (matches!(a, '&' | '|') && a == b)
+        }),
+        _ => return Err("unknown lexer predicate".into()),
     })
+}
+
+pub fn graph(source: &str) -> R<String> {
+    graph_with_predicates_impl(source, true, reference_predicate)
 }
 
 pub(super) fn graph_with_predicates(
@@ -991,57 +1230,100 @@ pub(super) fn graph_with_predicates(
 fn graph_with_predicates_impl(
     source: &str,
     allow_text: bool,
-    mut predicate: impl FnMut(&str, char, Option<char>) -> R<bool>,
+    predicate: impl FnMut(&str, char, Option<char>) -> R<bool>,
 ) -> R<String> {
+    let (tokens, _) = source_tokens(source, allow_text, false, predicate).map_err(|e| e.message)?;
+    graph_from_tokens(tokens)
+}
+
+type TokenSpan = (usize, usize);
+fn source_tokens(
+    source: &str,
+    allow_text: bool,
+    capture_spans: bool,
+    mut predicate: impl FnMut(&str, char, Option<char>) -> R<bool>,
+) -> Result<(Vec<String>, Vec<TokenSpan>), SourceDiagnostic> {
+    let diagnostic = |message: String, start, end| SourceDiagnostic::new(
+        "lexical", message, SourceSpan::from_bytes(source, start, end)
+    );
     if source.len() > 65536 {
-        return Err("source too large".into());
+        return Err(SourceDiagnostic::new("lexical", "source too large", None));
     }
     let mut tokens = Vec::new();
-    let mut it = source.chars().peekable();
-    while let Some(c) = it.next() {
-        if predicate("whitespace", c, None)? {
+    let mut spans = Vec::new();
+    let mut it = source.char_indices().peekable();
+    while let Some((start, c)) = it.next() {
+        let char_end = start + c.len_utf8();
+        if predicate("whitespace", c, None).map_err(|e| diagnostic(e, start, char_end))? {
             continue;
         }
+        let token_start = tokens.len();
         if allow_text && c == '"' {
-            // Quoted UTF-8 is lexical sugar for the existing immutable Bytes
-            // literal. Keep the same graph literal size bound, no String type.
+            // Quoted UTF-8 remains lexical sugar for the same immutable Bytes.
             let mut value = String::new();
             loop {
                 match it.next() {
-                    Some('"') => break,
-                    Some(x) if !x.is_control() && x != '\\' => {
+                    Some((_, '"')) => break,
+                    Some((at, x)) if !x.is_control() && x != '\\' => {
                         value.push(x);
-                        if value.len() > 28 { return Err("quoted literal exceeds 28 UTF-8 bytes".into()); }
+                        if value.len() > 28 {
+                            return Err(diagnostic("quoted literal exceeds 28 UTF-8 bytes".into(), start, at + x.len_utf8()));
+                        }
                     }
-                    _ => return Err("unterminated or unsupported quoted literal".into()),
+                    Some((at, x)) => return Err(diagnostic("unterminated or unsupported quoted literal".into(), at, at + x.len_utf8())),
+                    None => return Err(diagnostic("unterminated or unsupported quoted literal".into(), start, source.len())),
                 }
             }
             let hex = value.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>();
             tokens.extend(["bytes".into(), "(".into(), format!("0x{hex}"), ")".into()]);
-        } else if predicate("word", c, None)? {
+        } else if predicate("word", c, None).map_err(|e| diagnostic(e, start, char_end))? {
             let mut t = String::from(c);
-            while let Some(&x) = it.peek() {
-                if !predicate("word", x, None)? {
+            while let Some(&(at, x)) = it.peek() {
+                if !predicate("word", x, None).map_err(|e| diagnostic(e, at, at + x.len_utf8()))? {
                     break;
                 }
-                t.push(it.next().unwrap());
+                t.push(it.next().unwrap().1);
             }
             tokens.push(t);
         } else if match it.peek() {
-            Some(&x) => predicate("pair", c, Some(x))?,
+            Some(&(_, x)) => predicate("pair", c, Some(x)).map_err(|e| diagnostic(e, start, char_end))?,
             None => false,
         } {
-            tokens.push(format!("{c}{}", it.next().unwrap()));
-        } else if predicate("single", c, None)? {
-            tokens.push(c.to_string())
+            tokens.push(format!("{c}{}", it.next().unwrap().1));
+        } else if predicate("single", c, None).map_err(|e| diagnostic(e, start, char_end))? {
+            tokens.push(c.to_string());
         } else {
-            return Err(format!("invalid character {c}"));
+            return Err(diagnostic(format!("invalid character {c}"), start, char_end));
+        }
+        let end = it.peek().map(|&(at, _)| at).unwrap_or(source.len());
+        if capture_spans {
+            spans.extend((token_start..tokens.len()).map(|_| (start, end)));
         }
         if tokens.len() > 4096 {
-            return Err("token budget exceeded".into());
+            return Err(diagnostic("token budget exceeded".into(), start, end));
         }
     }
-    graph_from_tokens(tokens)
+    Ok((tokens, spans))
+}
+
+pub(super) fn graph_diagnostic(source: &str) -> Result<(String, BTreeMap<String, (usize, usize)>), SourceDiagnostic> {
+    let (tokens, spans) = source_tokens(source, true, true, reference_predicate)?;
+    let to_bytes = |(start, end): TokenSpan| {
+        if start > end || end > spans.len() { return None; }
+        if start == end {
+            let at = spans.get(start).map(|s|s.0).unwrap_or(source.len());
+            return Some((at, at));
+        }
+        Some((spans[start].0, spans[end-1].1))
+    };
+    let mut trace = ParseTrace::default();
+    let (graph, _) = graph_from_tokens_audited_impl(tokens, None, None, None, Some(&mut trace))
+        .map_err(|message| SourceDiagnostic::new("syntax", message,
+            trace.error.and_then(to_bytes).and_then(|(a,b)|SourceSpan::from_bytes(source,a,b))))?;
+    // Keep byte ranges until a diagnostic is emitted. Do not rescan the entire
+    // source to compute line/columns for every successful expression.
+    let locations = trace.nodes.into_iter().filter_map(|(id, range)| to_bytes(range).map(|span|(id,span))).collect();
+    Ok((graph, locations))
 }
 
 pub(super) fn graph_from_tokens(tokens: Vec<String>) -> R<String> {
@@ -1067,10 +1349,20 @@ pub(super) fn graph_from_tokens_audited(
     arithmetic: Option<(&super::Program, bool)>,
     audit: Option<bool>,
 ) -> R<(String, super::BootstrapFrontendReport)> {
+    graph_from_tokens_audited_impl(tokens, operators, arithmetic, audit, None)
+}
+fn graph_from_tokens_audited_impl<'a>(
+    tokens: Vec<String>,
+    operators: Option<&'a super::Program>,
+    arithmetic: Option<(&'a super::Program, bool)>,
+    audit: Option<bool>,
+    trace: Option<&'a mut ParseTrace>,
+) -> R<(String, super::BootstrapFrontendReport)> {
     if tokens.len() > 4096 {
         return Err("token budget exceeded".into());
     }
     let mut p = Parser {
+        trace,
         operators,
         arithmetic,
         tokens,
@@ -1080,6 +1372,7 @@ pub(super) fn graph_from_tokens_audited(
         values: BTreeSet::new(),
         depth: 0,
         bindings: vec![],
+        iteration_kinds: BTreeMap::new(),
         functions: BTreeSet::new(),
         calls: BTreeSet::new(),
         call_sites: vec![],
@@ -1088,14 +1381,30 @@ pub(super) fn graph_from_tokens_audited(
         decline_reason: String::new(),
     };
     while !p.peek().is_empty() {
-        p.function()?;
+        let start=p.pos;
+        if let Err(message)=p.function() {
+            p.mark_error(start,p.pos);
+            return Err(message);
+        }
     }
     if p.resolve_global("main")?.is_none() {
         return Err("missing main".into());
     }
     let mut targets = std::collections::BTreeMap::new();
     for name in p.calls.clone() {
-        let target = p.resolve_global(&name)?.ok_or_else(|| format!("unknown function {name}"))?;
+        let declared = p.resolve_global(&name)?;
+        // The ordinary hosted frontend may supply this prelude. Do not
+        // pretend that the strict Bina-owned bootstrap path implements it.
+        let target = declared.or_else(|| {
+            if p.audit == Some(true) { None } else { p.standard_collection_import(&name) }
+        });
+        let Some(target) = target else {
+            if let Some(trace) = p.trace.as_deref_mut() {
+                trace.error = p.call_sites.iter().filter(|(_,_,called)| called == &name)
+                    .find_map(|(_,node,_)| trace.nodes.get(node).copied());
+            }
+            return Err(format!("unknown function {name}"));
+        };
         if target == "main" { return Err("main is not callable".into()); }
         targets.insert(name, Parser::target(&target));
     }
@@ -1153,14 +1462,30 @@ pub(super) fn graph_from_tokens_audited(
         ("type_ref", "RefType"),
         ("bytes_lit", "bytes"),
         ("byte_len_op", "byte_length"),
+        ("assert_op", "assert"),
         ("byte_at_op", "byte_at"),
         ("byte_concat_op", "byte_concat"),
         ("byte_push_op", "byte_push"),
+        ("div", "div"),
+        ("rem", "rem"),
+        ("bit_and", "bit_and"),
+        ("bit_or", "bit_or"),
+        ("bit_xor", "bit_xor"),
+        ("shl", "shl"),
+        ("shr", "shr"),
+
     ] {
         if p.facts.iter().any(|f| f.ends_with(&format!(" {id}"))) {
             out.push_str(&format!("node {id} label \"{label}\"\n"));
         }
     }
+    let fold=p.facts.iter().any(|f| f.ends_with(" array_fold_op"));
+    let foreach=p.facts.iter().any(|f| f.ends_with(" array_foreach_op"));
+    if fold { out.push_str("node array_fold_op label \"array-fold\"\n"); }
+    if fold || foreach {
+        out.push_str("node fold_len label \"fold-len\"\nnode fold_get label \"fold-get\"\nnode fold_source label \"fold-source\"\n");
+    }
+    if foreach { out.push_str("node array_foreach_op label \"array-foreach\"\nnode fold_discard label \"fold-discard\"\n"); }
     if p.facts.iter().any(|f| f.ends_with(" byte_slice_op")) {
         out.push_str("node byte_slice_op label \"byte_slice\"\nnode slice_start label \"start\"\nnode slice_end label \"end\"\n");
     }

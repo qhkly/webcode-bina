@@ -516,3 +516,128 @@ authorized input, in addition to the existing storage validation.
 This is a decoder foundation for recovery, not a replacement for WAL
 replay or CRC validation. The extra round trip is a verification cost,
 not a performance optimization. Regenerate earlier policy images.
+
+## Scoped object lookup (native persistence, hosted runtime)
+
+A checked Bina program can uniquely locate a persistent object by an
+authorized property and an opaque value identity, then use the existing
+reference operations on that same object:
+
+```bina
+import refs.named(name:Bytes)->Ref;
+import refs.find(field:Bytes,value:Ref)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+fn main()->Ref {
+    let order:Ref=refs.find("amount",refs.named("200"));
+    let updated:Bool=refs.set(order,"amount",refs.named("100"));
+    order
+}
+```
+
+`refs.find` also accepts a Ref field selector. It searches only the
+explicitly granted slots; a name is resolved among those fields, not
+among arbitrary graph objects. Exactly one matching object is required.
+An absent or ambiguous match is an error, including when a staged
+write changes the result. Such errors roll back the invocation. The
+same object identity survives persistence and reopening the store.
+The scan is charged against the existing host call budget, and never
+grants new read or write authority.
+
+This is the first unique-property lookup on the checked reference
+runtime, not a general ORM query engine or native executable feature.
+No independent relational table, mapping file, index or storage format
+is introduced. Multi-result queries, indexing, ergonomic field syntax and schema
+evolution remain open.
+The `reference-find.bina` regression exercises construction, query,
+update, duplicate rejection, rollback, scoped access, and disk reopen.
+
+### Collection-level authority and automatic member discovery
+
+The hosted runtime now supports one explicit `CollectionGrant` for a
+durable root and a class. The root's direct outgoing edges are the
+collection membership; fields come from the class's existing
+`has-field` declarations. The runtime derives member, field and current
+value references from the graph. The trusted host no longer needs to
+list every object or repeat each field grant; any additional assignment
+values are explicitly supplied. Read-only and writable scopes are
+distinct. Unknown, mixed-class or malformed members fail closed, and
+the discovery work consumes the same edge budget as the execution.
+The underlying typed reference transaction remains authoritative.
+
+This demonstrates object querying without SQL or a second ORM mapping.
+It is an explicit bounded collection capability in the hosted runtime,
+not yet automatic global class enumeration or a public query service.
+
+### Bounded multi-object queries and transactions
+
+`refs.count(field:Ref,value:Ref)->Int` returns the number of matching
+authorized objects (including staged changes); zero is valid. With a
+`CollectionGrant`, a declared field is available even for an empty
+collection. The field may also be a Bytes name if at least one granted
+slot resolves it. `refs.select(field:Ref,value:Ref,ordinal:Int)->Ref`
+returns an opaque reference to the zero-based match, in internal object
+identity order. The Bytes field form works as above. An invalid or
+out-of-range ordinal fails the invocation; it is not a reference handle
+and does not grant access. Ordering is not a business sort order. Recompute
+selection after changing a matching property, as staged changes affect the
+query. Each query charges all authorized slots against the call budget.
+
+The runnable [order persistence example](../examples/order-system/README.md)
+creates two distinct orders, counts pending orders, settles them in a
+single transaction and verifies identity and state after reopening the
+store. If a later write exhausts its budget, neither update is published.
+This is a local simulation, not a real payment system.
+
+### Explicit cross-collection relationships
+
+A relationship is a typed reference property, not a foreign-key number or
+duplicated value. A trusted host can call
+`run_typed_collections_references` with 1–32 explicit collection grants
+in one transaction. The older single-collection entry point delegates
+to it. Each grant retains its own write flag. The same edge, handle,
+slot, call and write limits apply across the combined scope; duplicate
+roots and overlapping members fail closed. A visible relationship target
+does not thereby authorize reading or modifying that target's fields.
+
+The guest uses existing `refs.get`, `refs.find`, `refs.count` and
+`refs.select` on the combined authorized scope: for example, it finds a
+customer by tier, finds orders pointing to the customer, and follows an
+order's customer reference to read that customer's tier. No new query
+grammar, separate object mapping, SQL engine or implicit join is needed.
+A global property query matches granted objects with the selected field;
+a field shared by multiple classes participates across those classes.
+
+`order_relationships` is a bounded disk-backed demonstration: the host
+seeds a customer/order graph and grants read-only customer and writable
+order collections. The Bina source selects the unique authorized VIP
+customer and marks only that customer's orders paid, in one atomic local
+simulation. A second VIP outside the customer scope is not discovered.
+This is not a general join optimizer, indexed search, multi-VIP batch,
+schema-language declaration, or production payment implementation.
+Tests cover forward/reverse traversal, ungranted targets, read-only
+fields, overlapping grants, shared work limits, rollback after a staged
+write, reopen and repeat without a new commit. Runtime scanning remains
+linear in the bounded granted slots; no extra durable index is introduced.
+
+
+### Collection-scoped creation in the same transaction
+
+`run_typed_collection_creation` adds an explicit durable CreateGrant to the
+existing collection-scoped transaction. Its class and root must match a
+supplied collection grant. Constructor fields are obtained from that class;
+the host does not relist the collection members or fields. A read-only
+collection remains read-only for existing objects, even when explicitly
+authorized to create a new member. All fields must be initialized exactly once
+with allowed references of the declared types. Neither property updates nor
+the new object are published on failure.
+
+The fictional [native mall](NATIVE-MALL.md) reserves a single available
+StockUnit linked to Product and creates one Order linked to that same unit
+and a Request in one commit. An already accepted identical request returns
+the original logical decision without new allocation, a conflicting request
+or sold-out product leaves the checkpoint unchanged. Tests include failures
+after both the reservation and creation have been staged. This reuses the
+existing graph and transaction semantics rather than adding table mappings
+or query grammar. The pre-provisioned request and discrete stock identities,
+linear bounded queries and local cooperating host are sample constraints,
+not a production inventory/concurrency claim.

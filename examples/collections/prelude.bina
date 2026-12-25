@@ -1,0 +1,9 @@
+fn main()->Int {
+    let a=array.new(3,0);
+    let changed:Bool=array.set(a,1,12);
+    let values=vec.new();
+    let pushed:Bool=vec.push(values,array.get(a,1));
+    let q=queue.new();
+    let sent:Bool=queue.push(q,vec.pop(values));
+    if changed && pushed && sent {queue.pop(q)} else {0}
+}

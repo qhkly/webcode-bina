@@ -1,0 +1,1 @@
+fn solve(required:Int)->Int { while n:Int=1;n<required { n*2 } }

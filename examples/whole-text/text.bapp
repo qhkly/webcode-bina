@@ -1,0 +1,45 @@
+bapp 1
+class TextChunk
+class TextScope
+class ExtentNumber
+class Extent extent-number:ExtentNumber
+class TextRecord text-extent:Extent part-01:TextChunk part-02:TextChunk part-03:TextChunk part-04:TextChunk part-05:TextChunk part-06:TextChunk part-07:TextChunk part-08:TextChunk part-09:TextChunk part-10:TextChunk part-11:TextChunk part-12:TextChunk part-13:TextChunk part-14:TextChunk part-15:TextChunk part-16:TextChunk part-17:TextChunk part-18:TextChunk part-19:TextChunk part-20:TextChunk part-21:TextChunk part-22:TextChunk
+objects TextScope public-scope private-scope
+objects ExtentNumber size-01 size-02 size-03 size-04 size-05 size-06 size-07 size-08 size-09 size-10 size-11 size-12 size-13 size-14 size-15 size-16 size-17 size-18 size-19 size-20 size-21 size-22
+object Extent count-01 extent-number=size-01
+object Extent count-02 extent-number=size-02
+object Extent count-03 extent-number=size-03
+object Extent count-04 extent-number=size-04
+object Extent count-05 extent-number=size-05
+object Extent count-06 extent-number=size-06
+object Extent count-07 extent-number=size-07
+object Extent count-08 extent-number=size-08
+object Extent count-09 extent-number=size-09
+object Extent count-10 extent-number=size-10
+object Extent count-11 extent-number=size-11
+object Extent count-12 extent-number=size-12
+object Extent count-13 extent-number=size-13
+object Extent count-14 extent-number=size-14
+object Extent count-15 extent-number=size-15
+object Extent count-16 extent-number=size-16
+object Extent count-17 extent-number=size-17
+object Extent count-18 extent-number=size-18
+object Extent count-19 extent-number=size-19
+object Extent count-20 extent-number=size-20
+object Extent count-21 extent-number=size-21
+object Extent count-22 extent-number=size-22
+collection extents Extent count-01 count-02 count-03 count-04 count-05 count-06 count-07 count-08 count-09 count-10 count-11 count-12 count-13 count-14 count-15 count-16 count-17 count-18 count-19 count-20 count-21 count-22
+collection public-text TextRecord
+collection private-text TextRecord
+text-domain public-chunks TextChunk public-scope
+text-domain private-chunks TextChunk private-scope
+op add add.bina TextChunk count-01,count-02,count-03,count-04,count-05,count-06,count-07,count-08,count-09,count-10,count-11,count-12,count-13,count-14,count-15,count-16,count-17,count-18,count-19,count-20,count-21,count-22 extents:r,public-text:r public-text 0 result=1:created,0:already-present
+sequence-use add public-chunks part-01,part-02,part-03,part-04,part-05,part-06,part-07,part-08,part-09,part-10,part-11,part-12,part-13,part-14,part-15,part-16,part-17,part-18,part-19,part-20,part-21,part-22 text-extent count-01,count-02,count-03,count-04,count-05,count-06,count-07,count-08,count-09,count-10,count-11,count-12,count-13,count-14,count-15,count-16,count-17,count-18,count-19,count-20,count-21,count-22
+op read-first read.bina Extent size-01,size-02,size-03,size-04,size-05,size-06,size-07,size-08,size-09,size-10,size-11,size-12,size-13,size-14,size-15,size-16,size-17,size-18,size-19,size-20,size-21,size-22 extents:r,public-text:r - 0 checksum
+value-read read-first public-chunks
+op count count.bina Extent - public-text:r - 0 count
+op private-add add.bina TextChunk count-01,count-02,count-03,count-04,count-05,count-06,count-07,count-08,count-09,count-10,count-11,count-12,count-13,count-14,count-15,count-16,count-17,count-18,count-19,count-20,count-21,count-22 extents:r,private-text:r private-text 0 result=1:created,0:already-present
+sequence-use private-add private-chunks part-01,part-02,part-03,part-04,part-05,part-06,part-07,part-08,part-09,part-10,part-11,part-12,part-13,part-14,part-15,part-16,part-17,part-18,part-19,part-20,part-21,part-22 text-extent count-01,count-02,count-03,count-04,count-05,count-06,count-07,count-08,count-09,count-10,count-11,count-12,count-13,count-14,count-15,count-16,count-17,count-18,count-19,count-20,count-21,count-22
+op private-read-first read.bina Extent size-01,size-02,size-03,size-04,size-05,size-06,size-07,size-08,size-09,size-10,size-11,size-12,size-13,size-14,size-15,size-16,size-17,size-18,size-19,size-20,size-21,size-22 extents:r,private-text:r - 0 checksum
+value-read private-read-first private-chunks
+op private-count count.bina Extent - private-text:r - 0 count

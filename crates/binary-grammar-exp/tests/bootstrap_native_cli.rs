@@ -265,6 +265,7 @@ fn persisted_native_compiler_cli() -> Result<(), String> {
 
     // Each rebuild is a new process, reads only the immediately preceding
     // checked packages, and generates both compiler and emitter from source.
+    let compiler_count = binary_grammar_exp::bootstrap::compiler_sources(&src)?.len();
     let mut previous_compiler = seed;
     let mut previous_emitter = emitter;
     for generation in 1..=2 {
@@ -285,7 +286,7 @@ fn persisted_native_compiler_cli() -> Result<(), String> {
         let next_compiler = next.join("compiler");
         let next_emitter = next.join("emitter");
         for (previous, current, count) in [
-            (&previous_compiler, &next_compiler, 14),
+            (&previous_compiler, &next_compiler, compiler_count),
             (&previous_emitter, &next_emitter, 5),
         ] {
             let old = PackageLock::read(&previous.join("bina.lock"))?;

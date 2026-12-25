@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bina Caching | WebCode Bina</title><link rel="stylesheet" href="../capabilities.css"></head>
+<body><main>
+<nav aria-label="Main navigation"><strong>WebCode Bina</strong><a href="../../index.html">Home (Chinese)</a><a href="index.html">Capabilities</a><a href="../cache.html">简体中文</a><a href="https://github.com/qhkly/webcode-bina">GitHub</a></nav>
+<p class="breadcrumbs"><a href="index.html">Bina Capabilities</a> / Bina Caching</p>
+<span class="badge public">Runnable public source</span><p class="eyebrow">Evidence snapshot · 2026-12-25</p>
+<h1>Bina Caching</h1>
+<p class="lede">Reuse derived results without making cache the source of truth.</p>
+<section><h2>The problem</h2>
+<p>Repeated scans waste CPU; a cache that outlives business updates can return stale values.</p>
+</section>
+<section><h2>How binary relations define it</h2>
+<p>Persistent binary relations are authoritative. A cache is a derived access layout keyed by stable identity, scope and revision. Hot operations can grow reusable structures from measured use; updates and invalidation must preserve original query semantics.</p>
+</section>
+<pre><code>Design sketch (not an executable interface)
+Product → StockUnit relations  [authority]
+       ↓ derive with revision + scope
+Product → available list/index [discardable]
+commit inventory change → update or invalidate</code></pre>
+<section><h2>Implementation status: three explicit levels</h2>
+<div class="status-list"><article><h3>Public main</h3>
+<p>Public source includes resident inventory indexes and a separate derived business-result cache sample, with local tests for hits, misses, clearing, source-version invalidation, rollback and recomputation after restart. Reservation and invalidation share one authoritative business graph. Not a general Redis-style cache service or stable API. <a href="https://github.com/qhkly/webcode-bina/blob/main/examples/business-cache/README.md">View public sample/design source →</a></p>
+</article>
+<article><h3>Unpublished local candidate</h3>
+<p>The bounded local samples are public. Independent deployment, dynamic TTL, finer invalidation and broader workload benefits are not claimed.</p>
+</article>
+<article><h3>Goals and boundaries</h3>
+<p>Cache state remains disposable. Capacity, lifecycle, invalidation granularity and actual benefit grow with real needs. This is not a general Redis replacement, a shared cross-process cache or a TTL promise.</p>
+</article>
+</div>
+</section>
+<section><h2>Public sample behavior (state illustration, not a network API)</h2>
+<pre><code>read stock total → 5 (first computation)
+read again → 5 (cache hit)
+reserve one unit → same transaction commits
+read again → 4 (recomputed after invalidation)
+restart → empty cache; recompute 4 from graph</code></pre>
+<p>This is observed behavior of the bounded sample included in this release. Clear the derived cache without changing the authoritative persisted graph.</p>
+</section>
+<section><h2>Measurements and limitations</h2>
+<p>The resident index has workload-dependent construction and invalidation costs. A small business-aggregate cache comparison did not show a reliably material speed advantage. Measure actual workloads; there is no general performance guarantee.</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Read the public architecture objectives</a></p>
+</section>
+<div class="cap-nav" aria-label="Other capabilities"><a href="persistence.html">Bina Persistence</a><a href="transactions.html">Bina Transactions</a><a href="query.html">Bina Queries</a><a href="search.html">Bina Search</a><a href="queues.html">Bina Message Queues</a><a href="logs.html">Bina Log Streams</a><a href="calls.html">Bina Internal Service Calls</a><a href="optimization.html">Bina Optimization Units</a></div>
+<footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">Roadmap</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Architecture objectives</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">License</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.md">Twenty questions with Beibei</a></footer>
+</main></body></html>

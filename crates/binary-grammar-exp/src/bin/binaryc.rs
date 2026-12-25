@@ -14,10 +14,114 @@ fn main() -> std::process::ExitCode {
         }
     }
 }
+// The local checked-IR loader uses the decoder's existing 64 MiB bound.
+// Native .bpk formats are rejected by load_compiled_package; no native process
+// launch, filesystem/graph capability or dependency-store link is involved.
+fn run_local_checked_package(path: &Path, explicit: bool) -> R<()> {
+    const MAX_CHECKED_PACKAGE: u64 = 64 * 1024 * 1024;
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_CHECKED_PACKAGE {
+        return Err("invalid or oversized local checked package".into());
+    }
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("expected regular checked package".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_CHECKED_PACKAGE + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_CHECKED_PACKAGE {
+        return Err("local checked package exceeds loader budget".into());
+    }
+    println!("{}", binary_grammar_exp::collections::run_compiled(&bytes, explicit)?);
+    Ok(())
+}
+
+fn load_io_package(path:&Path)->R<compiler::Program>{
+    if !fs::metadata(path).map_err(|e|e.to_string())?.is_file() {
+        return Err("expected regular checked package".into());
+    }
+    let file = fs::File::open(path).map_err(|e|e.to_string())?;
+    if !file.metadata().map_err(|e|e.to_string())?.is_file() {
+        return Err("expected regular checked package".into());
+    }
+    let mut data = Vec::new();
+    file.take(1024*1024+1).read_to_end(&mut data).map_err(|e|e.to_string())?;
+    if data.len() > 1024*1024 { return Err("checked package exceeds IO loader budget".into()); }
+    compiler::load_compiled_package(&data)
+}
+
 fn cli() -> R<()> {
     let a: Vec<_> = env::args().skip(1).collect();
     if a.len() < 2 {
-        return Err("usage: bina check|run|graph|build <file.bina|file.wml|file.bnet|store-dir> [output]; bina store <file.bina|file.wml> <new-dir>; bina store-file <program> <new.bnet>; bina inspect <store-dir|file.bnet>; bina propose-int <store-dir> <statement-id> <expected-object-id> <value> <new-dir>".into());
+        return Err("usage: bina check|run|graph|build <file.bina|file.wml|file.bnet|store-dir> [output]; bina run <checked.bpk>; bina store <file.bina|file.wml> <new-dir>; bina store-file <program> <new.bnet>; bina inspect <store-dir|file.bnet>; bina propose-int <store-dir> <statement-id> <expected-object-id> <value> <new-dir>; bina check-json <source.bina|source.bpl>; bina run-collections <source.bina|checked.bpk>; bina run-stdio <checked-program.bpk>; bina app <declaration.bapp> <store-dir> <operation> [inputs]".into());
+    }
+    if matches!(a[0].as_str(), "run" | "run-collections") && a.len()==2
+        && Path::new(&a[1]).extension().and_then(|x|x.to_str())==Some("bpk") {
+        return run_local_checked_package(Path::new(&a[1]), a[0]=="run-collections");
+    }
+    if a[0] == "run-collections" {
+        if a.len()!=2 || Path::new(&a[1]).extension().and_then(|x|x.to_str())!=Some("bina") {
+            return Err("usage: bina run-collections <source.bina|checked.bpk>".into());
+        }
+        let mut bytes=Vec::new();
+        fs::File::open(&a[1]).map_err(|e|e.to_string())?
+            .take((compiler::MAX_SOURCE_BYTES+1) as u64).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+        if bytes.len()>compiler::MAX_SOURCE_BYTES {return Err("source too large".into());}
+        let source=String::from_utf8(bytes).map_err(|_|"source must be UTF-8")?;
+        println!("{}",binary_grammar_exp::collections::run_source(&source,&a[1])?);
+        return Ok(());
+    }
+    #[cfg(any(target_os="macos",target_os="linux"))]
+    if a[0] == "app-serve-local" {
+        let [_, declaration,dir,socket,operations @ ..]=a.as_slice() else{return Err("usage: bina app-serve-local <declaration> <store> <private-socket> <readonly-operation>...".into());};
+        return binary_grammar_exp::app::local_service::serve(Path::new(declaration),Path::new(dir),Path::new(socket),operations);
+    }
+    #[cfg(any(target_os="macos",target_os="linux"))]
+    if a[0] == "app-query-local" {
+        let [_,socket,words @ ..]=a.as_slice() else{return Err("usage: bina app-query-local <private-socket> <operation> [inputs]".into());};
+        println!("{}",binary_grammar_exp::app::local_service::query(Path::new(socket),words)?);return Ok(());
+    }
+    if a[0] == "app-interface-publication" {
+        let [_,declaration,dir]=a.as_slice() else{return Err("usage: bina app-interface-publication <declaration> <store>".into());};
+        println!("{}",binary_grammar_exp::app::publication::status(Path::new(declaration),Path::new(dir))?);return Ok(());
+    }
+    if a[0] == "app-interface-publish" {
+        let [_,declaration,dir,expected,ops @ ..]=a.as_slice() else{return Err("usage: bina app-interface-publish <declaration> <store> <expected-epoch> [readonly-operation...]".into());};
+        let epoch=expected.parse::<u64>().map_err(|_|"invalid publication epoch")?;
+        println!("{}",binary_grammar_exp::app::publication::publish(Path::new(declaration),Path::new(dir),epoch,ops)?);return Ok(());
+    }
+    if a[0] == "app-serve-http-local" {
+        let [_,declaration,dir,port,operations @ ..]=a.as_slice() else{return Err("usage: bina app-serve-http-local <declaration> <store> <loopback-port> <readonly-operation>...".into());};
+        let port=port.parse::<u16>().map_err(|_|"invalid loopback port")?;
+        return binary_grammar_exp::app::http_service::serve(Path::new(declaration),Path::new(dir),port,operations);
+    }
+    if a[0] == "app-serve-http-command-pilot" {
+        let [_,declaration,dir,port,command,reads @ ..]=a.as_slice() else{return Err("usage: bina app-serve-http-command-pilot <declaration> <store> <loopback-port> <declared-command> <readonly-operation>...".into());};
+        let port=port.parse::<u16>().map_err(|_|"invalid loopback port")?;
+        return binary_grammar_exp::app::http_service::serve_command_pilot(Path::new(declaration),Path::new(dir),port,command,reads);
+    }
+    if a[0] == "app-session" {
+        let (declaration,dir,shadow,hot,cache,compile)=match a.as_slice(){
+            [_,declaration,dir]=>(declaration,dir,false,false,false,false),
+            [_,declaration,dir,flag]if flag=="--native-shadow"=>(declaration,dir,true,false,false,true),
+            [_,declaration,dir,flag]if flag=="--native-hot"=>(declaration,dir,false,true,false,true),
+            [_,declaration,dir,flag]if flag=="--native-hot-cache"=>(declaration,dir,false,true,true,true),
+            [_,declaration,dir,flag]if flag=="--native-hot-cache-load"=>(declaration,dir,false,true,true,false),
+            _=>return Err("usage: bina app-session <declaration.bapp> <store-dir> [--native-shadow|--native-hot|--native-hot-cache|--native-hot-cache-load]".into()),
+        };
+        binary_grammar_exp::app::run_session_with_native_cache(Path::new(declaration),Path::new(dir),std::io::stdin().lock(),std::io::stdout().lock(),shadow,hot,cache,compile)?;
+        return Ok(());
+    }
+    if a[0] == "app" {
+        let [_, declaration, dir, operation, args @ ..] = a.as_slice() else {
+            return Err("usage: bina app <declaration.bapp> <store-dir> <operation> [inputs]".into());
+        };
+        println!("{}", binary_grammar_exp::app::run_cli(Path::new(declaration), Path::new(dir), operation, args)?);
+        return Ok(());
+    }
+    if a[0] == "check-json" {
+        if a.len() != 2 {return Err("usage: bina check-json <source.bina|source.bpl>".into());}
+        return check_json(&a[1]);
     }
     if a[0] == "network-diff" {
         if a.len()!=7 {return Err("usage: bina network-diff <before.bnet> <after.bnet> <before-sha|-> <after-sha|-> <offset> <limit>".into());}
@@ -81,6 +185,17 @@ fn cli() -> R<()> {
         binary_grammar_exp::bootstrap::rebuild_native_pipeline(Path::new(sources), Path::new(previous), Path::new(scratch), Path::new(output))?;
         return Ok(());
     }
+    if a[0] == "bootstrap-standalone-phase" {
+        let [_, trust, sources, compiler, emitter, workspace, phase] = a.as_slice() else {
+            return Err("usage: bina bootstrap-standalone-phase --trust-native <sources-dir> <compiler-native> <emitter-native> <workspace-dir> <phase:1..4>".into());
+        };
+        if trust != "--trust-native" {return Err("only trusted local executables may be run".into());}
+        let phase = phase.parse::<u8>().map_err(|_| "invalid standalone rebuild phase")?;
+        binary_grammar_exp::bootstrap::apply_standalone_rebuild_phase(
+            Path::new(sources), Path::new(compiler), Path::new(emitter), Path::new(workspace), phase,
+        )?;
+        return Ok(());
+    }
     if a[0] == "bootstrap-standalone-rebuild" {
         let mut args = a.as_slice();
         let require_native_plan = args.last().is_some_and(|arg| arg == "--require-native-plan");
@@ -90,9 +205,14 @@ fn cli() -> R<()> {
             return Err("usage: bina bootstrap-standalone-rebuild --trust-native <sources-dir> <compiler-native> <emitter-native> <scratch-dir> <new-directory> [--require-native-link|--require-native-plan]".into());
         };
         if trust != "--trust-native" {return Err("only trusted local executables may be run".into());}
-        let rebuild = if require_native_plan {
-            binary_grammar_exp::bootstrap::rebuild_standalone_toolchain_native_plan
-        } else if require_native_link {
+        if require_native_plan {
+            let worker = std::env::current_exe().map_err(|e| e.to_string())?;
+            return binary_grammar_exp::bootstrap::rebuild_standalone_toolchain_supervised(
+                Path::new(sources), Path::new(compiler), Path::new(emitter), Path::new(scratch),
+                Path::new(output), &worker,
+            );
+        }
+        let rebuild = if require_native_link {
             binary_grammar_exp::bootstrap::rebuild_standalone_toolchain_native_link
         } else {
             binary_grammar_exp::bootstrap::rebuild_standalone_toolchain
@@ -219,22 +339,26 @@ fn cli() -> R<()> {
         println!("compiled native checked package {output}");
         return Ok(());
     }
+    if a[0] == "run-stdio" {
+        use std::io::IsTerminal;
+        if a.len()!=2 {return Err("usage: bina run-stdio <checked-program.bpk>".into());}
+        let program=load_io_package(Path::new(&a[1]))?;
+        let stdin=std::io::stdin(); let stdout=std::io::stdout();
+        let terminal=stdin.is_terminal();
+        if terminal && program.imports().iter().any(|i|i.alias=="io" && matches!(i.name.as_str(),"read"|"read_int")){
+            return Err("run-stdio input requires a noninteractive pipe or redirected stdin".into());
+        }
+        let mut input=stdin.lock();let mut output=stdout.lock();
+        let grant=if terminal {None} else {Some(&mut input as &mut dyn Read)};
+        // No println of the returned Val: stdout is guest bytes only.
+        binary_grammar_exp::host_io::run_stdio(&program,grant,&mut output)?;
+        return Ok(());
+    }
     if a[0] == "run-io" {
         if a.len() != 4 {
             return Err("usage: bina run-io <program.bpk> <input-file> <new-output-file>".into());
         }
-        let path = Path::new(&a[1]);
-        if !fs::metadata(path).map_err(|e|e.to_string())?.is_file() {
-            return Err("expected regular checked package".into());
-        }
-        let file = fs::File::open(path).map_err(|e|e.to_string())?;
-        if !file.metadata().map_err(|e|e.to_string())?.is_file() {
-            return Err("expected regular checked package".into());
-        }
-        let mut data = Vec::new();
-        file.take(1024*1024+1).read_to_end(&mut data).map_err(|e|e.to_string())?;
-        if data.len() > 1024*1024 { return Err("checked package exceeds IO loader budget".into()); }
-        let program = compiler::load_compiled_package(&data)?;
+        let program=load_io_package(Path::new(&a[1]))?;
         let value = binary_grammar_exp::host_io::run_io_file(&program,Path::new(&a[2]),Path::new(&a[3]))?;
         println!("{value}");
         return Ok(());
@@ -290,6 +414,10 @@ fn cli() -> R<()> {
             path.extension().and_then(|e| e.to_str()),
             Some("bina" | "bpl")
         ) {
+            if a[0]=="run" && a.len()==2 {
+                println!("{}",binary_grammar_exp::collections::run_source_auto(&s,&a[1])?);
+                return Ok(());
+            }
             compiler::source_to_graph(&s)?
         } else {
             s
@@ -1300,4 +1428,58 @@ fn build_native(expr: &compiler::Program, out: &Path) -> R<()> {
     }
     println!("built {}", out.display());
     Ok(())
+}
+
+// Keep the small source-check protocol dependency-free. JSON controls and
+// user-supplied paths/messages are escaped, not inserted as raw strings.
+fn json_string(s: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::from("\"");
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c <= '\u{1f}' => { let _ = write!(out, "\\u{:04x}", c as u32); }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn check_json(file: &str) -> R<()> {
+    let path = Path::new(file);
+    let checked = (|| {
+        if !matches!(path.extension().and_then(|e|e.to_str()), Some("bina" | "bpl")) {
+            return Err(compiler::SourceDiagnostic {
+                phase: "io", message: "check-json requires a Bina source file".into(), span: None
+            });
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(path).and_then(|f| f.take(65537).read_to_end(&mut bytes))
+            .map_err(|e| compiler::SourceDiagnostic { phase: "io", message: e.to_string(), span: None })?;
+        if bytes.len() > 65536 {
+            return Err(compiler::SourceDiagnostic { phase: "lexical", message: "source too large".into(), span: None });
+        }
+        let source = std::str::from_utf8(&bytes)
+            .map_err(|e| compiler::SourceDiagnostic { phase: "io", message: e.to_string(), span: None })?;
+        compiler::check_source_diagnostic(source)
+    })();
+    let file = json_string(file);
+    match checked {
+        Ok(program) => {
+            println!("{{\"ok\":true,\"file\":{},\"result_type\":{},\"unresolved_imports\":{},\"diagnostics\":[]}}",
+                file,json_string(&format!("{:?}", program.ty())),program.imports().len());
+            Ok(())
+        }
+        Err(error) => {
+            let span = error.span.map(|s|format!(
+                "{{\"start_byte\":{},\"end_byte\":{},\"start_line\":{},\"start_column\":{},\"end_line\":{},\"end_column\":{}}}",
+                s.start_byte,s.end_byte,s.start_line,s.start_column,s.end_line,s.end_column
+            )).unwrap_or_else(||"null".into());
+            println!("{{\"ok\":false,\"file\":{},\"diagnostics\":[{{\"severity\":\"error\",\"message\":{},\"phase\":{},\"span\":{}}}]}}",
+                file,json_string(&error.message),json_string(error.phase),span);
+            Err(error.message)
+        }
+    }
 }

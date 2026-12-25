@@ -1,0 +1,185 @@
+# Bina local declarative application entry (v1)
+
+A small reusable host adapter eliminates the per-application Rust schema,
+fixture, grant/input binding and terminal dispatch in the mall example.
+This is a **checked local application declaration**, not new Bina language
+syntax or a second ORM. Existing Bina source files still contain the
+business decisions. The declaration directly initializes the existing
+World graph's nominal types, field contracts, object facts and collection
+edges via one installation commit. There is no authored SQL schema or
+separate persisted object model; the existing graph remains the authoritative
+persistent schema and data. The declaration configures exactly what the
+caller can pass and which operation has which authority over that graph.
+
+## Run the same mall
+
+From the repository root:
+```sh
+cargo build --locked -p binary-grammar-exp --bin bina --example native_mall
+D=$(mktemp -d)
+target/debug/bina app examples/order-system/mall.bapp "$D" init
+target/debug/bina app examples/order-system/mall.bapp "$D" stock tea
+target/debug/bina app examples/order-system/mall.bapp "$D" reserve tea req-a
+target/debug/bina app examples/order-system/mall.bapp "$D" reserve tea req-a
+target/debug/bina app examples/order-system/mall.bapp "$D" orders
+```
+Every invocation reopens the durable store. The output is compatible with the
+original example's one-line JSON (created, already-created, sold-out,
+request-conflict, stock and orders). To run the 14-step comparison and
+fail-closed regression:
+```sh
+node --test examples/mall-comparison/compare.test.mjs tools/tests/app.test.mjs
+cargo test --locked --workspace
+```
+
+The supplied mall is [mall.bapp](../examples/order-system/mall.bapp) and
+three actual Bina programs; no app-specific Rust is needed. It binds the same
+graph field labels as the original mall; Request's nominal class is named
+RequestIdentity to avoid its name being normalized to the request field label.
+The old Rust example remains as a regression target, not a dependency of
+the new app.
+
+## Exact declaration format
+
+One UTF-8 record per line, whitespace delimited. Blank lines and full-line
+`#` comments are allowed. First meaningful line must be `bapp 1`.
+Identifiers are ASCII letters/digits/underscore/hyphen, at most 80 bytes.
+Normalized graph names (including fields, classes, objects, collection
+roots) are globally unique; the vocabulary and fingerprint namespace are
+reserved. Each declared field has one nominal class as its value type.
+Forward references are checked after parsing; no implicit names are created
+for missing references.
+
+```text
+bapp 1
+class Shelf
+class Book located-at:Shelf
+objects Shelf north south
+object Book one located-at=north
+object Book two located-at=north
+collection library Book one two
+op count count.bina Shelf - library:r - 0 count
+```
+
+- `class NAME FIELD:TARGET_CLASS ...`: declares a nominal class and its
+  complete field set; no fields is valid.
+- `object CLASS NAME FIELD=OBJECT ...`: initializes an object of CLASS.
+  Every declared field appears exactly once and its target has the exact type.
+- `objects CLASS NAME ...`: shorthand for multiple fieldless objects.
+- `collection NAME CLASS MEMBER ...`: named typed collection root; may be
+  empty. Membership is explicit; overlapping seed membership is rejected.
+- `op NAME SOURCE ARG_CLASSES CONSTANT_OBJECTS SCOPES CREATE WRITES OUTPUT`:
+  defines an actual Bina operation. SOURCE is one local .bina filename in
+  the declaration's directory (no traversal or symlink escaping). Argument
+  classes and constant object names are ordered comma-separated lists or
+  `-` for none. Inputs are named declared objects of their exact class,
+  not arbitrary node IDs. Constants are appended to inputs in that order.
+  Existing runtime input references are **1-based**. SCOPES is a comma-separated
+  list of `collection:r` (read-only) or `collection:w` (writable).
+  Duplicate/unknown scope roots fail. CREATE is one scoped collection root
+  or `-`; a constructor grant does not enable edits to existing read-only
+  objects. WRITES is an explicit ordinary field-write budget 0..64.
+  Runtime traversal/call budgets are fixed at 16,384 and 4,096.
+  OUTPUT is an Int JSON property name, or
+  `result=0:sold-out,1:created,...` for an integer result mapping.
+  An unmapped result code returns `{"result_code":N}` as a successful
+  integer result, not an apparent rollback after the transaction committed.
+  Programs must type check to Int before execution. No other implicit host
+  capability is provided.
+
+The example below is sufficient to run the bookshelf declaration above:
+```bina
+import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+fn main()->Int {refs.count(refs.named("located-at"),refs.input(1))}
+```
+
+The core runtime still checks actual graph scope, field types, reads,
+staged writes, and constructors at invocation. The generic adapter only
+builds and binds the exact existing typed API; it does not introduce a new
+transaction mechanism or grant all objects merely because they have names.
+
+## Authority and storage boundary
+
+The trusted local operator selects the declaration and the directory. Its
+exact UTF-8 bytes are SHA-256 bound to the initialized store using a reserved
+graph symbol. The adapter refuses even a comment-only declaration edit on
+that store; a different policy/schema needs an explicitly new store.
+Changing a source file changes program behavior but cannot silently expand
+the declaration's grants, input classes, constants, constructor or budget.
+Permission failures and invalid graph operations leave the durable data
+unchanged (verified with before/after file digests). The original typed
+engine remains responsible for atomic operation commit. Installation creates
+facts and membership edges together using the existing World install; the
+existing kernel-metadata installation ordering still applies.
+
+This is not multi-tenant authentication or a tamper-resistant OS sandbox.
+A process with raw write access to its storage or binary is outside this
+boundary. An owner can authorize a business program to perform permitted
+writes; the host cannot infer the owner's intended business policy. The
+declaration is not a schema migration tool, and does not track subsequent
+object changes or reconstruct the store on each invocation. Source changes
+are allowed deliberately under the original grant; there is no code signing
+claim. Input identity names are the initial declared seed objects in this
+minimal format. Dynamic named-object inputs, multi-object constructor
+transactions, automatic migrations, distributed writers, physical power-loss testing,
+network serving, and production authorization are not added by this slice.
+
+## Re-measured application cost
+
+Using the same physical nonblank/non-comment application line rule as
+[MALL-COMPARISON](MALL-COMPARISON.md), the declared mall uses 19 declaration
+records plus 32 Bina reservation lines and 20 Bina query lines: **71
+application lines, zero application Rust and zero SQL.** The previous
+complete Rust-hosted example used 287 lines (52 Bina + 235 Rust); the
+conventional Node/SQLite comparison uses 86 lines with 19 explicit SQL
+statements. All three implementations execute the same 14 public
+multi-process steps; the adapter's own tests additionally verify rollback,
+authorization, declaration binding, exact persisted relationships and
+a second unrelated tiny graph schema. This is one concrete example, not
+a general productivity ranking.
+
+At the declaration milestone f2290c2, the new generic adapter itself was approximately 452 nonblank/non-comment
+Rust lines plus the CLI/module registration, counted as **one-time reusable
+host/runtime implementation**, not omitted as if no Rust exists. Engines
+and adapter implementation cost are distinct from the 71 per-example lines.
+The old host's 235 lines were an example as written, not a proven mandatory
+per-app minimum. No comparable timed development or production performance
+measurements have been made.
+
+Next assess this entry in AI Studio's normal IDE path before widening the
+declaration syntax; use the same checks, a fresh local store and explicit
+reverification of authorization.
+
+For a failing Bina operation, the [runtime source diagnostic](SOURCE-DIAGNOSTICS.md#runtime-diagnostics-for-a-declared-local-app)
+now locates the actual failing expression and call chain on stderr when
+available. Normal JSON results, explicit grants, and rollback remain the same.
+
+## Local concurrent reservation and recovery
+
+Run `cargo test --locked -p binary-grammar-exp --test app_concurrency -- --nocapture`.
+
+The existing OS advisory single-writer lock is held from before WAL recovery
+until Store closes. A second process fails fast with a nonzero exit, empty
+success stdout and `writer.lock held` diagnostic. Busy is retryable, not
+sold-out; there is no automatic queue or concurrent write execution.
+
+The real CLI test starts four independent reserve processes for the last cup
+in each of 20 fresh fixture stores. Exactly one order succeeds each round,
+cup stock is zero, tea stock unchanged, the winning request is idempotent,
+and losing requests return sold-out on retry. Actual arm64 Mac run:
+80 initial requests, 20 created, 60 lock-busy, 0 immediate sold-out;
+all 60 losing retries returned sold-out. Scheduling may differ.
+
+A separate real child takes the Store lock and writes a simulated incomplete
+three-byte WAL header. The app rejects another reservation while locked.
+After killing the child, the next process recovers the committed order,
+truncates the torn tail and accepts a fresh reservation. The child helper
+is marked ignored in the outer harness because this recovery test explicitly
+invokes it. Both substantive tests passed.
+
+This verifies local process contention, lock release on death, and one
+deterministic torn-tail case. It is not a targeted interruption of a commit
+syscall, exhaustive power-loss testing, network-filesystem or distributed
+locking, or a throughput benchmark. No runtime changes were required.

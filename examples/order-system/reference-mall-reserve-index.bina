@@ -1,0 +1,56 @@
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+import refs.find(field:Ref,value:Ref)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+import refs.create(f1:Bytes,v1:Ref,f2:Bytes,v2:Ref,f3:Bytes,v3:Ref,f4:Bytes,v4:Ref)->Ref;
+import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.ordinal(r:Ref)->Int;
+import refs.rows(field:Ref)->Int;
+import refs.snapshot(field:Ref,start:Int,capacity:Int)->Int;
+import scratch.alloc(n:Int)->Bool;
+import scratch.read(i:Int)->Int;
+import scratch.write(i:Int,value:Int)->Bool;
+
+fn available_index(product:Ref,available:Ref)->Int {
+    let field:Ref=refs.named("stock-product");
+    let n:Int=refs.rows(field);
+    let ok:Bool=scratch.alloc(2*n+1);
+    let copied:Int=refs.snapshot(field,0,n);
+    let same:Bool=assert(copied==n,"projection count changed");
+    let product_id:Int=refs.ordinal(product);
+    let end:Int=while (i:Int=0; i<n) {
+        next: let unit_id:Int=scratch.read(2*i);
+        let related:Int=scratch.read(2*i+1);
+        if related==product_id {
+            if refs.get(refs.input(unit_id),"stock-status")==available {
+                let count:Int=scratch.read(2*n);
+                let saved:Bool=scratch.write(count,unit_id);
+                let advanced:Bool=scratch.write(2*n,count+1);
+                i+1
+            } else {i+1}
+        } else {i+1}
+    };
+    scratch.read(2*n)
+}
+
+fn main()->Int {
+    let product:Ref=refs.input(1);
+    let request:Ref=refs.input(2);
+    let request_field:Ref=refs.named("request");
+    if refs.count(request_field,request)>0 {
+        let previous:Ref=refs.find(request_field,request);
+        if refs.get(previous,"order-product")==product { 2 } else { 3 }
+    } else {
+        let n:Int=available_index(product,refs.named("available"));
+        if n==0 { 0 } else {
+            let unit:Ref=refs.input(scratch.read(0));
+            let ok:Bool=refs.set(unit,"stock-status",refs.named("reserved"));
+            if ok {
+                let order:Ref=refs.create("order-product",product,"unit",unit,"request",request,"order-status",refs.named("open"));
+                1
+            } else { 0 }
+        }
+    }
+}

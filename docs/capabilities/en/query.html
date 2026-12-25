@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bina Queries | WebCode Bina</title><link rel="stylesheet" href="../capabilities.css"></head>
+<body><main>
+<nav aria-label="Main navigation"><strong>WebCode Bina</strong><a href="../../index.html">Home (Chinese)</a><a href="index.html">Capabilities</a><a href="../query.html">简体中文</a><a href="https://github.com/qhkly/webcode-bina">GitHub</a></nav>
+<p class="breadcrumbs"><a href="index.html">Bina Capabilities</a> / Bina Queries</p>
+<span class="badge public">Runnable public source</span><p class="eyebrow">Evidence snapshot · 2026-12-25</p>
+<h1>Bina Queries</h1>
+<p class="lede">Query authorized relationships, objects and fields; develop document-style access as needed.</p>
+<section><h2>The problem</h2>
+<p>Related objects are often copied across tables, JSON documents, ORM types and query objects. The goal is to query one semantic fact rather than manually synchronize representations.</p>
+</section>
+<section><h2>How binary relations define it</h2>
+<p>Read target nodes or fields from authorized relationship anchors. Classification and relations belong to the binary network. Relational filters, document field paths and physical indexes should derive from this contract, not a second authoritative object graph.</p>
+</section>
+<pre><code>Relationship illustration (not Bina source)
+Product tea ← stock-product ← StockUnit A
+StockUnit A → stock-status → available
+Query: Product tea · status available</code></pre>
+<section><h2>Implementation status: three explicit levels</h2>
+<div class="status-list"><article><h3>Public main</h3>
+<p>Public source includes authorized name/field access, product-to-stock queries, exact short keywords, independently bounded prefix/substring input, scope, content updates and restart. The combined shop joins keywords with available stock; sold-out items remain in the catalog. Not a general SQL engine, full document database or query planner. <a href="https://github.com/qhkly/webcode-bina/blob/main/examples/combined-mall/README.md">View public sample/design source →</a></p>
+</article>
+<article><h3>Unpublished local candidate</h3>
+<p>The explicit native short-text read contract is a separate unpublished candidate; the search/query examples in this release execute locally.</p>
+</article>
+<article><h3>Goals and boundaries</h3>
+<p>Relational tables, MongoDB-style document access, query planning and indexing remain demand-driven goals. SQL/database wire compatibility, arbitrary scale and arbitrary graph-query performance are not promised.</p>
+</article>
+</div>
+</section>
+<section><h2>Public source: authorized field access</h2>
+<p>Run from the public GitHub repository root; a Rust toolchain is needed.</p>
+<pre><code>import refs.named(name:Bytes)-&gt;Ref;
+import refs.get(owner:Ref,field:Bytes)-&gt;Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)-&gt;Bool;
+
+fn revise(order:Ref,next:Ref)-&gt;Ref {
+    let changed:Bool=refs.set(order,&quot;amount&quot;,next);
+    refs.get(order,&quot;amount&quot;)
+}
+
+fn main()-&gt;Ref {
+    let order:Ref=refs.named(&quot;order-one&quot;);
+    let next:Ref=refs.named(&quot;200&quot;);
+    revise(order,next)
+}</code></pre>
+<p>Actual test commands:</p>
+<pre><code>cargo test --locked -p binary-grammar-exp --test typed_reference_io names_and_fields_resolve_to_same_identity_and_commit
+cargo test --locked -p binary-grammar-exp --test typed_reference_io names_do_not_bypass_scope_type_or_write_permissions</code></pre>
+<p>The test executes this file, checks returned identity and scoped access, and rejects unauthorized access. It is not SQL or a general document-query service.</p>
+</section>
+<section><h2>Measurements and limitations</h2>
+<p>These tests establish authorized query behavior. See Caching and Optimizations for bounded local inventory-query evidence, not a general performance claim.</p>
+<p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/REFERENCES.md">Read the public technical documentation</a></p>
+</section>
+<div class="cap-nav" aria-label="Other capabilities"><a href="persistence.html">Bina Persistence</a><a href="transactions.html">Bina Transactions</a><a href="cache.html">Bina Caching</a><a href="search.html">Bina Search</a><a href="queues.html">Bina Message Queues</a><a href="logs.html">Bina Log Streams</a><a href="calls.html">Bina Internal Service Calls</a><a href="optimization.html">Bina Optimization Units</a></div>
+<footer><a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">Roadmap</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/decision/bina-optimization-units.md">Architecture objectives</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">License</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.md">Twenty questions with Beibei</a></footer>
+</main></body></html>

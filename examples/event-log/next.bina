@@ -1,0 +1,22 @@
+import refs.named(name:Bytes)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.input(index:Int)->Ref;
+fn ordinal(cursor:Ref)->Int {
+    let code:Ref=refs.get(cursor,"cursor-code");
+    if code==refs.named("zero-code") {0} else {
+        if code==refs.named("one-code") {1} else {
+            if code==refs.named("two-code") {2} else {
+                if code==refs.named("three-code") {3} else {
+                    let valid:Bool=assert(code==refs.named("four-code"),"invalid cursor");
+                    4
+                }
+            }
+        }
+    }
+}
+fn main()->Int {
+    let i:Int=ordinal(refs.input(1));
+    let n:Int=refs.count(refs.named("event-scope"),refs.input(2));
+    if i<n {i+1} else {0}
+}

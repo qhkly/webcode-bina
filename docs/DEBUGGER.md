@@ -210,3 +210,9 @@ The legacy logical profile remains available on other platforms.
 Acceptance on macOS arm64: actual OS counters, monotonically increasing
 RSS high-water marks, normal/overflow reports, exact snapshot identity,
 unchanged source bytes, and preserved legacy wire format.
+
+For a declared app using typed host imports, the interactive pure-program
+protocol remains unchanged and is not a hosted debugger. The normal app
+invocation now provides [first-runtime-fault source locations and a real
+call chain](SOURCE-DIAGNOSTICS.md#runtime-diagnostics-for-a-declared-local-app)
+without pausing, replaying, or exposing lexical values.

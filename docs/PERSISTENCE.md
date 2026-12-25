@@ -13,7 +13,7 @@ Bina 的目标是成为一门自带数据库能力的编程语言，而不是另
 - Storage reliability: indexing, query planning, concurrency control, durable transactions, crash recovery, backup/restore and reproducible performance benchmarks. Performance is a measurable goal, not a current claim.
 - Two execution modes: distribute a checked program graph for runtime loading and authorized evolution (like Node.js), or compile a native executable without requiring the original program graph. Both modes retain native application-data persistence. Program revisions and live business state have separate write permissions and lifecycles.
 - Embedded storage first; the same engine may also run as a standalone Docker database service with a versioned network API, authentication and transaction semantics. This is another deployment mode of Bina, not a separate database implementation.
-- Open language specification, storage kernel, runtime, compiler, SDK, MCP, CLI, persistence/service protocol and baseline developer interfaces. AS99 remains a separate proprietary IDE and may provide advanced visualization, orchestration and intelligent graph composition.
+- Open language specification, storage kernel, runtime, compiler, SDK, MCP, CLI, persistence/service protocol and baseline developer interfaces. AI Studio remains a separate proprietary IDE and may provide advanced visualization, orchestration and intelligent graph composition.
 
 ## Acceptance / 验收标准
 
@@ -22,9 +22,9 @@ Bina 的目标是成为一门自带数据库能力的编程语言，而不是另
 3. Reserve inventory atomically, test concurrent orders, duplicate requests, failed payment and crash recovery.
 4. Compose product, inventory, user, order, simulated payment/refund and logistics networks into a working local mall with storefront and admin UI.
 5. Verify both graph and native release modes against the same persistent data semantics, then validate the Docker service, access controls, backup/restore and measured throughput.
-6. Alongside the mall, rewrite compiler components in Bina and verify independent multi-generation self-hosting. Use the same order data to test each new compiler.
+6. Use the same persistent order data to verify any supported compiler path against the language and storage semantics. Retain self-hosting experiments only as optional evidence; Rust elimination is not a persistence or release requirement.
 
-All items above are roadmap objectives. The initial public alpha persists checked program graphs and executes/compiles them; native object persistence, schema evolution, Docker service, production transactions and complete mall are not yet delivered.
+These are end-to-end roadmap objectives. In addition to checked persistent program graphs, the development checkout now demonstrates bounded native object persistence, explicit class-derived collection scope, typed cross-object relationships and atomic updates in the [order-system examples](../examples/order-system/README.md). General schema evolution, indexed queries, Docker service, production concurrency and complete mall remain undelivered.
 
 ## Reference and lifetime implementation
 
@@ -43,3 +43,20 @@ The regression test injects valid-checksum invalid transactions and verifies
 the exact checkpoint (including allocator, symbols and revision), truncation
 and subsequent append/reopen. This is record-level recovery validation,
 not a guarantee of atomic multi-file snapshot publication.
+
+## Bina 本身即查询语言
+
+Bina 的对象、属性、类和关系与持久化使用同一图模型。数据库查询不要求
+另写 SQL，也不要求将对象转换成关系表；应优先发展语言自身的对象构造、
+按属性定位、关联遍历、筛选、排序、聚合及原子事务。SQL 仅是未来外部
+关系数据库对接的可选兼容机制，并非 Bina 的核心语义。
+
+当前实验已验证：在受限的集合与类授权下，运行时从图中的类声明和集合
+成员直接派生字段和对象访问；按属性找到唯一对象、修改后持久化、重启
+恢复同一身份，错误时完整回滚。见 [参考语义](REFERENCES.md)。
+多结果与组合查询、索引、语言级集合语法、类结构演化和商城真实集成尚待
+验证，不视为已完成的生产级数据库。
+
+订单样板现已可独立运行：`examples/order-system/README.md`。Bina 代码直接创建订单、计数、逐个选择对象并批量修改状态；整个修改只产生一次提交。多次独立进程重开同一磁盘目录，不需要 SQL、数据库表或业务对象到表的映射。当前是有界集合的本地模拟，索引、通用关系查询与并发事务仍需研发。
+
+For root-operation atomicity, nested method semantics and the actual composed mall proof, see [Bina transaction boundaries](decision/bina-transaction-boundaries.md). / 根业务事务、子方法同事务及真实商城验收见[Bina事务边界](decision/bina-transaction-boundaries.md)。

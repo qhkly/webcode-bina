@@ -3,7 +3,7 @@ use binary_grammar_exp::{
     host_io::{run_io_file, StreamEffects},
 };
 use std::io::{Cursor, Read, Write};
-const COPY: &str = include_str!("../../../examples/io/copy.bina");
+const COPY: &str = include_str!("../../../examples/io/copy-checked.bina");
 
 fn checked(src: &str) -> Result<compiler::Program, String> {
     compiler::load_compiled_package(&compiler::compile_package(&compiler::check_source(src)?)?)
@@ -108,8 +108,9 @@ fn actual_file_atomic_publication() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(std::fs::read(&out)?, data);
     assert!(run_io_file(&program, &input, &out).is_err());
     let failed = root.join("failed");
-    let bad=checked("import io.write(b:Bytes)->Int; fn main()->Int{let n:Int=io.write(bytes(0x6162));byte_at(bytes(0x),n)}")?;
-    assert!(run_io_file(&bad, &input, &failed).is_err());
+    let bad=checked("import io.write(b:Bytes)->Int; fn main()->Int{let n:Int=io.write(bytes(0x6162));let ok:Bool=assert(false,\"cancel output\");n}")?;
+    let error=run_io_file(&bad,&input,&failed).unwrap_err();
+    assert!(error.contains("USER_ASSERT: cancel output"),"{error}");
     assert!(!failed.exists());
     std::fs::write(&input, vec![1; 70000])?;
     assert!(run_io_file(&program, &input, &failed).is_err());
@@ -145,5 +146,21 @@ fn real_loopback_stream() -> Result<(), Box<dyn std::error::Error>> {
     let mut response = Vec::new();
     client.read_to_end(&mut response)?;
     assert_eq!(response, data);
+    Ok(())
+}
+
+
+#[test]
+fn checked_copy_stalled_writer_reports_real_assertion() -> Result<(),String> {
+    struct Stalled;
+    impl Write for Stalled {
+        fn write(&mut self,_data:&[u8])->std::io::Result<usize>{Ok(0)}
+        fn flush(&mut self)->std::io::Result<()>{Ok(())}
+    }
+    let mut input=Cursor::new(b"abc");
+    let mut writer=Stalled;
+    let p=checked(COPY)?;
+    let error=p.run_with_host(&mut StreamEffects::new(Some(&mut input),Some(&mut writer),4096,20)).unwrap_err();
+    assert!(error.contains("USER_ASSERT: write made no progress"),"{error}");
     Ok(())
 }

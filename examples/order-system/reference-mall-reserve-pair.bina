@@ -1,0 +1,53 @@
+import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+import refs.create(f1:Bytes,v1:Ref,f2:Bytes,v2:Ref,f3:Bytes,v3:Ref,f4:Bytes,v4:Ref)->Ref;
+
+fn available_unit(product:Ref)->Ref {
+    let field:Ref=refs.named("stock-product");
+    let available:Ref=refs.named("available");
+    let n:Int=refs.count(field,product);
+    let i:Int=while k:Int=0;if k<n {
+        refs.get(refs.select(field,product,k),"stock-status")!=available
+    } else {false} {k+1};
+    let found:Bool=assert(i<n,"batch stock unavailable");
+    refs.select(field,product,i)
+}
+
+fn reserve_stock(unit:Ref)->Bool {
+    refs.set(unit,"stock-status",refs.named("reserved"))
+}
+
+fn create_order(unit:Ref,product:Ref,request:Ref)->Ref {
+    refs.create("order-product",product,"unit",unit,"request",request,"order-status",refs.named("open"))
+}
+
+fn reserve_one(product:Ref,request:Ref)->Ref {
+    let fresh:Bool=assert(refs.count(refs.named("request"),request)==0,"batch request already exists");
+    let unit:Ref=available_unit(product);
+    let reserved:Bool=assert(reserve_stock(unit),"stock not reserved");
+    let order:Ref=create_order(unit,product,request);
+    let stock_ok:Bool=assert(refs.get(unit,"stock-status")==refs.named("reserved"),"staged stock mismatch");
+    let product_ok:Bool=assert(refs.get(order,"order-product")==product,"staged product mismatch");
+    let request_ok:Bool=assert(refs.get(order,"request")==request,"staged request mismatch");
+    let unit_ok:Bool=assert(refs.get(order,"unit")==unit,"staged unit mismatch");
+    let order_ok:Bool=assert(refs.get(order,"order-status")==refs.named("open"),"staged order mismatch");
+    order
+}
+
+fn main()->Int {
+    let product_one:Ref=refs.input(1);
+    let request_one:Ref=refs.input(2);
+    let product_two:Ref=refs.input(3);
+    let request_two:Ref=refs.input(4);
+    let distinct:Bool=assert(request_one!=request_two,"duplicate batch request");
+    let first:Ref=reserve_one(product_one,request_one);
+    let second:Ref=reserve_one(product_two,request_two);
+    let separate:Bool=assert(first!=second,"order identity collision");
+    let first_ok:Bool=assert(refs.get(first,"request")==request_one,"first order changed");
+    let second_ok:Bool=assert(refs.get(second,"request")==request_two,"second order changed");
+    2
+}

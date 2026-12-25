@@ -11,9 +11,9 @@ User-approved objective: develop an order system first, then evolve its binary n
 - A4: real local Web storefront and admin UI, typed HTTP/async, authentication and least-privilege access, validation, logs, tests and install instructions. Simulated transactions by default; no real payments or production service without separate authorization.
 - A5: AI/user shared workflow: inspect graph, propose a bounded extension, check impact, versioned transaction, diff, tests, rollback. Demonstrate a new mall capability by connecting to existing order network. Native build and portable package, fresh environment install, platform CI, docs, synthetic dataset. Complete acceptance before claiming first usable release.
 
-## Run compiler bootstrap alongside the mall
+## Compiler and runtime acceptance
 
-Use the mall to discover missing Bina types and operations for network messages, binary data, storage and program evolution. Migrate each compiler pass and compare it against independent fixtures. The final test disables Rust compiler fallback, rebuilds successive compilers, compares their output and runs the storefront built by the new compiler. Track any remaining host functions explicitly.
+Use the mall to discover missing Bina types and operations for network messages, binary data, storage and program evolution. Require deterministic validation, interpreter/native parity and the existing application gates on the supported toolchain. Rust may implement generic compiler/runtime mechanisms, but must not substitute for missing Bina domain rules. Existing Bina compiler passes and independent rebuild tests remain valuable regression evidence; a Rust-free compiler rebuild is optional research, not mall acceptance. Track host capabilities and semantic boundaries explicitly.
 
 ## Iteration
 

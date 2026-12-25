@@ -50,7 +50,7 @@ fn bina_frontend_reproduces_three_generations() {
         .rsplit_once("\nfn main(")
         .unwrap()
         .0;
-    let tokens = include_str!("../../../examples/bootstrap/lexer_tokens.bina")
+    let tokens = lexer_tokens_fixture::unlinked_tokens()
         .rsplit_once("\nfn main(")
         .unwrap()
         .0;
@@ -113,3 +113,6 @@ fn bina_frontend_reproduces_three_generations() {
             .unwrap();
     assert!(check_source_with_bina_frontend(text, &program, &wrong).is_err());
 }
+
+#[path = "support/lexer_tokens_fixture.rs"]
+mod lexer_tokens_fixture;

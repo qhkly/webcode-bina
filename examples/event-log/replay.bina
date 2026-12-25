@@ -1,0 +1,34 @@
+import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+fn sequence(i:Int)->Ref {
+    if i==1 {refs.named("one")} else {
+        if i==2 {refs.named("two")} else {
+            if i==3 {refs.named("three")} else {refs.named("four")}
+        }
+    }
+}
+fn ordered(scope:Ref,product:Ref,i:Int,n:Int)->Int {
+    if i>n {0} else {
+        let position:Ref=sequence(i);
+        let field:Ref=refs.named("event-sequence");
+        let contiguous:Bool=assert(refs.count(field,position)==1,"noncontiguous log");
+        let event:Ref=refs.select(field,position,0);
+        let unit:Ref=refs.get(event,"event-unit");
+        let event_product:Ref=refs.get(event,"event-product");
+        let correct:Bool=assert(refs.get(event,"event-scope")==scope && refs.get(unit,"stock-product")==event_product && refs.count(refs.named("event-unit"),unit)==1,"invalid replay event");
+        (if event_product==product {1} else {0})+ordered(scope,product,i+1,n)
+    }
+}
+fn main()->Int {
+    let product:Ref=refs.input(1);
+    let scope:Ref=refs.input(2);
+    let n:Int=refs.count(refs.named("event-scope"),scope);
+    let bounded:Bool=assert(n<=4,"log capacity exceeded");
+    let events:Int=ordered(scope,product,1,n);
+    let initial:Int=refs.count(refs.named("stock-product"),product);
+    let correct:Bool=assert(events<=initial,"invalid replay");
+    initial-events
+}

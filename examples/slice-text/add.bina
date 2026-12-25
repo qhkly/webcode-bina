@@ -1,0 +1,61 @@
+import keys.input(index:Int)->Bytes;
+import keys.slice_exists(start:Int,end:Int)->Bool;
+import keys.slice_lookup(start:Int,end:Int)->Ref;
+import keys.slice_intern(start:Int,end:Int)->Ref;
+import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.create(f1:Bytes,v1:Ref,f2:Bytes,v2:Ref,f3:Bytes,v3:Ref,f4:Bytes,v4:Ref,f5:Bytes,v5:Ref,f6:Bytes,v6:Ref)->Ref;
+fn width(raw:Bytes,i:Int)->Int {
+    let first:Int=byte_at(raw,i);
+    if first<128 {1} else {if first<224 {2} else {if first<240 {3} else {4}}}
+}
+fn end_of_chunk(raw:Bytes,start:Int,i:Int)->Int {
+    if i==byte_len(raw) {i} else {
+        let next:Int=i+width(raw,i);
+        if next-start>15 {i} else {end_of_chunk(raw,start,next)}
+    }
+}
+fn end_again(raw:Bytes,i:Int)->Int {end_of_chunk(raw,i,i)}
+fn same(record:Ref,field:Bytes,start:Int,end:Int)->Bool {
+    if keys.slice_exists(start,end) {refs.get(record,field)==keys.slice_lookup(start,end)} else {false}
+}
+fn main()->Int {
+    let raw:Bytes=keys.input(1);
+    let length:Int=byte_len(raw);
+    let anchor:Ref=refs.input(1);
+    let a:Int=end_again(raw,0);
+    let b:Int=end_again(raw,a);
+    let c:Int=end_again(raw,b);
+    let d:Int=end_again(raw,c);
+    let fit:Bool=assert(d==length,"text needs over four chunks");
+    let extent:Ref=if a==length {refs.named("one")} else {
+        if b==length {refs.named("two")} else {
+            if c==length {refs.named("three")} else {refs.named("four")}
+        }
+    };
+    let sb:Int=if a==length {0} else {a};
+    let eb:Int=if a==length {a} else {b};
+    let sc:Int=if b==length {0} else {b};
+    let ec:Int=if b==length {a} else {c};
+    let sd:Int=if c==length {0} else {c};
+    let ed:Int=if c==length {a} else {d};
+    let field:Ref=refs.named("doc-anchor");
+    let n:Int=refs.count(field,anchor);
+    let unique:Bool=assert(n<=1,"duplicate document anchor");
+    if n==1 {
+        let record:Ref=refs.select(field,anchor,0);
+        let equal:Bool=refs.get(record,"doc-extent")==extent && same(record,"part-one",0,a) && same(record,"part-two",sb,eb) && same(record,"part-three",sc,ec) && same(record,"part-four",sd,ed);
+        if equal {0} else {2}
+    } else {
+        let first:Ref=keys.slice_intern(0,a);
+        let second:Ref=keys.slice_intern(sb,eb);
+        let third:Ref=keys.slice_intern(sc,ec);
+        let fourth:Ref=keys.slice_intern(sd,ed);
+        let record:Ref=refs.create("doc-anchor",anchor,"doc-extent",extent,"part-one",first,"part-two",second,"part-three",third,"part-four",fourth);
+        let verified:Bool=assert(refs.get(record,"part-four")==fourth,"document not staged");
+        1
+    }
+}

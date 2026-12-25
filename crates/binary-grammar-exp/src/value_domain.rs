@@ -362,7 +362,6 @@ impl PreparedValues {
     pub(crate) fn prepare(store: &Store, binding: ValueBinding, instance_of: NodeId) -> R<Self> {
         let is_slice=binding.slice_input.is_some();
         if (is_slice || binding.readback) && (!binding.inputs.is_empty() || binding.encoding!=ValueEncoding::Text15)
-            || is_slice && binding.readback
             || binding.readback && binding.grant.quota!=0
             || !is_slice && !binding.readback && binding.inputs.is_empty()
             || binding.inputs.len() > MAX_INPUTS
@@ -432,7 +431,8 @@ impl PreparedValues {
     pub(crate) fn supports(&self, i: &Import) -> bool {
         if i.alias!="keys" {return false;}
         if self.readback {
-            return matches!((i.name.as_str(),i.parameters.as_slice(),i.returns),("bytes",[Ty::Ref],Ty::Bytes));
+            return matches!((i.name.as_str(),i.parameters.as_slice(),i.returns),("bytes",[Ty::Ref],Ty::Bytes))
+                || self.slice_input.is_some() && matches!((i.name.as_str(),i.parameters.as_slice(),i.returns),("input",[Ty::Int],Ty::Bytes));
         }
         if self.slice_input.is_some(){
             return match (i.name.as_str(),i.parameters.as_slice(),i.returns){
@@ -472,6 +472,7 @@ impl PreparedValues {
         Ok(key)
     }
     pub(crate) fn slice_key(&mut self,start:i64,end:i64)->R<Key128>{
+        if self.readback{return Err("read-only value query cannot authorize slices".into());}
         let raw=self.slice_input.as_ref().ok_or("ungranted slice input")?;
         let start=usize::try_from(start).map_err(|_|"invalid slice range")?;
         let end=usize::try_from(end).map_err(|_|"invalid slice range")?;

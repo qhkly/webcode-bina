@@ -71,7 +71,7 @@ struct ArtifactIdentity{receipt_anchor:NodeId,key:String,dependency_hash:Vec<u8>
 #[derive(Debug)]
 struct ValueDomainDecl{kind:String,scope:String,encoding:ValueEncoding}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum ValueUseMode{Exact,Slice,Read,Sequence}
+enum ValueUseMode{Exact,Slice,Read,Sequence,Query}
 #[derive(Debug)]
 struct SequenceDecl{ordered_fields:Vec<String>,extent_field:String,extents:Vec<String>}
 #[derive(Debug)]
@@ -206,6 +206,7 @@ impl App {
                         put(&mut app.value_uses,name(operation)?,ValueUseDecl{domain:name(domain)?,quota,fields,mode:if *mode=="slice-use"{ValueUseMode::Slice}else{ValueUseMode::Exact},sequence:None})
                     },
                     ["value-read",operation,domain] => put(&mut app.value_uses,name(operation)?,ValueUseDecl{domain:name(domain)?,quota:0,fields:BTreeSet::new(),mode:ValueUseMode::Read,sequence:None}),
+                    ["value-query",operation,domain] => put(&mut app.value_uses,name(operation)?,ValueUseDecl{domain:name(domain)?,quota:0,fields:BTreeSet::new(),mode:ValueUseMode::Query,sequence:None}),
                     ["sequence-use",operation,domain,ordered,extent_field,extents] => {
                         let ordered_fields=list(ordered)?;
                         let extents=list(extents)?;
@@ -394,6 +395,7 @@ impl App {
                 ValueUseMode::Exact=>!dynamic.is_empty()&&dynamic.len()<=4,
                 ValueUseMode::Slice|ValueUseMode::Sequence=>dynamic.len()==1&&domain.encoding==ValueEncoding::Text15,
                 ValueUseMode::Read=>dynamic.is_empty()&&domain.encoding==ValueEncoding::Text15&&u.quota==0,
+                ValueUseMode::Query=>dynamic.len()==1&&domain.encoding==ValueEncoding::Text15&&u.quota==0,
             };
             if !valid_mode||dynamic.iter().any(|c|c.as_str()!=domain.kind)||
                 op.writes+op.create_limit+u.quota>MAX_APP_EFFECTS {
@@ -611,7 +613,7 @@ impl App {
         for (arg, class) in args.iter().zip(&op.args) {
             if domain.is_some_and(|d|d.kind==*class){
                 let encoding=domain.ok_or("missing value domain")?.encoding;
-                if use_values.is_some_and(|u|matches!(u.mode,ValueUseMode::Slice|ValueUseMode::Sequence)){
+                if use_values.is_some_and(|u|matches!(u.mode,ValueUseMode::Slice|ValueUseMode::Sequence|ValueUseMode::Query)){
                     if slice_input.is_some(){return Err("only one slice input is permitted".into());}
                     slice_input=Some(encoding.parse_slice_input(arg)?);
                 }else{
@@ -667,7 +669,7 @@ impl App {
         let revision = store.commits();
         let value = if let Some(u)=use_values {
             let binding=ValueBinding{grant:self.resolve_value_grant(store,u)?,encoding:domain.ok_or("missing value domain")?.encoding,
-                inputs:key_inputs,slice_input,readback:u.mode==ValueUseMode::Read,
+                inputs:key_inputs,slice_input,readback:matches!(u.mode,ValueUseMode::Read|ValueUseMode::Query),
                 sequence:u.sequence.as_ref().map(|s|->R<SequenceBinding>{Ok(SequenceBinding{
                     ordered_fields:s.ordered_fields.iter().map(|f|Self::id(store,f)).collect::<R<_>>()?,
                     extent_field:Self::id(store,&s.extent_field)?,

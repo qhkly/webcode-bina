@@ -1,0 +1,40 @@
+bapp 1
+class TextChunk
+class TextScope
+class PublicDoc
+class PrivateDoc
+class Extent
+class Catalog
+class ListingState
+class PublicRecord doc-anchor:PublicDoc doc-extent:Extent part-one:TextChunk part-two:TextChunk part-three:TextChunk part-four:TextChunk
+class PrivateRecord staff-anchor:PrivateDoc staff-extent:Extent staff-one:TextChunk staff-two:TextChunk staff-three:TextChunk staff-four:TextChunk
+class Listing catalog-owner:Catalog current-doc:PublicDoc visibility:ListingState
+class RestrictedListing staff-catalog:Catalog staff-doc:PrivateDoc staff-state:ListingState
+objects TextScope public-scope private-scope
+objects PublicDoc tea-v1 tea-v2 mug-v1 gift-v1 book-v1 pending-v1
+objects PrivateDoc staff-v1
+objects Extent one two three four
+objects Catalog shop
+objects ListingState visible hidden
+object Listing tea catalog-owner=shop current-doc=tea-v1 visibility=visible
+object Listing mug catalog-owner=shop current-doc=mug-v1 visibility=visible
+object Listing gift catalog-owner=shop current-doc=gift-v1 visibility=visible
+object Listing book catalog-owner=shop current-doc=book-v1 visibility=hidden
+object RestrictedListing staff-item staff-catalog=shop staff-doc=staff-v1 staff-state=visible
+collection listings Listing tea mug gift book
+collection restricted-listings RestrictedListing staff-item
+collection public-docs PublicRecord
+collection private-docs PrivateRecord
+text-domain public-chunks TextChunk public-scope
+text-domain private-chunks TextChunk private-scope
+op doc-add doc-add.bina TextChunk,PublicDoc one,two,three,four public-docs:r public-docs 0 result=1:created,0:already-present,2:conflict
+slice-use doc-add public-chunks 4 part-one,part-two,part-three,part-four
+op private-doc-add private-doc-add.bina TextChunk,PrivateDoc one,two,three,four private-docs:r private-docs 0 result=1:created,0:already-present,2:conflict
+slice-use private-doc-add private-chunks 4 staff-one,staff-two,staff-three,staff-four
+op prefix prefix.bina TextChunk shop,visible,tea,mug,gift,book,one,two,three,four listings:r,public-docs:r - 0 matches
+value-query prefix public-chunks
+op contains contains.bina TextChunk shop,visible,tea,mug,gift,book,one,two,three,four listings:r,public-docs:r - 0 matches
+value-query contains public-chunks
+op scan scan.bina TextChunk shop,visible,tea,mug,gift,book,one,two,three,four listings:r,public-docs:r - 0 matches
+value-query scan public-chunks
+op switch switch.bina Listing,PublicDoc,ListingState - listings:w,public-docs:r - 2 result=1:updated,0:unchanged

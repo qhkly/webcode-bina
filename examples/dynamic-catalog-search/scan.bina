@@ -1,0 +1,56 @@
+import keys.input(index:Int)->Bytes;
+import keys.bytes(value:Ref)->Bytes;
+import refs.named(name:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+fn product_bit(product:Ref)->Int {
+    if product==refs.named("tea") {1} else {
+        if product==refs.named("mug") {2} else {
+            if product==refs.named("gift") {4} else {
+                let known:Bool=assert(product==refs.named("book"),"unexpected listing");
+                8
+            }
+        }
+    }
+}
+fn document_text(anchor:Ref)->Bytes {
+    let field:Ref=refs.named("doc-anchor");
+    let n:Int=refs.count(field,anchor);
+    if n==0 {bytes(0x)} else {
+        let unique:Bool=assert(n==1,"duplicate document");
+        let record:Ref=refs.select(field,anchor,0);
+        let extent:Ref=refs.get(record,"doc-extent");
+        let a:Bytes=keys.bytes(refs.get(record,"part-one"));
+        let b:Bytes=if extent==refs.named("one") {a} else {byte_concat(a,keys.bytes(refs.get(record,"part-two")))};
+        let c:Bytes=if extent==refs.named("one") || extent==refs.named("two") {b} else {byte_concat(b,keys.bytes(refs.get(record,"part-three")))};
+        if extent==refs.named("four") {byte_concat(c,keys.bytes(refs.get(record,"part-four")))} else {c}
+    }
+}
+fn equal_at(text:Bytes,query:Bytes,offset:Int)->Bool {
+    let at:Int=while i:Int=0;if i<byte_len(query) {byte_at(text,offset+i)==byte_at(query,i)} else {false} {i+1};
+    at==byte_len(query)
+}
+fn matches(text:Bytes,query:Bytes)->Bool {
+    let limit:Int=byte_len(text)-byte_len(query);
+    if limit<0 {false} else {
+        let at:Int=while i:Int=0;if i<=limit {!equal_at(text,query,i)} else {false} {i+1};
+        at<=limit
+    }
+}
+
+fn find(field:Ref,catalog:Ref,query:Bytes,i:Int,n:Int)->Int {
+    if i==n {0} else {
+        let product:Ref=refs.select(field,catalog,i);
+        let match_product:Bool=if refs.get(product,"visibility")==refs.named("visible") {
+            matches(document_text(refs.get(product,"current-doc")),query)
+        } else {false};
+        (if match_product {product_bit(product)} else {0})+find(field,catalog,query,i+1,n)
+    }
+}
+fn main()->Int {
+    let query:Bytes=keys.input(1);
+    let field:Ref=refs.named("catalog-owner");
+    let catalog:Ref=refs.named("shop");
+    find(field,catalog,query,0,refs.count(field,catalog))
+}

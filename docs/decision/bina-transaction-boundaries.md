@@ -119,3 +119,7 @@ Both concurrent cases produce exactly one successful commit; a loser
 may see the existing lock error and can retry, with exact arguments
 succeeding and different arguments rejecting. The graph is inspected
 directly for the two durable original Order IDs and batch bindings.
+
+Final candidate regression after receipt implementation `065b721`: Rust workspace
+exit 0 (**334 passed, 0 failed, 8 ignored**); Node agent cold-bundle check
+exit 0, 1/1. No production Rust code changed in this slice.

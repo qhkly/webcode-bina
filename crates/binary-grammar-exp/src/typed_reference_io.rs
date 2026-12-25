@@ -3,7 +3,7 @@
 use crate::compiler::{Bytes, Program, Val};
 use crate::grammar::{is_experiment_kernel, is_statement};
 use crate::reference_io::{
-    run_prepared_with_constructor, Constructor, ReferenceRun, Slot, MAX_CALLS, MAX_HANDLES,
+    run_prepared_with_session, SessionMemory, Constructor, ReferenceRun, Slot, MAX_CALLS, MAX_HANDLES,
 };
 use binary_core::{Graph, NodeId};
 use binary_pattern::kernel::{MARKER_STATEMENT, ROLE_OBJECT, ROLE_PREDICATE, ROLE_SUBJECT};
@@ -408,7 +408,7 @@ pub fn run_typed_collections_references(
 ) -> R<(Val, Option<CommitInfo>)> {
     let result = run_typed_collection_impl(
         program, store, revision, vocabulary, extra_handles, scopes, None,
-        max_edges, max_calls, max_writes,
+        max_edges, max_calls, max_writes, None,
     )?;
     Ok((result.value, result.commit))
 }
@@ -436,11 +436,11 @@ pub fn run_typed_collection_creation(
     }
     run_typed_collection_impl(
         program, store, revision, vocabulary, extra_handles, scopes, Some(create),
-        max_edges, max_calls, max_writes,
+        max_edges, max_calls, max_writes, None,
     )
 }
 
-fn run_typed_collection_impl(
+pub(crate) fn run_typed_collection_impl(
     program: &Program,
     store: &mut Store,
     revision: u64,
@@ -451,6 +451,7 @@ fn run_typed_collection_impl(
     max_edges: usize,
     max_calls: usize,
     max_writes: usize,
+    session: Option<&mut SessionMemory>,
 ) -> R<ReferenceRun> {
     if revision != store.commits()
         || extra_handles.len() > MAX_HANDLES
@@ -545,9 +546,9 @@ fn run_typed_collection_impl(
         }
     }
     let remaining = reader.remaining;
-    run_typed_creation(
-        program, store, revision, vocabulary, &handles, &grants, create,
-        remaining, max_calls, max_writes,
+    run_typed_creation_impl(
+        program, store, revision, vocabulary, &handles, &grants, create, false,
+        remaining, max_calls, max_writes, None, session,
     )
 }
 
@@ -569,7 +570,7 @@ pub fn run_typed_creation(
 ) -> R<ReferenceRun> {
     run_typed_creation_impl(
         program, store, revision, vocabulary, handles, grants, create, false, max_edges, max_calls,
-        max_writes, None,
+        max_writes, None, None,
     )
 }
 
@@ -601,6 +602,7 @@ pub fn run_typed_scoped_creation(
         max_edges,
         max_calls,
         max_writes,
+        None,
         None,
     )
 }
@@ -705,6 +707,7 @@ pub fn run_typed_creation_with_policy(
         max_calls,
         max_writes,
         Some(policy),
+        None,
     )
 }
 
@@ -782,6 +785,7 @@ fn run_typed_creation_impl(
     max_calls: usize,
     max_writes: usize,
     policy: Option<&mut dyn TargetPolicy>,
+    session: Option<&mut SessionMemory>,
 ) -> R<ReferenceRun> {
     if revision != store.commits()
         || handles.len() > MAX_HANDLES
@@ -932,7 +936,7 @@ fn run_typed_creation_impl(
     let policy = reader.policy.take();
     drop(reader);
     drop(selector);
-    run_prepared_with_constructor(
+    run_prepared_with_session(
         program,
         store,
         handles,
@@ -943,6 +947,7 @@ fn run_typed_creation_impl(
         max_writes,
         constructor,
         policy,
+        session,
     )
 }
 

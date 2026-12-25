@@ -84,7 +84,64 @@ fn visible_names(store: &Store, handles: &[NodeId]) -> R<BTreeMap<String, BTreeS
     Ok(names)
 }
 
-struct ReferenceEffects<'a> {
+/// Volatile memory owned by one trusted, exclusive-store session. Bina chooses
+/// layout and update rules. Host only provides bounds and commit staging.
+#[derive(Default)]
+pub(crate) struct SessionMemory {
+    cells: Option<Box<[i64]>>,
+    tokens: Vec<NodeId>,
+    ids: BTreeMap<NodeId, i64>,
+    domain: BTreeSet<(NodeId,NodeId)>,
+}
+impl SessionMemory {
+    pub(crate) fn clear(&mut self) { *self = Self::default(); }
+    pub(crate) fn use_domain(&mut self, domain:BTreeSet<(NodeId,NodeId)>) {
+        if self.domain!=domain {self.clear(); self.domain=domain;}
+    }
+}
+struct MemoryTxn<'a> {
+    base: &'a mut SessionMemory,
+    allocated: Option<Box<[i64]>>,
+    writes: BTreeMap<usize, i64>,
+    tokens: Vec<NodeId>,
+    ids: BTreeMap<NodeId, i64>,
+    invalidated: bool,
+}
+impl<'a> MemoryTxn<'a> {
+    fn new(base: &'a mut SessionMemory) -> Self {
+        Self { base, allocated: None, writes: BTreeMap::new(), tokens: Vec::new(), ids: BTreeMap::new(), invalidated: false }
+    }
+    fn len(&self) -> Option<usize> { self.allocated.as_ref().or(self.base.cells.as_ref()).map(|a|a.len()) }
+    fn get(&self, i: usize) -> R<i64> {
+        let v=self.allocated.as_ref().or(self.base.cells.as_ref()).and_then(|a|a.get(i)).ok_or("cache index outside allocation")?;
+        Ok(*self.writes.get(&i).unwrap_or(v))
+    }
+    fn token(&mut self,n:NodeId) -> R<i64> {
+        if let Some(i)=self.base.ids.get(&n).or(self.ids.get(&n)) { return Ok(*i); }
+        let len=self.base.tokens.len()+self.tokens.len();
+        if len>=65_536 {return Err("cache token limit".into());}
+        let id=len as i64+1;
+        self.tokens.push(n);
+        self.ids.insert(n,id);
+        Ok(id)
+    }
+    fn node(&self,id:i64)->R<NodeId>{
+        let i=usize::try_from(id).ok().and_then(|n|n.checked_sub(1)).ok_or("invalid cache token")?;
+        if i<self.base.tokens.len(){Ok(self.base.tokens[i])}
+        else{self.tokens.get(i-self.base.tokens.len()).copied().ok_or("invalid cache token".into())}
+    }
+    fn commit(mut self){
+        if self.invalidated {self.base.clear();return;}
+        if let Some(cells)=self.allocated.take(){self.base.cells=Some(cells);}
+        if let Some(cells)=self.base.cells.as_mut(){
+            for (i,v) in self.writes {cells[i]=v;}
+        }
+        self.base.tokens.append(&mut self.tokens);
+        self.base.ids.append(&mut self.ids);
+    }
+}
+
+struct ReferenceEffects<'a,'m> {
     policy: Option<&'a mut dyn TargetPolicy>,
     handles: Vec<NodeId>,
     names: BTreeMap<String, BTreeSet<NodeId>>,
@@ -98,9 +155,11 @@ struct ReferenceEffects<'a> {
     writes: usize,
     slot_ids: BTreeSet<NodeId>,
     scratch: Option<Box<[i64]>>,
+    memory: Option<MemoryTxn<'m>>,
+    original_handle_count: usize,
 }
 
-impl ReferenceEffects<'_> {
+impl ReferenceEffects<'_,'_> {
     fn node(&self, handle: i64) -> R<NodeId> {
         usize::try_from(handle)
             .ok()
@@ -350,8 +409,14 @@ fn stage_plain_fact(
     binding
 }
 
-impl HostImports for ReferenceEffects<'_> {
+impl HostImports for ReferenceEffects<'_,'_> {
     fn supports(&self, import: &Import) -> bool {
+        if import.alias == "cache" {
+            return self.memory.is_some() && matches!((import.name.as_str(), import.parameters.as_slice(), import.returns),
+                ("invalidate", [], Ty::Bool) | ("size", [], Ty::Int) | ("alloc", [Ty::Int], Ty::Bool) |
+                ("read", [Ty::Int], Ty::Int) | ("write", [Ty::Int, Ty::Int], Ty::Bool) |
+                ("token", [Ty::Ref], Ty::Int) | ("resolve", [Ty::Int], Ty::Ref));
+        }
         if import.alias == "scratch" {
             return matches!((import.name.as_str(), import.parameters.as_slice(), import.returns),
                 ("alloc", [Ty::Int], Ty::Bool) |
@@ -394,6 +459,40 @@ impl HostImports for ReferenceEffects<'_> {
             return Err("ungranted reference capability".into());
         }
         self.calls = self.calls.checked_sub(1).ok_or("reference call budget")?;
+        if import.alias == "cache" {
+            if self.memory.as_ref().unwrap().invalidated { return Err("cache invalidated".into()); }
+            let index=|n:i64|usize::try_from(n).map_err(|_|"invalid cache index".to_string());
+            return match (import.name.as_str(),args) {
+                ("token",[Val::Ref(n)]) => {
+                    let ordinal=self.reference_index(*n)?;
+                    if ordinal as usize>self.original_handle_count {return Err("new invocation reference cannot be cached".into());}
+                    Ok(Val::Int(self.memory.as_mut().unwrap().token(*n)?))
+                }
+                ("resolve",[Val::Int(id)]) => {
+                    let n=self.memory.as_ref().unwrap().node(*id)?;
+                    self.reference_index(n)?;
+                    Ok(Val::Ref(n))
+                }
+                ("invalidate",[])=>{self.memory.as_mut().unwrap().invalidated=true;Ok(Val::Bool(true))}
+                ("size",[]) => Ok(Val::Int(self.memory.as_ref().unwrap().len().map_or(-1,|n|n as i64))),
+                ("alloc",[Val::Int(n)]) => {
+                    let n=index(*n)?;
+                    let m=self.memory.as_mut().unwrap();
+                    if n>65_536 || m.len().is_some(){return Err("cache allocation limit".into());}
+                    self.calls=self.calls.checked_sub(n).ok_or("reference call budget")?;
+                    m.allocated=Some(vec![0;n].into_boxed_slice()); Ok(Val::Bool(true))
+                }
+                ("read",[Val::Int(i)])=>Ok(Val::Int(self.memory.as_ref().unwrap().get(index(*i)?)?)),
+                ("write",[Val::Int(i),Val::Int(v)])=>{
+                    let m=self.memory.as_mut().unwrap();
+                    let i=index(*i)?;
+                    m.get(i)?;
+                    m.writes.insert(i,*v);
+                    Ok(Val::Bool(true))
+                }
+                _=>Err("invalid cache operation".into()),
+            };
+        }
         // Bounded, invocation-local contiguous cells; no container algorithm
         // or physical graph identity is exposed. Allocation is charged per cell.
         if import.alias == "scratch" {
@@ -570,7 +669,7 @@ impl HostImports for ReferenceEffects<'_> {
     }
 }
 
-impl ReferenceEffects<'_> {
+impl ReferenceEffects<'_,'_> {
     fn invoke_checked(&mut self, import: &Import, args: &[Val]) -> R<Val> {
         match (import.name.as_str(), args) {
             ("create", [Val::Bytes(fields)]) => self.create(fields.as_slice()),
@@ -722,6 +821,22 @@ pub(crate) fn run_prepared_with_constructor(
     constructor: Option<Constructor>,
     policy: Option<&mut dyn TargetPolicy>,
 ) -> R<ReferenceRun> {
+    run_prepared_with_session(program, store, handles, ids, slots, slot_ids, max_calls, max_writes, constructor, policy, None)
+}
+
+pub(crate) fn run_prepared_with_session(
+    program: &Program,
+    store: &mut Store,
+    handles: &[NodeId],
+    ids: BTreeMap<NodeId, i64>,
+    slots: BTreeMap<(NodeId, NodeId), Slot>,
+    slot_ids: BTreeSet<NodeId>,
+    max_calls: usize,
+    max_writes: usize,
+    constructor: Option<Constructor>,
+    policy: Option<&mut dyn TargetPolicy>,
+    session: Option<&mut SessionMemory>,
+) -> R<ReferenceRun> {
     let names = if program.imports().iter().any(|i| {
         i.alias == "refs"
             && (i.name == "named"
@@ -751,6 +866,8 @@ pub(crate) fn run_prepared_with_constructor(
         writes: max_writes,
         slot_ids,
         scratch: None,
+        memory: session.map(MemoryTxn::new),
+        original_handle_count: handles.len(),
     };
     let value = program.run_with_host(&mut effects)?;
     // Creation operations live in the private builder. A temporary object
@@ -788,6 +905,7 @@ pub(crate) fn run_prepared_with_constructor(
         };
         Some(info.map_err(|e| e.to_string())?)
     };
+    if let Some(memory)=effects.memory.take(){memory.commit();}
     Ok(ReferenceRun {
         value,
         commit,
@@ -959,5 +1077,42 @@ mod encoding_tests {
         assert_eq!(encode_changes(&changes, &mut policy)?, changes.encode());
         assert_eq!(encode_changes(&ChangeSet::new(), &mut policy)?, [0; 4]);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod memory_transaction_tests {
+    use super::*;
+    #[test]
+    fn dropped_transaction_does_not_publish_cells_or_tokens() {
+        let mut base=SessionMemory::default();
+        {
+            let mut txn=MemoryTxn::new(&mut base);
+            txn.allocated=Some(vec![0;2].into_boxed_slice());
+            txn.writes.insert(0,7);
+            assert_eq!(txn.token(NodeId(12)).unwrap(),1);
+        }
+        assert!(base.cells.is_none());
+        assert!(base.tokens.is_empty());
+        {
+            let mut txn=MemoryTxn::new(&mut base);
+            txn.allocated=Some(vec![0;2].into_boxed_slice());
+            txn.writes.insert(0,7);
+            txn.token(NodeId(12)).unwrap();
+            txn.commit();
+        }
+        {
+            let mut txn=MemoryTxn::new(&mut base);
+            assert_eq!(txn.get(0).unwrap(),7);
+            txn.writes.insert(0,9);
+            assert_eq!(txn.token(NodeId(13)).unwrap(),2);
+        }
+        assert_eq!(base.cells.as_ref().unwrap()[0],7);
+        assert_eq!(base.tokens,vec![NodeId(12)]);
+        let mut txn=MemoryTxn::new(&mut base);
+        txn.invalidated=true;
+        txn.commit();
+        assert!(base.cells.is_none());
+        assert!(base.tokens.is_empty());
     }
 }

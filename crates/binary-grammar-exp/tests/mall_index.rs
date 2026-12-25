@@ -84,3 +84,81 @@ fn compact_stock_reservation_cannot_oversell() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn resident_bina_hash_layout_survives_reads_updates_and_invalidates_on_legacy_write() {
+    use std::{io::Write,process::Stdio};
+    let root=std::env::temp_dir().join(format!("bina-mall-resident-{}",std::process::id()));
+    let _=std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let examples=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/order-system");
+    for name in ["reference-mall-stock-session.bina","reference-mall-reserve-session.bina","reference-mall-reserve.bina","reference-mall-orders.bina"] {
+        std::fs::copy(examples.join(name),root.join(name)).unwrap();
+    }
+    let mut declaration=std::fs::read_to_string(examples.join("mall-session.bapp")).unwrap();
+    declaration.push_str("op cache-ready ready.bina - - stock:r,orders:r - 0 cache\nop reserve-scan reference-mall-reserve.bina Product,RequestIdentity available,reserved,open stock:w,orders:r orders 1 result=0:sold-out,1:created,2:already-created,3:request-conflict\n");
+    let app=root.join("mall.bapp");
+    std::fs::write(&app,declaration).unwrap();
+    std::fs::write(root.join("ready.bina"),"import cache.size()->Int; fn main()->Int {cache.size()}").unwrap();
+    let store=root.join("store");
+    let mut child=Command::new(env!("CARGO_BIN_EXE_bina")).arg("app-session").arg(&app).arg(&store)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"init\ncache-ready\nstock tea\ncache-ready\nstock tea\nreserve tea req-a\ncache-ready\nstock tea\nreserve-scan tea req-b\ncache-ready\nstock tea\ncache-ready\nreserve tea req-d\nreserve cup req-c\nstock cup\norders\nquit\n").unwrap();
+    let out=child.wait_with_output().unwrap();
+    assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));
+    let actual=String::from_utf8(out.stdout).unwrap();
+    assert_eq!(actual.lines().collect::<Vec<_>>(),vec![
+        r#"{"result":"initialized"}"#,r#"{"cache":-1}"#,r#"{"stock":2}"#,r#"{"cache":28}"#,
+        r#"{"stock":2}"#,r#"{"result":"created"}"#,r#"{"cache":28}"#,r#"{"stock":1}"#,
+        r#"{"result":"created"}"#,r#"{"cache":-1}"#,r#"{"stock":0}"#,r#"{"cache":28}"#,
+        r#"{"result":"sold-out"}"#,r#"{"result":"created"}"#,r#"{"stock":0}"#,r#"{"orders":3}"#]);
+    // Restart: the graph persists; the volatile index must not.
+    let mut child=Command::new(env!("CARGO_BIN_EXE_bina")).arg("app-session").arg(&app).arg(&store)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"cache-ready\nstock cup\nstock tea\norders\nquit\n").unwrap();
+    let out=child.wait_with_output().unwrap();
+    assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8(out.stdout).unwrap().lines().collect::<Vec<_>>(),
+       vec![r#"{"cache":-1}"#,r#"{"stock":0}"#,r#"{"stock":0}"#,r#"{"orders":3}"#]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn live_source_change_discards_previous_cache_before_new_definition_executes() {
+    use std::{io::{BufRead,BufReader,Write},process::Stdio};
+    let root=std::env::temp_dir().join(format!("bina-mall-reload-{}",std::process::id()));
+    let _=std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let examples=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/order-system");
+    for name in ["reference-mall-stock-session.bina","reference-mall-reserve-session.bina","reference-mall-orders.bina"] {
+        std::fs::copy(examples.join(name),root.join(name)).unwrap();
+    }
+    let mut declaration=std::fs::read_to_string(examples.join("mall-session.bapp")).unwrap();
+    declaration.push_str("op cache-ready ready.bina - - stock:r,orders:r - 0 cache\n");
+    let app=root.join("mall.bapp");
+    std::fs::write(&app,declaration).unwrap();
+    let probe=root.join("ready.bina");
+    std::fs::write(&probe,"import cache.size()->Int; fn main()->Int {cache.size()}").unwrap();
+    let mut child=Command::new(env!("CARGO_BIN_EXE_bina")).arg("app-session").arg(&app).arg(root.join("store"))
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut input=child.stdin.take().unwrap();
+    let mut output=BufReader::new(child.stdout.take().unwrap());
+    let mut invoke=|command:&str,expected:&str|{
+        writeln!(input,"{command}").unwrap();input.flush().unwrap();
+        let mut line=String::new();output.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(),expected);
+    };
+    invoke("init",r#"{"result":"initialized"}"#);
+    invoke("stock tea",r#"{"stock":2}"#);
+    invoke("cache-ready",r#"{"cache":28}"#);
+    // This is a genuine new checked program, not a process restart.
+    std::fs::write(&probe,"import cache.size()->Int; fn main()->Int {cache.size()+100}").unwrap();
+    invoke("cache-ready",r#"{"cache":99}"#);
+    invoke("stock tea",r#"{"stock":2}"#);
+    invoke("cache-ready",r#"{"cache":128}"#);
+    drop(invoke);
+    writeln!(input,"quit").unwrap();drop(input);
+    let out=child.wait_with_output().unwrap();
+    assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));
+    std::fs::remove_dir_all(root).unwrap();
+}

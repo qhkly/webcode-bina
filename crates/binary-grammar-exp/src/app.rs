@@ -1,6 +1,8 @@
 //! Small local application declaration adapter. The existing graph is the only
 //! persisted schema/data representation; this is a checked bootstrap and grant
 //! configuration, not a second ORM or an authorization service.
+use crate::reference_io::SessionMemory;
+use crate::typed_reference_io::run_typed_collection_impl;
 use crate::{
     compiler::{self, Ty, Val},
     grammar::{FactSpec, World},
@@ -357,6 +359,18 @@ impl App {
         operation: &str,
         args: &[String],
     ) -> R<String> {
+        self.execute_inner(store, root, operation, args, None, None)
+    }
+
+    fn execute_inner(
+        &self,
+        store: &mut Store,
+        root: &Path,
+        operation: &str,
+        args: &[String],
+        mut session: Option<&mut SessionMemory>,
+        program_override: Option<&compiler::Program>,
+    ) -> R<String> {
         Self::id(store, &self.fingerprint)
             .map_err(|_| "store is not bound to this app declaration")?;
         let op = self
@@ -401,24 +415,33 @@ impl App {
         if file.parent() != Some(root.as_path()) {
             return Err("app source outside declaration directory".into());
         }
-        let source = read_bounded(&file, compiler::MAX_SOURCE_BYTES)?;
-        let file_label = file.to_string_lossy();
-        let program =
-            compiler::check_host_source(&source, &file_label).map_err(|diag| match diag.span {
-                Some(span) => format!(
-                    "{file_label}:{}:{}: {}: {}",
-                    span.start_line, span.start_column, diag.phase, diag.message
-                ),
-                None => format!(
-                    "{file_label}: {}: {} (source span unavailable)",
-                    diag.phase, diag.message
-                ),
-            })?;
+        let owned;
+        let program=match program_override{
+            Some(program)=>program,
+            None=>{
+                let source=read_bounded(&file,compiler::MAX_SOURCE_BYTES)?;
+                owned=checked_app_program(&source,&file.to_string_lossy())?;
+                &owned
+            }
+        };
         if program.ty() != Ty::Int {
             return Err("app operation must return Int".into());
         }
         let revision = store.commits();
-        let value = if let Some(root) = &op.create {
+        let value = if let Some(memory)=session.as_deref_mut() {
+            let create=if let Some(root)=&op.create {
+                Some(CreateGrant{root: Self::id(store,root)?, class: Self::id(store,&self.collections[root].class)?})
+            } else {None};
+            let use_cache=program.imports().iter().any(|i|i.alias=="cache");
+            if use_cache {memory.use_domain(scopes.iter().map(|s|(s.root,s.class)).collect());}
+            let result=run_typed_collection_impl(&program,store,revision,vocabulary,&extra,&scopes,create,
+                16384,4096,op.writes,if use_cache {Some(&mut *memory)} else {None})
+                .map_err(|message|format!("app {operation}: {message}"))?;
+            // A graph-writing operation outside the cache-aware code path
+            // invalidates every derived cell before another operation can read it.
+            if !use_cache && result.commit.is_some(){memory.clear();}
+            result.value
+        } else if let Some(root) = &op.create {
             let create = CreateGrant {
                 root: Self::id(store, root)?,
                 class: Self::id(store, &self.collections[root].class)?,
@@ -449,6 +472,13 @@ impl App {
         })
     }
 }
+fn checked_app_program(source:&str,file_label:&str)->R<compiler::Program>{
+    compiler::check_host_source(source,file_label).map_err(|diag|match diag.span{
+        Some(span)=>format!("{file_label}:{}:{}: {}: {}",span.start_line,span.start_column,diag.phase,diag.message),
+        None=>format!("{file_label}: {}: {} (source span unavailable)",diag.phase,diag.message),
+    })
+}
+
 pub fn run_cli(declaration: &Path, dir: &Path, operation: &str, args: &[String]) -> R<String> {
     let app = App::parse(&read_bounded(declaration, MAX_DECLARATION)?)?;
     let mut store = Store::open(dir).map_err(|e| e.to_string())?;
@@ -468,4 +498,65 @@ pub fn run_cli(declaration: &Path, dir: &Path, operation: &str, args: &[String])
         operation,
         args,
     )
+}
+
+/// One exclusive store session with bounded commands. Source changes discard
+/// derived memory before any new operation; persistent graph is authoritative.
+pub fn run_session(declaration: &Path, dir: &Path, input: impl std::io::Read, mut output: impl std::io::Write) -> R<()> {
+    use std::io::{BufRead, BufReader};
+    let app=App::parse(&read_bounded(declaration,MAX_DECLARATION)?)?;
+    let root=declaration.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or_else(||Path::new(".")).canonicalize().map_err(|e|e.to_string())?;
+    let bundle=||->R<(Vec<u8>,BTreeMap<String,String>)>{
+        let mut digest=Sha256::new();
+        let mut sources=BTreeMap::new();
+        for (name,op) in &app.operations {
+            let path=root.join(&op.source).canonicalize().map_err(|e|e.to_string())?;
+            if path.parent()!=Some(root.as_path()){return Err("app source outside declaration directory".into());}
+            let text=read_bounded(&path,compiler::MAX_SOURCE_BYTES)?;
+            digest.update((text.len() as u64).to_le_bytes());
+            digest.update(text.as_bytes());
+            sources.insert(name.clone(),text);
+        }
+        Ok((digest.finalize().to_vec(),sources))
+    };
+    let mut last=bundle()?.0;
+    let mut programs:BTreeMap<String,compiler::Program>=BTreeMap::new();
+    let mut store=Store::open(dir).map_err(|e|e.to_string())?;
+    let mut memory=SessionMemory::default();
+    let mut source=BufReader::new(input.take(131_073));
+    let mut total=0usize;
+    for _ in 0..1024{
+        let mut line=String::new();
+        let n=source.read_line(&mut line).map_err(|e|e.to_string())?;
+        if n==0{return Ok(());}
+        total+=n;
+        if total>131_072 || n>4096{return Err("app session input budget".into());}
+        let words:Vec<_>=line.split_whitespace().map(str::to_owned).collect();
+        let Some((operation,args))=words.split_first() else{continue;};
+        if operation=="quit" {
+            if !args.is_empty(){return Err("quit takes no inputs".into());}
+            return Ok(());
+        }
+        let (now,sources)=bundle()?;
+        if now!=last {memory.clear(); programs.clear(); last=now;}
+        let result=if operation=="init" {
+            if !args.is_empty(){return Err("init takes no inputs".into());}
+            memory.clear();
+            app.initialize(&mut store).map(|_|r#"{"result":"initialized"}"#.to_owned())
+        } else {
+            if !programs.contains_key(operation){
+                let op=app.operations.get(operation).ok_or("unknown app operation")?;
+                let text=sources.get(operation).ok_or("missing app source")?;
+                let p=checked_app_program(text,&root.join(&op.source).to_string_lossy())?;
+                programs.insert(operation.to_owned(),p);
+            }
+            app.execute_inner(&mut store,&root,operation,args,Some(&mut memory),programs.get(operation))
+        };
+        match result{
+            Ok(result)=>writeln!(output,"{result}").map_err(|e|e.to_string())?,
+            Err(e)=>{memory.clear();return Err(e);}
+        }
+        output.flush().map_err(|e|e.to_string())?;
+    }
+    Err("app session command budget".into())
 }

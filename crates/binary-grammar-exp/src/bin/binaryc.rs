@@ -71,6 +71,11 @@ fn cli() -> R<()> {
         println!("{}",binary_grammar_exp::collections::run_source(&source,&a[1])?);
         return Ok(());
     }
+    if a[0] == "app-session" {
+        let [_, declaration, dir] = a.as_slice() else {return Err("usage: bina app-session <declaration.bapp> <store-dir>".into());};
+        binary_grammar_exp::app::run_session(Path::new(declaration),Path::new(dir),std::io::stdin().lock(),std::io::stdout().lock())?;
+        return Ok(());
+    }
     if a[0] == "app" {
         let [_, declaration, dir, operation, args @ ..] = a.as_slice() else {
             return Err("usage: bina app <declaration.bapp> <store-dir> <operation> [inputs]".into());

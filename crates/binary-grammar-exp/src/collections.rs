@@ -775,3 +775,6 @@ mod tests {
         assert_eq!(h.elements, MAX_ELEMENTS);
     }
 }
+
+#[cfg(test)]
+mod hash_bench;

@@ -8,6 +8,8 @@ Bina aims to remove memory-address pointers from the language's conceptual model
 
 [中文说明](README.zh-CN.md) · [Design rationale](docs/DESIGN.md) · [Roadmap](ROADMAP.md) · [Language reference](docs/LANGUAGE.md) · [Contributing](CONTRIBUTING.md)
 
+> **Start here: [From A+B to a binary network — twenty questions with Beibei](docs/BINA-QA.md).** A ninth-grade competitive programmer's honest questions about Bina, and how they helped shape its development. [中文问答](docs/BINA-QA.zh-CN.md)
+
 **First public preview: December 13, 2026 — v0.1.0-alpha.1**
 
 Bina (suggested pronunciation: BEE-nuh) takes its name from binary relationships. The goal is to represent data, program logic, types, references and context in a common graph of nodes and unlabeled directed links, instead of treating textual source as the only source of truth.

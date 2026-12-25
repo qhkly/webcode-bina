@@ -1,6 +1,8 @@
-//! Explicit opt-in AOT shadow verification. It never supplies application
-//! results, never receives a graph handle or mutable cache, and cannot commit.
-//! A child replays only already-authorized integer cache.read observations.
+//! Explicit opt-in AOT diagnostics and checked read-only hot execution.
+//! Shadow mode replays already-authorized integer reads and never supplies
+//! application results. Hot mode uses actual compiled results only after
+//! verification on a stable committed, scoped cache generation and arguments.
+//! Neither child receives graph handles or mutable cache, nor can it commit.
 use super::ir::{Executable,Expr,HostImports,Op,Ty,Val};
 use binary_core::NodeId;
 use std::{collections::BTreeMap,fs,io::Read,path::PathBuf,process::{Command,Stdio},sync::{Arc,atomic::{AtomicUsize,Ordering}},time::{Duration,Instant,SystemTime,UNIX_EPOCH}};

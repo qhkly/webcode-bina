@@ -1,4 +1,4 @@
-"""Real persistent mall, single and six-product batch; native-hot is opt-in."""
+"""Real persistent mall single/batch/total/max queries; native-hot is opt-in."""
 from pathlib import Path
 import tempfile, subprocess, shutil, time, sys, statistics, hashlib
 examples=Path(__file__).resolve().parent.parent/"examples/order-system"

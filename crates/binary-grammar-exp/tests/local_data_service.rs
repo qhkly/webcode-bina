@@ -1541,6 +1541,7 @@ fn dynamic_native_key_wire_lost_reply_and_exact_atomic_recovery() {
         DBATCH.to_uppercase(),
         "123".into(),
         format!("0x{DBATCH}"),
+        "text%3Ae88cb6".into(),
         "f".repeat(33),
         "a".repeat(81),
     ] {
@@ -1891,4 +1892,124 @@ fn dynamic_pilot_requires_explicit_marker_and_unmanaged_intact_domain() {
         "value domain type or scope denied",
     );
     assert_eq!(dshape(&f), corrupt);
+}
+
+// A real, local dynamic catalog is populated through Bina, then served only
+// through explicitly marked, exact-text read contracts. No alternate schema.
+fn text_read_fixture() -> Fixture {
+    let mut f=Fixture::new();
+    let base=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/dynamic-text");
+    for source in ["add.bina","search.bina","same.bina","length.bina"] {
+        fs::copy(base.join(source),f.root.join(source)).unwrap();
+    }
+    f.app=f.root.join("text-catalog.bapp");
+    let mut declaration=fs::read_to_string(base.join("catalog.bapp")).unwrap();
+    declaration.push_str("\ninterface text-catalog\ninterface-version public-search 1\ninterface-text-read public-search\ninterface-version private-search 1\ninterface-text-read private-search\n");
+    // An unrelated local-only Key128 domain may inhabit this same graph.
+    declaration.push_str("class LocalRequest\nclass LocalBuyer\nobjects LocalBuyer buyer\nvalue-domain local-requests LocalRequest buyer\n");
+    fs::write(&f.app,declaration).unwrap();
+    assert_eq!(ok(f.cli(&["init"])),r#"{"result":"initialized"}"#);
+    assert_eq!(ok(f.cli(&["public-add","text:e88cb6","tea"])),r#"{"result":"added"}"#);
+    assert_eq!(ok(f.cli(&["private-add","text:e88cb6","cup"])),r#"{"result":"added"}"#);
+    assert_eq!(ok(f.cli(&["private-add","text:736563726574","cup"])),r#"{"result":"added"}"#);
+    assert_eq!(ok(f.cli(&["public-add","text:f09f8db5","cup"])),r#"{"result":"added"}"#);
+    f
+}
+
+#[test]
+fn text_read_native_contract_uses_exact_graph_scope_and_survives_restart() {
+    let f=text_read_fixture();let token=ephemeral_token();let before=dshape(&f);
+    let (w,addr)=http_start_ops(&f,&token,&["public-search"]);
+    let (status,desc)=describe(&addr,&token);assert_eq!(status,200);assert!(desc.contains("\"encoding\":\"text15-utf8-lower-hex\""),"{desc}");
+    assert!(desc.contains("\"value_domain\":\""));assert!(!desc.contains("private-search")&&!desc.contains("public-add")&&!desc.contains("public-words")&&!desc.contains("local-requests"));
+    let version=method_version(&desc,"public-search");let domain=desc.split_once("\"value_domain\":\"").unwrap().1.split('"').next().unwrap().to_owned();assert_eq!(domain.len(),64);
+    // An independent generic client consumes the actual graph-derived
+    // description before choosing how to encode a Unicode keyword.
+    let client=Command::new("python3").arg("-c").arg(r#"
+import json, os, sys, urllib.request, urllib.parse
+root='http://'+sys.argv[1]
+headers={'Authorization':'Bearer '+os.environ['BINA_TEST_TOKEN']}
+with urllib.request.urlopen(urllib.request.Request(root+'/v1/interface',headers=headers),timeout=3) as r:
+    description=json.load(r)
+m=description['methods'][0]
+assert m['method']=='public-search' and m['params'][0]['encoding']=='text15-utf8-lower-hex'
+assert len(m['params'][0]['value_domain'])==64
+for keyword, expected in [('茶',1), ('🍵',2), ('never declared',0)]:
+    arg='text:'+keyword.encode('utf-8').hex()
+    body=urllib.parse.urlencode([('service',description['service']),('operation',m['method']),('version',m['version']),('arg',arg)]).encode()
+    with urllib.request.urlopen(urllib.request.Request(root+'/v1/call',data=body,headers={**headers,'Content-Type':'application/x-www-form-urlencoded'}),timeout=3) as r:
+        assert json.load(r)=={'matches':expected}
+"#).arg(&addr).env("BINA_TEST_TOKEN",&token).output().unwrap();
+    assert!(client.status.success(),"{}",String::from_utf8_lossy(&client.stderr));
+    let query=|args:&str|call(&addr,&token,"text-catalog","public-search",&version,args);
+    assert_eq!(query("&arg=text%3Ae88cb6"),(200,r#"{"matches":1}"#.into()));
+    assert_eq!(query("&arg=text%3Af09f8db5"),(200,r#"{"matches":2}"#.into()));
+    assert_eq!(query("&arg=text%3A736563726574"),(200,r#"{"matches":0}"#.into()));
+    assert_eq!(query("&arg=text%3A756e6b6e6f776e"),(200,r#"{"matches":0}"#.into()));
+    for arg in ["&arg=text%3AE88CB6","&arg=text%3A","&arg=text%3Aff","&arg=text%3A00","&arg=text%3A31323334353637383930313233343536","&arg=00000000000000000000000000000001","&arg=text%3Ae88cb6&arg=text%3Ae88cb6","&arg=text%3Ae88cb6&value_domain=other"] {assert_eq!(query(arg).0,400,"{arg}");}
+    assert_eq!(call(&addr,&token,"text-catalog","public-search",&"0".repeat(64),"&arg=text%3Ae88cb6").0,409);
+    assert_eq!(call(&addr,&token,"text-catalog","private-search",&version,"&arg=text%3Ae88cb6").0,403);
+    assert_eq!(call(&addr,&token,"text-catalog","public-add",&version,"&arg=text%3Ae88cb6&arg=cup").0,403);
+    assert_eq!(describe(&addr,&"0".repeat(64)).0,401);
+    assert_eq!(http(&addr,Some(&token),Some("operation=public-search&arg=tea")).0,409);
+    assert_eq!(http(&addr,Some(&token),Some("operation=public-search&arg=text%3Ae88cb6")).0,400);
+    drop(w);assert_eq!(dshape(&f),before);
+    // A later independently selected private method sees its own identity;
+    // the public method/version cannot address that value domain.
+    let (w,addr)=http_start_ops(&f,&token,&["private-search"]);let private_desc=describe(&addr,&token).1;
+    let private_version=method_version(&private_desc,"private-search");let private_domain=private_desc.split_once("\"value_domain\":\"").unwrap().1.split('"').next().unwrap();
+    assert_ne!(domain,private_domain);assert_ne!(version,private_version);assert!(!private_desc.contains("public-search"));
+    assert_eq!(call(&addr,&token,"text-catalog","private-search",&private_version,"&arg=text%3Ae88cb6"),(200,r#"{"matches":2}"#.into()));
+    assert_eq!(call(&addr,&token,"text-catalog","private-search",&version,"&arg=text%3Ae88cb6").0,409);
+    drop(w);assert_eq!(dshape(&f),before);
+    let (w,addr)=http_start_ops(&f,&token,&["public-search"]);assert_eq!(describe(&addr,&token).1,desc);assert_eq!(call(&addr,&token,"text-catalog","public-search",&version,"&arg=text%3Ae88cb6").0,200);drop(w);
+    assert_eq!(dshape(&f),before);
+    // Even edited executable source cannot smuggle a value insertion through
+    // the zero-quota declaration. Unknown input remains unknown after failure.
+    let source=f.root.join("search.bina");let original=fs::read_to_string(&source).unwrap();
+    fs::write(&source,"import keys.input(index:Int)->Bytes;\nimport keys.intern(value:Bytes)->Ref;\nfn main()->Int {let key:Bytes=keys.input(1);let forged:Ref=keys.intern(key);1}\n").unwrap();
+    reject(f.cli(&["public-search","text:666f72676564"]),"intern");
+    let (w,addr)=http_start_ops(&f,&token,&["public-search"]);
+    assert_eq!(call(&addr,&token,"text-catalog","public-search",&version,"&arg=text%3A666f72676564").0,400);drop(w);
+    fs::write(&source,original).unwrap();assert_eq!(dshape(&f),before);
+    assert_eq!(ok(f.cli(&["public-search","text:666f72676564"])),r#"{"matches":0}"#);
+    // Publication cannot reintroduce hidden methods; a legitimate managed
+    // publication on this same store retains the public version and revokes it.
+    assert!(publication(&f,Some(0),&["public-search"]).status.success());let published=dshape(&f);
+    let (w,addr)=http_start_ops(&f,&token,&["public-search","private-search"]);
+    let d=describe(&addr,&token).1;assert_eq!(method_version(&d,"public-search"),version);assert!(!d.contains("private-search"));drop(w);assert_eq!(dshape(&f),published);
+    assert!(publication(&f,Some(1),&[]).status.success());let revoked=dshape(&f);
+    let (w,addr)=http_start_ops(&f,&token,&["public-search"]);assert_eq!(call(&addr,&token,"text-catalog","public-search",&version,"&arg=text%3Ae88cb6").0,403);drop(w);assert_eq!(dshape(&f),revoked);
+    let audit=fs::read_to_string(f.root.join("http-audit")).unwrap();assert!(!audit.contains(&token)&&!audit.contains("e88cb6")&&!audit.contains("736563726574"));
+}
+
+#[test]
+fn text_read_interface_does_not_upgrade_local_writers_or_unversioned_transports() {
+    let f=text_read_fixture();let before=dshape(&f);
+    rejected_start(&f,"app-serve-http-local",&["public-add"],None,"read-only operations");
+    rejected_start(&f,"app-serve-http-local",&["public-same"],None,"read-only operations");
+    reject(Command::new(env!("CARGO_BIN_EXE_bina")).arg("app-serve-local").arg(&f.app).arg(&f.store).arg(&f.socket).arg("public-search").output().unwrap(),"local application only");
+    rejected_start(&f,"app-serve-http-command-pilot",&["public-add","public-search"],Some(&ephemeral_token()),"local application only");
+    assert!(!publication(&f,Some(0),&["public-add"]).status.success());assert!(!publication(&f,Some(0),&["public-same"]).status.success());
+    assert_eq!(dshape(&f),before);
+    let original=fs::read_to_string(&f.app).unwrap();
+    for (text,reason) in [
+        (original.replace("interface-text-read public-search\n","").replace("interface-text-read private-search\n",""),"text domains are local only"),
+        (original.replace("interface-version public-search 1\n",""),"explicit version"),
+        (original.replace("interface-text-read public-search","interface-text-read public-add"),"explicit version"),
+        (original.replace("interface-text-read public-search","interface-text-read public-add\ninterface-version public-add 1"),"zero write authority"),
+        (original.replace("value-use public-search public-words 0 -","value-query public-search public-words"),"exact text domain"),
+        (format!("{original}\ninterface-command public-add {}\n","0".repeat(64)),"without a command"),
+    ] {fs::write(&f.app,text).unwrap();reject(f.cli(&["init"]),reason);}
+    fs::write(&f.app,original).unwrap();assert_eq!(dshape(&f),before);
+}
+
+#[test]
+fn text_read_graph_encoding_and_domain_authority_must_be_intact() {
+    for label in ["biface-encoding-text15-utf8-lower-hex","bval-members-public-words"] {
+        let f=text_read_fixture();let token=ephemeral_token();let (w,addr)=http_start_ops(&f,&token,&["public-search"]);let version=method_version(&describe(&addr,&token).1,"public-search");drop(w);
+        let mut store=binary_storage::Store::open(&f.store).unwrap();let target=store.symbols().resolve(label).unwrap();let owner=store.symbols().resolve(&if label.starts_with("biface") {format!("biface-param-{version}-0")} else {"public-words".to_owned()}).unwrap();
+        let mut delta=store.builder();delta.disconnect(owner,target);store.commit(&delta.build()).unwrap();drop(store);let corrupt=dshape(&f);
+        rejected_start(&f,"app-serve-http-local",&["public-search"],None,if label.starts_with("biface"){"interface graph shape mismatch"}else{"domain"});assert_eq!(dshape(&f),corrupt);
+    }
 }

@@ -16,16 +16,21 @@ struct CommandPilot {
 }
 impl ReadService {
     pub(super) fn open(declaration: &Path, dir: &Path, operations: &[String]) -> R<Self> {
-        Self::open_inner(declaration, dir, operations, false)
+        Self::open_inner(declaration, dir, operations, false, false)
+    }
+    pub(super) fn open_http(declaration: &Path, dir: &Path, operations: &[String]) -> R<Self> {
+        Self::open_inner(declaration, dir, operations, false, true)
     }
     fn open_inner(
         declaration: &Path,
         dir: &Path,
         operations: &[String],
         command_pilot: bool,
+        text_http: bool,
     ) -> R<Self> {
         let app = App::parse(&read_bounded(declaration, MAX_DECLARATION)?)?;
-        if !app.value_domains.is_empty()
+        let text_read = text_http && !command_pilot && !app.interface_text_reads.is_empty();
+        if !app.value_domains.is_empty() && !text_read
             && (!command_pilot || app.interface_command.is_none() || app.interface.is_none())
         {
             return Err(
@@ -38,7 +43,7 @@ impl ReadService {
         }
         let mut allowed = BTreeSet::new();
         for name in operations {
-            if ["status", "init", "quit"].contains(&name.as_str())
+            if (text_read && !app.interface_text_reads.contains(name)) || ["status", "init", "quit"].contains(&name.as_str())
                 || !app.operations.get(name).is_some_and(|op| {
                     op.create.is_none() && op.writes == 0 && op.scopes.iter().all(|(_, w)| !*w)
                 })
@@ -63,6 +68,10 @@ impl ReadService {
         if app.interface.is_some() {
             for method in &allowed {
                 app.checked_public_method(&store, method)?;
+                if text_read {
+                    let usage=app.value_uses.get(method).ok_or("missing text read grant")?;
+                    crate::value_domain::ValueOverlay::prepare(&store, app.resolve_value_grant(&store, usage)?)?;
+                }
             }
         }
         Ok(Self {
@@ -82,7 +91,7 @@ impl ReadService {
         command: &str,
         reads: &[String],
     ) -> R<Self> {
-        let mut service = Self::open_inner(declaration, dir, reads, true)?;
+        let mut service = Self::open_inner(declaration, dir, reads, true, false)?;
         if service.publication_epoch.is_some() {
             return Err("command pilot disabled for managed publication".into());
         }
@@ -146,6 +155,7 @@ impl ReadService {
     pub(super) fn len(&self) -> usize {
         self.allowed.len()
     }
+    pub(super) fn allows_text_wire(&self) -> bool { !self.app.interface_text_reads.is_empty() }
     pub(super) fn has_interface(&self) -> bool {
         self.app.interface.is_some()
     }

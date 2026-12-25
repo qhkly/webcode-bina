@@ -51,7 +51,7 @@ fn read_more(s: &mut TcpStream, start: Instant, buf: &mut Vec<u8>, max: usize) -
     buf.extend_from_slice(&bytes[..n]);
     Ok(())
 }
-fn parse(s: &mut TcpStream, host: &str, token: &[u8], started: Instant) -> HttpResult<Request> {
+fn parse(s: &mut TcpStream, host: &str, token: &[u8], started: Instant, text_read: bool) -> HttpResult<Request> {
     let start = Instant::now();
     let mut raw = Vec::new();
     let end = loop {
@@ -147,7 +147,13 @@ fn parse(s: &mut TcpStream, host: &str, token: &[u8], started: Instant) -> HttpR
     let mut version = None;
     let mut args = Vec::new();
     for (key, value) in form_urlencoded::parse(&raw[end..]) {
-        let value = super::name(&value).map_err(|_| invalid())?;
+        // Only explicitly marked read interfaces accept the exact local text
+        // wire format, and only in version-bound argument positions. Existing
+        // ordinary/Key128 parsing keeps the original name whitelist.
+        let value = if text_read && route == 3 && key == "arg" && value.starts_with("text:") {
+            crate::value_domain::ValueEncoding::Text15.parse_input(&value).map_err(|_|invalid())?;
+            value.into_owned()
+        } else { super::name(&value).map_err(|_| invalid())? };
         match key.as_ref() {
             "operation" if op.is_none() => op = Some(value),
             "arg" if args.len() < 64 => args.push(value),
@@ -240,7 +246,7 @@ fn serve_inner(
     }
     let mut service = match pilot {
         Some(command) => ReadService::open_pilot(declaration, store, command, operations)?,
-        None => ReadService::open(declaration, store, operations)?,
+        None => ReadService::open_http(declaration, store, operations)?,
     };
     let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
         .map_err(|e| format!("loopback listen: {e}"))?;
@@ -256,7 +262,7 @@ fn serve_inner(
     );
     for peer in listener.incoming() {
         let mut s = peer.map_err(|_| "accept failed")?;
-        match parse(&mut s, &host, token.as_bytes(), started) {
+        match parse(&mut s, &host, token.as_bytes(), started, service.allows_text_wire()) {
             Err(e) => {
                 audit("unverified", "rejected", e.1);
                 reject(&mut s, e);
@@ -337,7 +343,8 @@ mod tests {
                 &mut server,
                 &address.to_string(),
                 test_token.as_bytes(),
-                Instant::now() - TOKEN_LIFETIME
+                Instant::now() - TOKEN_LIFETIME,
+                false,
             ),
             Err(Rejection(401, "unauthenticated"))
         ));

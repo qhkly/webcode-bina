@@ -17,6 +17,9 @@ struct CommandPilot {
 impl ReadService {
     pub(super) fn open(declaration: &Path, dir: &Path, operations: &[String]) -> R<Self> {
         let app = App::parse(&read_bounded(declaration, MAX_DECLARATION)?)?;
+        if !app.value_domains.is_empty() {
+            return Err("value-domain pilot is local application only".into());
+        }
         if operations.is_empty() || operations.len() > 64 {
             return Err("read operation allowlist required (1..64)".into());
         }

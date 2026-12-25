@@ -8,7 +8,8 @@ mod read_service;
 mod interface;
 pub mod publication;
 use crate::reference_io::SessionMemory;
-use crate::typed_reference_io::{run_typed_collection_impl,AuthorityCache};
+use crate::typed_reference_io::{run_typed_collection_impl,run_typed_collection_with_values,AuthorityCache};
+use crate::value_domain::{ValueBinding,ValueGrant,Key128,install_layout};
 use crate::{
     compiler::{self, Ty, Val},
     grammar::{FactSpec, World},
@@ -68,11 +69,18 @@ struct ArtifactBinding{
 #[derive(Clone)]
 struct ArtifactIdentity{receipt_anchor:NodeId,key:String,dependency_hash:Vec<u8>}
 #[derive(Debug)]
+struct ValueDomainDecl{kind:String,scope:String}
+#[derive(Debug)]
+struct ValueUseDecl{domain:String,quota:usize,fields:BTreeSet<String>}
+fn value_members(root:&str)->String{format!("bval-members-{root}")}
+#[derive(Debug)]
 pub struct App {
     fingerprint: String,
     interface:Option<String>,
     interface_versions:BTreeMap<String,String>,
     interface_command:Option<(String,String)>,
+    value_domains:BTreeMap<String,ValueDomainDecl>,
+    value_uses:BTreeMap<String,ValueUseDecl>,
     classes: BTreeMap<String, Fields>,
     objects: BTreeMap<String, Object>,
     collections: BTreeMap<String, Collection>,
@@ -156,6 +164,8 @@ impl App {
             interface:None,
             interface_versions:BTreeMap::new(),
             interface_command:None,
+            value_domains:BTreeMap::new(),
+            value_uses:BTreeMap::new(),
             classes: BTreeMap::new(),
             objects: BTreeMap::new(),
             collections: BTreeMap::new(),
@@ -181,6 +191,14 @@ impl App {
                         }
                         app.interface_command=Some((name(operation)?,digest.to_string()));
                         Ok(())
+                    },
+                    ["value-domain",root,kind,scope] => put(&mut app.value_domains,name(root)?,ValueDomainDecl{kind:name(kind)?,scope:name(scope)?}),
+                    ["value-use",operation,domain,quota,targets] => {
+                        let quota=quota.parse::<usize>().map_err(|_|"invalid value quota")?;
+                        let listed=list(targets)?;
+                        let fields=listed.iter().cloned().collect::<BTreeSet<_>>();
+                        if fields.len()!=listed.len()||quota>4{return Err("invalid value quota or duplicate field".into());}
+                        put(&mut app.value_uses,name(operation)?,ValueUseDecl{domain:name(domain)?,quota,fields})
                     },
                     ["class", label, rest @ ..] => {
                         put(&mut app.classes, name(label)?, fields(rest, ':')?)
@@ -322,9 +340,55 @@ impl App {
                 }
             }
         }
+        let value_kinds=self.value_domains.values().map(|d|d.kind.as_str()).collect::<BTreeSet<_>>();
+        // First bridge is local application execution only; the existing
+        // published/native contracts must not silently acquire a new wire type.
+        if !self.value_domains.is_empty()&&(self.interface.is_some()||!self.artifacts.is_empty()){
+            return Err("value-domain pilot is local application only".into());
+        }
+        for (root,d) in &self.value_domains {
+            unique(root)?;
+            unique(&value_members(root))?;
+            if !self.classes.get(&d.kind).is_some_and(|fields|fields.is_empty())||
+                !self.objects.contains_key(&d.scope)||
+                self.objects.values().any(|o|o.class==d.kind)||
+                self.collections.values().any(|c|c.class==d.kind){
+                return Err("value domain requires empty nominal kind, fixed scope and no ordinary objects or collection".into());
+            }
+        }
+        for (operation,u) in &self.value_uses {
+            let op=self.operations.get(operation).ok_or("unknown value operation")?;
+            let domain=self.value_domains.get(&u.domain).ok_or("unknown value domain")?;
+            let dynamic=op.args.iter().filter(|c|value_kinds.contains(c.as_str())).collect::<Vec<_>>();
+            if dynamic.is_empty()||dynamic.len()>4||dynamic.iter().any(|c|c.as_str()!=domain.kind)||
+                op.writes+op.create_limit+u.quota>MAX_APP_EFFECTS {
+                return Err("invalid value input or root effect budget".into());
+            }
+            if u.quota==0 {
+                if !u.fields.is_empty()||op.create.is_some()||op.writes>0||op.scopes.iter().any(|(_,w)|*w){
+                    return Err("read-only value use must not write".into());
+                }
+            }else{
+                let create=op.create.as_ref().and_then(|root|self.collections.get(root)).ok_or("value write requires explicit durable constructor")?;
+                let class=self.classes.get(&create.class).ok_or("unknown value constructor class")?;
+                let targets=class.iter().filter(|(_,ty)|value_kinds.contains(ty.as_str())).map(|(f,_)|f.clone()).collect::<BTreeSet<_>>();
+                if targets.is_empty()||targets!=u.fields||u.fields.iter().any(|f|class.get(f)!=Some(&domain.kind)){
+                    return Err("value use must name exactly the constructor key fields of its domain".into());
+                }
+            }
+        }
         for (label, op) in &self.operations {
             if label == "init" {
                 return Err("reserved operation init".into());
+            }
+            if op.args.iter().any(|c|value_kinds.contains(c.as_str()))&&!self.value_uses.contains_key(label){
+                return Err("dynamic input requires explicit value use".into());
+            }
+            if op.scopes.iter().any(|(root,w)|*w&&self.collections.get(root).and_then(|c|self.classes.get(&c.class)).is_some_and(|fields|fields.values().any(|t|value_kinds.contains(t.as_str())))){
+                return Err("value identity fields cannot be granted ordinary writes".into());
+            }
+            if op.create.as_ref().and_then(|r|self.collections.get(r)).and_then(|c|self.classes.get(&c.class)).is_some_and(|fields|fields.values().any(|t|value_kinds.contains(t.as_str())))&&!self.value_uses.contains_key(label){
+                return Err("value constructor fields require explicit value use".into());
             }
             if op.args.iter().any(|a| !self.classes.contains_key(a)) {
                 return Err("unknown input class".into());
@@ -409,6 +473,17 @@ impl App {
                 world.graph.connect(r, m).map_err(|e| e.to_string())?;
             }
         }
+        let mut layouts=BTreeSet::new();
+        for (name,d) in &self.value_domains{
+            let kind=world.intern(&d.kind);
+            let scope=world.intern(&d.scope);
+            let root=world.intern(name);
+            let members=world.intern(&value_members(name));
+            if layouts.insert(kind){install_layout(&mut world.graph,kind)?;}
+            for child in [kind,scope,members]{
+                world.graph.connect(root,child).map_err(|e|e.to_string())?;
+            }
+        }
         self.install_interface(&mut world)?;
         // The graph facts and membership edges share one installation commit.
         persist::install(store, &world).map_err(|e| e.to_string())
@@ -479,7 +554,14 @@ impl App {
             return Err("wrong app input count".into());
         }
         let mut extra = Vec::new();
+        let use_values=self.value_uses.get(operation);
+        let domain=use_values.map(|v|&self.value_domains[&v.domain]);
+        let mut key_inputs=Vec::new();
         for (arg, class) in args.iter().zip(&op.args) {
+            if domain.is_some_and(|d|d.kind==*class){
+                key_inputs.push(Key128::parse(arg)?);
+                continue;
+            }
             if self.objects.get(arg).map(|o| &o.class) != Some(class) {
                 return Err("wrong or unknown app input type".into());
             }
@@ -526,7 +608,17 @@ impl App {
             return Err("app operation must return Int".into());
         }
         let revision = store.commits();
-        let value = if let Some(banks)=session.as_deref_mut() {
+        let value = if let (Some(u),Some(d))=(use_values,domain) {
+            let binding=ValueBinding{grant:ValueGrant{
+                root:Self::id(store,&u.domain)?,kind:Self::id(store,&d.kind)?,scope:Self::id(store,&d.scope)?,
+                members:Self::id(store,&value_members(&u.domain))?,quota:u.quota},
+                inputs:key_inputs,fields:u.fields.iter().map(|f|Self::id(store,f)).collect::<R<_>>()?};
+            let create=op.create.as_ref().map(|root| -> R<CreateGrant>{Ok(CreateGrant{root:Self::id(store,root)?,class:Self::id(store,&self.collections[root].class)?})}).transpose()?;
+            let result=run_typed_collection_with_values(&program,store,revision,vocabulary,&extra,&scopes,create,op.create_limit,
+                16384,4096,op.writes,None,None,Some(binding)).map_err(|message|format!("app {operation}: {message}"))?;
+            if result.commit.is_some(){if let Some(banks)=session.as_deref_mut(){banks.clear();}}
+            result.value
+        } else if let Some(banks)=session.as_deref_mut() {
             let create=if let Some(root)=&op.create {
                 Some(CreateGrant{root: Self::id(store,root)?, class: Self::id(store,&self.collections[root].class)?})
             } else {None};
@@ -631,6 +723,7 @@ pub fn run_session_with_native_mode(declaration:&Path,dir:&Path,input:impl std::
 pub fn run_session_with_native_cache(declaration: &Path, dir: &Path, input: impl std::io::Read, mut output: impl std::io::Write,native_shadow:bool,native_hot:bool,native_cache:bool,allow_native_compile:bool) -> R<()> {
     use std::io::{BufRead, BufReader};
     let app=App::parse(&read_bounded(declaration,MAX_DECLARATION)?)?;
+    if !app.value_domains.is_empty()&&(native_shadow||native_hot||native_cache){return Err("value-domain pilot does not permit native session shortcuts".into());}
     let root=declaration.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or_else(||Path::new(".")).canonicalize().map_err(|e|e.to_string())?;
     let bundle=||->R<(Vec<u8>,BTreeMap<String,String>)>{
         let mut digest=Sha256::new();

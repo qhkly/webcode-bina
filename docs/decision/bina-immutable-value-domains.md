@@ -1,8 +1,9 @@
 # Bounded graph-native immutable value identity pilot
 
-Status: isolated implemented experiment. Not an enabled BApp argument type,
-not a public host import, not part of the HTTP or Unix services. The current
-mall declaration still needs predefined request identities.
+Status: phase 1 isolated graph value experiment, followed by the implemented
+phase 2 explicitly granted local BApp bridge below. Existing declarations
+and read/command services remain unchanged. No dynamic wire contract,
+production remote writes, or migration of an existing mall Store.
 
 ## Why
 
@@ -75,38 +76,82 @@ one commit is sufficient; the existing Store writer lock may reject the
 other, and a later exact retry returns the same identity with no commit.
 Reopening recovers identities entirely from graph relations.
 
-The implementation is in `crates/binary-grammar-exp/src/value_domain.rs`.
-It does not change production Store wire/journal semantics, typed reference
-projection or the current read/command service. The experimental module
-is private until it is integrated and authorized properly.
+The phase 1 implementation is in `crates/binary-grammar-exp/src/value_domain.rs`.
+It does not change the Store wire/journal semantics. The private overlay
+is used by the narrowly granted local bridge in phase 2.
 
-## Next bounded integration (design, not implemented)
+## Phase 2: local typed bridge (implemented)
 
-Connect the overlay to the existing typed reference root's **same**
-ChangeSetBuilder and exclusive Store transaction; do not run the isolated
-harness as a separate commit. Bind the view to the exact Store revision and
-explicit operation-scoped value grant. Add canonical value input slots to a
-Bina declaration and its native interface version, with no dynamic names
-or caller-supplied scope. An absent read-only slot must be handled explicitly
-as unknown rather than manufactured as an existing Ref.
+The separate local declaration `mall-dynamic-receipts.bapp` adds
+`value-domain mall-keys KeyIdentity mall-key-scope` and
+`value-use purchase mall-keys 3 order-batch,request`. The named kind
+is an empty nominal class, with no ordinary predefined instances or
+ordinary collection. The domain has an exact stable root, class/kind,
+authority scope and member anchor, installed in the same graph as the
+application. For a value-bound operation, argument slots of that nominal
+class are canonical 128-bit inputs, in their declared order among value
+slots (`keys.input`); ordinary Ref arguments keep their order among
+ordinary inputs (`refs.input`). The compatibility of the prior
+predeclared Ref input contract is unchanged.
 
-The typed host currently prepares construction target sets before execution.
-A newly interned value has neither an original projection handle nor an
-existing nominal instance fact. To use it as a constructor field target,
-the trusted host must stage the declared nominal instance fact and admit
-the exact scoped value into the opaque reference table; allow only
-explicitly designated nominal fields and the exact invocation-local
-domain. Do not loosen all typed field target sets or add arbitrary
-cross-class construction. Reuse the existing two-Order quota. Charge at
-most three new key values (batch and two request IDs) and both Order
-creations against the root budget, with symbol-free graph identities.
-The test must compare all graph effects on second-item failure, retry,
-version/domain conflict and service restart. The existing loopback pilot
-remains opt-in; production remote write support is not part of this work.
+The value overlay is prepared at the exclusive Store revision, charges
+its graph traversal against the established typed edge budget, and stages
+new key identities together with nominal instance facts into the existing
+ReferenceEffects builder. No separate intern transaction, no change to
+Store format, no second business registry. The constructor's designated
+value fields have initially empty target sets, even when existing orders
+have visible keys. Only a successful exact domain/input lookup or intern
+adds that one opaque key Ref to those designated targets. Existing nominal
+facts for input keys are checked before execution. Other field targets and
+ordinary typed APIs retain their prior checks. Ordinary scopes may not
+grant write access to objects containing value-key fields; even on a newly
+created object those designated fields are read-only after construction.
+The shared effect budget includes the write quota, two-Order quota and
+three new value identities. The dynamic mode cannot reuse the old session
+authority cache or native shortcut. It is limited to local CLI/session
+execution; existing HTTP/Unix services reject it before opening a
+listener, and app declarations with interfaces/artifact bindings reject
+this experimental value mode. A future wire type must explicitly bind
+canonical encoding and grants into the original versioned contract.
 
-If this typed bridge cannot preserve the current prepared target and
-transaction invariants without a broad permission change, stop and
-redesign the narrow value-target boundary first.
+Bina defines the actual purchase and query in
+`reference-mall-dynamic-purchase.bina` and
+`reference-mall-dynamic-status.bina`. One fixed service key namespace
+is shared by this fictional mall, and fixed buyer grants are checked by
+the Bina methods on the saved Order records. This makes a reused batch
+ID in a different buyer operation a conflict/denial, rather than a
+second transaction under another namespace. The three input keys
+(batch and two item requests) must be distinct and cannot exchange roles.
+The original ordered product/request mapping, operation version, buyer,
+batch and stable StockUnit are persisted in the two Orders. The existing
+predeclared demo is unchanged. No real payment or cross-Store authority.
+
+Evidence: mall integration suite 14/14, typed reference suite 31/31,
+existing local-service suite 9/9, standalone value suite 8/8 (worker
+executed by concurrency test). Real CLI inputs were never predeclared.
+One successful root creates three anonymous immutable key values and
+two Orders with one Store commit; all key labels remain absent. An
+independent client discards the successful result, then a new process
+finds committed status and exact retry has no commit. Changed/reordered
+parameters, wrong buyer/version, reused individual request, key role
+collision, second-stock shortage and exhausted key quota leave *all*
+graph nodes, edges, allocator, symbols and revision unchanged. Unknown
+status creates nothing. Two independent processes competing for the
+same batch converge on exactly one commit, including after reopen. A
+resident session sees its prior transaction; failure on the next batch
+does not discard the earlier success. Positive alternate buyer/version
+calls prove their original contract works while an unauthorized replay
+fails. Deliberately changed Bina programs cannot put a key into a
+Product field, smuggle an unrelated visible historical key into another
+constructor, modify the immutable key field, or intern from a read-only
+grant. Invalid declarations and native/HTTP shortcuts are rejected.
+
+The next wire-interface task, if needed, is a bounded canonical value
+parameter encoding with explicit versioned grant metadata and separate
+local command-pilot tests; do not lift this local-only boundary by
+treating arbitrary caller text as a previously existing Ref. No claims of
+high-volume key-domain optimization: this pilot still respects the
+256-member bound and invokes the ordinary typed graph runtime.
 
 Final candidate regression after value domain `deb57bc`: Rust workspace
 exit 0 (**346 passed, 0 failed, 9 ignored**); Node agent cold-bundle

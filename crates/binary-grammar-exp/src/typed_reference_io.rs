@@ -1,9 +1,10 @@
 //! Graph-derived property contracts. Reuse the existing statement/role/binding
 //! grammar, not another persisted object or schema format.
 use crate::compiler::{Bytes, Program, Val};
+use crate::value_domain::{ValueBinding,PreparedValues};
 use crate::grammar::{is_experiment_kernel, is_statement};
 use crate::reference_io::{
-    run_prepared_with_session, SessionMemory, Constructor, ReferenceRun, Slot, MAX_CALLS, MAX_HANDLES,
+    run_prepared_with_session, run_prepared_with_values, SessionMemory, Constructor, ReferenceRun, Slot, MAX_CALLS, MAX_HANDLES,
 };
 use binary_core::{Graph, NodeId};
 use binary_pattern::kernel::{MARKER_STATEMENT, ROLE_OBJECT, ROLE_PREDICATE, ROLE_SUBJECT};
@@ -488,8 +489,17 @@ pub(crate) fn run_typed_collection_impl(
     max_calls: usize,
     max_writes: usize,
     session: Option<&mut SessionMemory>,
-    mut authority: Option<&mut AuthorityCache>,
+    authority: Option<&mut AuthorityCache>,
 ) -> R<ReferenceRun> {
+    run_typed_collection_with_values(program,store,revision,vocabulary,extra_handles,scopes,create,create_limit,
+        max_edges,max_calls,max_writes,session,authority,None)
+}
+pub(crate) fn run_typed_collection_with_values(
+    program:&Program,store:&mut Store,revision:u64,vocabulary:Vocabulary,extra_handles:&[NodeId],
+    scopes:&[CollectionGrant],create:Option<CreateGrant>,create_limit:usize,
+    max_edges:usize,max_calls:usize,max_writes:usize,session:Option<&mut SessionMemory>,
+    mut authority:Option<&mut AuthorityCache>,binding:Option<ValueBinding>,
+)->R<ReferenceRun>{
     if revision != store.commits()
         || extra_handles.len() > MAX_HANDLES
         || max_edges > MAX_EDGES
@@ -501,6 +511,14 @@ pub(crate) fn run_typed_collection_impl(
         return Err("stale revision or collection budget".into());
     }
     if create.is_some()!=(create_limit>0)||create_limit>MAX_HANDLES||create_limit>1&&create_limit>max_calls||create.is_some_and(|g|!scopes.iter().any(|s|s.root==g.root&&s.class==g.class)){return Err("invalid collection creation grant or budget".into());}
+    if binding.is_some()&&(session.is_some()||authority.is_some()){
+        return Err("value binding cannot reuse existing session authority".into());
+    }
+    let values=binding.map(|b|PreparedValues::prepare(store,b,vocabulary.instance_of)).transpose()?;
+    if values.as_ref().is_some_and(|v| v.quota()>0&&create.is_none()) {
+        return Err("value creation requires designated durable constructor".into());
+    }
+    let max_edges=max_edges.checked_sub(values.as_ref().map_or(0,PreparedValues::graph_cost)).ok_or("value graph budget")?;
     let key=AuthorityKey{revision,vocabulary:[vocabulary.instance_of,vocabulary.has_field,vocabulary.value_type],
         extra:extra_handles.to_vec(),scopes:scopes.iter().map(|s|(s.root,s.class,s.writable)).collect(),
         create:create.map(|g|(g.root,g.class,create_limit)),budgets:[max_edges,max_calls,max_writes]};
@@ -598,7 +616,7 @@ pub(crate) fn run_typed_collection_impl(
     drop(reader);
     run_typed_creation_impl(
         program, store, revision, vocabulary, &handles, &grants, create, false, create_limit,
-        remaining, max_calls, max_writes, None, session, Some(prepared), authority.map(|a|(a,key)),
+        remaining, max_calls, max_writes, None, session, Some(prepared), authority.map(|a|(a,key)), values,
     )
 }
 
@@ -620,7 +638,7 @@ pub fn run_typed_creation(
 ) -> R<ReferenceRun> {
     run_typed_creation_impl(
         program, store, revision, vocabulary, handles, grants, create, false, usize::from(create.is_some()), max_edges, max_calls,
-        max_writes, None, None, None, None,
+        max_writes, None, None, None, None, None,
     )
 }
 
@@ -653,6 +671,7 @@ pub fn run_typed_scoped_creation(
         max_edges,
         max_calls,
         max_writes,
+        None,
         None,
         None,
         None,
@@ -764,6 +783,7 @@ pub fn run_typed_creation_with_policy(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -845,6 +865,7 @@ fn run_typed_creation_impl(
     session: Option<&mut SessionMemory>,
     prepared: Option<(BTreeMap<NodeId,Vec<Fact>>,BTreeSet<NodeId>)>,
     authority: Option<(&mut AuthorityCache,AuthorityKey)>,
+    values:Option<PreparedValues>,
 ) -> R<ReferenceRun> {
     if revision != store.commits()
         || handles.len() > MAX_HANDLES
@@ -900,6 +921,15 @@ fn run_typed_creation_impl(
             types.insert(node, f.value);
         }
     }
+    if let Some(v)=&values{
+        reader.semantic_node(v.kind())?;
+        for node in v.existing_inputs(){
+            reader.semantic_node(node)?;
+            if reader.single(node,vocabulary.instance_of)?.map(|f|f.value)!=Some(v.kind()){
+                return Err("value domain nominal identity mismatch".into());
+            }
+        }
+    }
     let mut slots = BTreeMap::new();
     let mut bindings = BTreeSet::new();
     let mut field_ids: BTreeSet<_> = grants.iter().map(|g| g.field).collect();
@@ -948,6 +978,9 @@ fn run_typed_creation_impl(
         }
         let (view, actual) = reader.property(vocabulary, g.owner, g.field)?;
         let ty = view.value_type;
+        if g.writable&&values.as_ref().is_some_and(|v|v.kind()==ty){
+            return Err("value identity field is immutable".into());
+        }
         let targets = selector.select(ty, &mut reader.policy)?;
         remaining_targets = remaining_targets
             .checked_sub(targets.len())
@@ -977,14 +1010,22 @@ fn run_typed_creation_impl(
             reader.semantic_node(field)?;
             let ty = reader.required(field, vocabulary.value_type)?.value;
             reader.semantic_node(ty)?;
-            let targets = selector.select(ty, &mut reader.policy)?;
+            let dynamic=values.as_ref().is_some_and(|v|v.fields.contains(&field));
+            if values.as_ref().is_some_and(|v| (v.kind()==ty)!=dynamic) {
+                return Err("value constructor field type or grant mismatch".into());
+            }
+            let targets = if dynamic{BTreeSet::new()}else{selector.select(ty,&mut reader.policy)?};
+            let target_count=if dynamic{4}else{targets.len()};
             remaining_targets = remaining_targets
-                .checked_sub(targets.len().checked_mul(create_limit).ok_or("typed target budget")?)
+                .checked_sub(target_count.checked_mul(create_limit).ok_or("typed target budget")?)
                 .ok_or("typed target budget")?;
-            if targets.is_empty() {
+            if targets.is_empty()&&!dynamic {
                 return Err("constructor has no valid visible value".into());
             }
             fields.insert(field, targets);
+        }
+        if values.as_ref().is_some_and(|v|v.fields.iter().any(|f|!fields.contains_key(f))){
+            return Err("value field outside constructor".into());
         }
         Some(Constructor {
             class: g.class,
@@ -1004,18 +1045,8 @@ fn run_typed_creation_impl(
         cache.remember(key,PreparedAuthority{handles:handles.to_vec(),ids:ids.clone(),slots:slots.clone(),
             fields:field_ids.clone(),constructor:constructor.clone()});
     }
-    run_prepared_with_session(
-        program,
-        store,
-        handles,
-        ids,
-        slots,
-        field_ids,
-        max_calls,
-        max_writes,
-        constructor,
-        policy,
-        session,
+    run_prepared_with_values(
+        program,store,handles,ids,slots,field_ids,max_calls,max_writes,constructor,policy,session,values,
     )
 }
 

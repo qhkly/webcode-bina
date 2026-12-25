@@ -796,3 +796,400 @@ fn concurrent_disagreeing_requests_cannot_rebind_committed_batch() {
     f.ok(&["batch-status", "batch-a"], r#"{"result":"committed"}"#);
     assert_eq!(f.snapshot(), committed);
 }
+
+const D_BATCH: &str = "9f17e2d4e8a54d3fb23f72eea5b6107c";
+const D_REQ_A: &str = "9f17e2d4e8a54d3fb23f72eea5b6107d";
+const D_REQ_B: &str = "9f17e2d4e8a54d3fb23f72eea5b6107e";
+const D_BATCH_2: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const D_REQ_C: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const D_REQ_D: &str = "cccccccccccccccccccccccccccccccc";
+fn dynamic_fixture(quota: usize) -> Fixture {
+    let mut f = Fixture::new();
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/order-system");
+    for name in [
+        "reference-mall-dynamic-purchase.bina",
+        "reference-mall-dynamic-status.bina",
+    ] {
+        fs::copy(examples.join(name), f.root.join(name)).unwrap();
+    }
+    f.source = f.root.join("reference-mall-dynamic-purchase.bina");
+    let purchase = fs::read_to_string(&f.source).unwrap();
+    let status = fs::read_to_string(f.root.join("reference-mall-dynamic-status.bina")).unwrap();
+    fs::write(
+        f.root.join("dynamic-other.bina"),
+        purchase.replace("buyer-a", "buyer-b"),
+    )
+    .unwrap();
+    fs::write(
+        f.root.join("dynamic-v2.bina"),
+        purchase.replace("batch-v1", "batch-v2"),
+    )
+    .unwrap();
+    fs::write(
+        f.root.join("dynamic-status-other.bina"),
+        status.replace("buyer-a", "buyer-b"),
+    )
+    .unwrap();
+    let mut raw = fs::read_to_string(examples.join("mall-dynamic-receipts.bapp"))
+        .unwrap()
+        .replace(
+            "value-use purchase mall-keys 3 ",
+            &format!("value-use purchase mall-keys {quota} "),
+        );
+    raw.push_str("op purchase-other dynamic-other.bina KeyIdentity,Product,KeyIdentity,Product,KeyIdentity available,reserved,open,buyer-b,batch-v1,first,second stock:w,orders:r orders:2 2 orders\nvalue-use purchase-other mall-keys 3 order-batch,request\n");
+    raw.push_str("op purchase-v2 dynamic-v2.bina KeyIdentity,Product,KeyIdentity,Product,KeyIdentity available,reserved,open,buyer-a,batch-v2,first,second stock:w,orders:r orders:2 2 orders\nvalue-use purchase-v2 mall-keys 3 order-batch,request\n");
+    raw.push_str("op batch-status-other dynamic-status-other.bina KeyIdentity buyer-b,batch-v1,batch-v2,first,second stock:r,orders:r - 0 result=0:unknown,1:committed\nvalue-use batch-status-other mall-keys 0 -\n");
+    fs::write(&f.app, raw).unwrap();
+    f.ok(&["init"], r#"{"result":"initialized"}"#);
+    f
+}
+fn dynamic_snapshot(f: &Fixture) -> (Snapshot, Vec<(NodeId, String)>) {
+    let graph = f.snapshot();
+    let s = Store::open(&f.store).unwrap();
+    let mut labels = graph
+        .nodes
+        .iter()
+        .flat_map(|n| s.symbols().labels_of(*n).iter().map(|l| (*n, l.clone())))
+        .collect::<Vec<_>>();
+    labels.sort();
+    (graph, labels)
+}
+#[test]
+fn dynamic_mall_unknown_ids_commit_once_and_recover_exactly() {
+    let f = dynamic_fixture(3);
+    let initial = dynamic_snapshot(&f);
+    f.ok(&["batch-status", D_BATCH], r#"{"result":"unknown"}"#);
+    f.error(
+        &["purchase", "not-a-key", "tea", D_REQ_A, "cup", D_REQ_B],
+        "32 lowercase hexadecimal",
+    );
+    assert_eq!(dynamic_snapshot(&f), initial);
+    let args = ["purchase", D_BATCH, "tea", D_REQ_A, "cup", D_REQ_B];
+    // Real independent CLI delivers no result to this caller.
+    let lost = f
+        .command()
+        .args(args)
+        .stdout(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        lost.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lost.stderr)
+    );
+    assert!(lost.stdout.is_empty());
+    let committed = dynamic_snapshot(&f);
+    assert_eq!(committed.0.commits, initial.0.commits + 1);
+    assert_eq!(committed.1, initial.1);
+    f.ok(&["batch-status", D_BATCH], r#"{"result":"committed"}"#);
+    f.ok(&args, r#"{"orders":2}"#);
+    f.ok(&["stock", "tea"], r#"{"stock":1}"#);
+    f.ok(&["stock", "cup"], r#"{"stock":0}"#);
+    f.ok(&["orders"], r#"{"orders":2}"#);
+    assert_eq!(dynamic_snapshot(&f), committed);
+    for (wrong, err) in [
+        (
+            ["purchase", D_BATCH, "tea", D_REQ_C, "cup", D_REQ_D],
+            "batch replay conflict",
+        ),
+        (
+            ["purchase", D_BATCH, "cup", D_REQ_B, "tea", D_REQ_A],
+            "batch replay conflict",
+        ),
+        (
+            ["purchase-other", D_BATCH, "tea", D_REQ_A, "cup", D_REQ_B],
+            "batch domain denied",
+        ),
+        (
+            ["purchase-v2", D_BATCH, "tea", D_REQ_A, "cup", D_REQ_B],
+            "batch replay conflict",
+        ),
+        (
+            ["purchase", D_BATCH_2, "tea", D_REQ_A, "cup", D_REQ_D],
+            "batch request already exists",
+        ),
+        (
+            ["purchase", D_BATCH_2, "tea", D_REQ_C, "cup", D_REQ_D],
+            "batch stock unavailable",
+        ),
+        (
+            ["purchase", D_REQ_A, "tea", D_REQ_C, "cup", D_REQ_D],
+            "key role conflict",
+        ),
+        (
+            ["purchase", D_BATCH_2, "tea", D_BATCH_2, "cup", D_REQ_D],
+            "key role collision",
+        ),
+    ] {
+        f.error(&wrong, err);
+        assert_eq!(dynamic_snapshot(&f), committed);
+    }
+    f.error(&["batch-status-other", D_BATCH], "batch domain denied");
+    f.ok(&["batch-status", D_BATCH_2], r#"{"result":"unknown"}"#);
+    assert_eq!(dynamic_snapshot(&f), committed);
+    // Reopened graph, no key labels. The three anonymous identities remain
+    // exact stable nominal refs and both Orders bind them to the same batch.
+    let s = Store::open(&f.store).unwrap();
+    let id = |n: &str| s.symbols().resolve(n).unwrap();
+    let members = s.graph().outgoing(id("bval-members-mall-keys"));
+    assert_eq!(members.len(), 3);
+    for n in &members {
+        assert!(s.symbols().labels_of(*n).is_empty());
+    }
+    let vocab = binary_grammar_exp::typed_reference_io::Vocabulary {
+        instance_of: id("instance-of"),
+        has_field: id("has-field"),
+        value_type: id("value-type"),
+    };
+    let get = |owner, field: &str| {
+        binary_grammar_exp::typed_reference_io::inspect_property(
+            &s,
+            s.commits(),
+            vocab,
+            owner,
+            id(field),
+            16384,
+        )
+        .unwrap()
+        .value
+    };
+    let rows = s.graph().outgoing(id("orders"));
+    assert_eq!(rows.len(), 2);
+    let batch = get(rows[0], "order-batch");
+    assert_eq!(batch, get(rows[1], "order-batch"));
+    let a = get(rows[0], "request");
+    let b = get(rows[1], "request");
+    assert_ne!(a, b);
+    assert_ne!(batch, a);
+    assert_ne!(batch, b);
+    assert!(members.contains(&batch) && members.contains(&a) && members.contains(&b));
+    assert_eq!(get(rows[0], "order-buyer"), id("buyer-a"));
+    assert_eq!(get(rows[1], "order-buyer"), id("buyer-a"));
+}
+#[test]
+fn dynamic_mall_quota_field_grants_and_rollback_are_narrow() {
+    {
+        let f = dynamic_fixture(2);
+        let initial = dynamic_snapshot(&f);
+        f.error(
+            &["purchase", D_BATCH, "tea", D_REQ_A, "cup", D_REQ_B],
+            "value intern quota",
+        );
+        f.ok(&["batch-status", D_BATCH], r#"{"result":"unknown"}"#);
+        assert_eq!(dynamic_snapshot(&f), initial);
+    }
+    {
+        let f = dynamic_fixture(3);
+        let initial = dynamic_snapshot(&f);
+        let source = fs::read_to_string(&f.source).unwrap();
+        fs::write(
+            &f.source,
+            source.replace("\"order-product\",product", "\"order-product\",batch"),
+        )
+        .unwrap();
+        f.error(
+            &["purchase", D_BATCH, "tea", D_REQ_A, "cup", D_REQ_B],
+            "invalid constructor field or value type",
+        );
+        assert_eq!(dynamic_snapshot(&f), initial);
+        fs::write(&f.source,source.replace("let second:Ref=reserve_one(p2,r2,batch,refs.named(\"second\"));","let changed:Bool=refs.set(first,\"request\",r2); let second:Ref=reserve_one(p2,r2,batch,refs.named(\"second\"));")).unwrap();
+        f.error(
+            &["purchase", D_BATCH, "tea", D_REQ_A, "cup", D_REQ_B],
+            "reference slot is read-only",
+        );
+        assert_eq!(dynamic_snapshot(&f), initial);
+        fs::write(&f.source, &source).unwrap();
+        f.ok(
+            &["purchase", D_BATCH, "tea", D_REQ_A, "cup", D_REQ_B],
+            r#"{"orders":2}"#,
+        );
+        let created = dynamic_snapshot(&f);
+        // A visible old request is not an allowed constructor key unless it
+        // is one of this invocation's exact domain-validated inputs.
+        fs::write(&f.source,source.replace("\"request\",request,","\"request\",refs.get(refs.select(refs.named(\"order-status\"),refs.named(\"open\"),0),\"request\"),")).unwrap();
+        f.error(
+            &["purchase", D_BATCH_2, "tea", D_REQ_C, "cup", D_REQ_D],
+            "invalid constructor field or value type",
+        );
+        assert_eq!(dynamic_snapshot(&f), created);
+        // The read-only Bina method cannot request an intern capability.
+        fs::write(f.root.join("reference-mall-dynamic-status.bina"),"import keys.input(i:Int)->Bytes; import keys.intern(k:Bytes)->Ref; fn main()->Int {let a:Ref=keys.intern(keys.input(1)); 1}").unwrap();
+        let denied = f.run(&["batch-status", D_BATCH_2]);
+        assert!(!denied.status.success());
+        assert_eq!(dynamic_snapshot(&f), created);
+    }
+}
+#[test]
+fn dynamic_mall_independent_clients_retry_without_duplicate_graph_ids() {
+    let f = dynamic_fixture(3);
+    let initial = dynamic_snapshot(&f);
+    let args = ["purchase", D_BATCH, "tea", D_REQ_A, "cup", D_REQ_B];
+    let a = f
+        .command()
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let b = f
+        .command()
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut good = 0;
+    for result in [a.wait_with_output().unwrap(), b.wait_with_output().unwrap()] {
+        if result.status.success() {
+            good += 1;
+            assert_eq!(
+                String::from_utf8_lossy(&result.stdout).trim(),
+                r#"{"orders":2}"#
+            );
+        } else {
+            assert!(String::from_utf8_lossy(&result.stderr).contains("writer.lock held"));
+        }
+    }
+    assert!(good >= 1);
+    let committed = dynamic_snapshot(&f);
+    assert_eq!(committed.0.commits, initial.0.commits + 1);
+    f.ok(&args, r#"{"orders":2}"#);
+    f.ok(&["batch-status", D_BATCH], r#"{"result":"committed"}"#);
+    f.ok(&["orders"], r#"{"orders":2}"#);
+    assert_eq!(dynamic_snapshot(&f), committed);
+}
+#[test]
+fn dynamic_value_declaration_rejects_implicit_or_unrelated_grants() {
+    use binary_grammar_exp::app::App;
+    let raw = include_str!("../../../examples/order-system/mall-dynamic-receipts.bapp");
+    for invalid in [
+        raw.replace("value-use purchase mall-keys 3 order-batch,request", ""),
+        raw.replace("order-batch,request", "order-batch,order-product"),
+        raw.replace("stock:w,orders:r orders:2", "stock:w,orders:w orders:2"),
+        raw.replace(
+            "value-use batch-status mall-keys 0 -",
+            "value-use batch-status mall-keys 1 order-batch",
+        ),
+        format!("{raw}\ninterface dangerous\n"),
+    ] {
+        assert!(App::parse(&invalid).is_err());
+    }
+}
+
+#[test]
+fn dynamic_mall_local_session_only_and_alternate_buyer_version_are_real() {
+    {
+        let f = dynamic_fixture(3);
+        let before = dynamic_snapshot(&f);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_bina"))
+            .arg("app-session")
+            .arg(&f.app)
+            .arg(&f.store)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let commands = format!(
+            "batch-status {D_BATCH}\npurchase {D_BATCH} tea {D_REQ_A} cup {D_REQ_B}\npurchase {D_BATCH} tea {D_REQ_A} cup {D_REQ_B}\nbatch-status {D_BATCH}\npurchase {D_BATCH_2} tea {D_REQ_C} cup {D_REQ_D}\nquit\n"
+        );
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(commands.as_bytes())
+            .unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(!result.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&result.stdout)
+                .lines()
+                .collect::<Vec<_>>(),
+            [
+                r#"{"result":"unknown"}"#,
+                r#"{"orders":2}"#,
+                r#"{"orders":2}"#,
+                r#"{"result":"committed"}"#
+            ]
+        );
+        assert!(String::from_utf8_lossy(&result.stderr).contains("batch stock unavailable"));
+        let committed = dynamic_snapshot(&f);
+        assert_eq!(committed.0.commits, before.0.commits + 1);
+        let result = Command::new(env!("CARGO_BIN_EXE_bina"))
+            .arg("app-session")
+            .arg(&f.app)
+            .arg(&f.store)
+            .arg("--native-hot")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("native session shortcuts"));
+        // Existing HTTP API, even with a read allowlist, must not silently
+        // export this experimental declaration before a wire contract exists.
+        let mut server = Command::new(env!("CARGO_BIN_EXE_bina"))
+            .arg("app-serve-http-local")
+            .arg(&f.app)
+            .arg(&f.store)
+            .args(["0", "batch-status"])
+            .env("BINA_QUERY_TOKEN", "a".repeat(64))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let start = std::time::Instant::now();
+        let status = loop {
+            if let Some(exit) = server.try_wait().unwrap() {
+                break exit;
+            }
+            if start.elapsed() > std::time::Duration::from_secs(3) {
+                let _ = server.kill();
+                let _ = server.wait();
+                panic!("unexpected value-domain listener");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let mut error = String::new();
+        std::io::Read::read_to_string(&mut server.stderr.take().unwrap(), &mut error).unwrap();
+        assert!(
+            !status.success() && error.contains("local application only"),
+            "{error}"
+        );
+        assert_eq!(dynamic_snapshot(&f), committed);
+    }
+    {
+        let f = dynamic_fixture(3);
+        f.ok(
+            &["purchase-other", D_BATCH, "tea", D_REQ_A, "cup", D_REQ_B],
+            r#"{"orders":2}"#,
+        );
+        let committed = dynamic_snapshot(&f);
+        f.ok(
+            &["batch-status-other", D_BATCH],
+            r#"{"result":"committed"}"#,
+        );
+        f.error(&["batch-status", D_BATCH], "batch domain denied");
+        f.error(
+            &["purchase", D_BATCH, "tea", D_REQ_A, "cup", D_REQ_B],
+            "batch domain denied",
+        );
+        assert_eq!(dynamic_snapshot(&f), committed);
+    }
+    {
+        let f = dynamic_fixture(3);
+        f.ok(
+            &["purchase-v2", D_BATCH, "tea", D_REQ_A, "cup", D_REQ_B],
+            r#"{"orders":2}"#,
+        );
+        let committed = dynamic_snapshot(&f);
+        f.ok(
+            &["purchase-v2", D_BATCH, "tea", D_REQ_A, "cup", D_REQ_B],
+            r#"{"orders":2}"#,
+        );
+        f.error(
+            &["purchase", D_BATCH, "tea", D_REQ_A, "cup", D_REQ_B],
+            "batch replay conflict",
+        );
+        assert_eq!(dynamic_snapshot(&f), committed);
+    }
+}

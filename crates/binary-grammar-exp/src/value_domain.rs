@@ -2,7 +2,7 @@
 //! authoritative: a type's directed 512-atom chain defines nibble positions,
 //! and each value has exactly 32 nibble edges plus its type and domain root.
 //! No symbol table key, hidden payload or cross-domain name is authoritative.
-//! Not yet wired to BApp/typed reference APIs; no network capability is added.
+//! The opt-in local BApp typed bridge uses the same overlay; no network capability is added.
 #![allow(dead_code)]
 
 use crate::compiler::{Bytes, HostImports, Import, Program, Ty, Val};
@@ -36,7 +36,7 @@ impl Key128 {
         let bytes = Bytes::from_hex(raw)?;
         Self::from_bytes(bytes.as_slice())
     }
-    fn from_bytes(raw: &[u8]) -> R<Self> {
+    pub(crate) fn from_bytes(raw: &[u8]) -> R<Self> {
         Ok(Self(
             raw.try_into().map_err(|_| "key must be exactly 128 bits")?,
         ))
@@ -59,6 +59,21 @@ pub(crate) fn stage_key_kind(builder: &mut ChangeSetBuilder) -> NodeId {
         previous = next;
     }
     kind
+}
+
+/// Bootstrap into the App's single installation graph. The nominal kind is
+/// declared and empty; the same canonical chain is represented before install.
+pub(crate) fn install_layout(graph: &mut Graph, kind: NodeId) -> R<()> {
+    if !graph.node_exists(kind) || graph.out_degree(kind) != 0 {
+        return Err("value kind must be an unused layout root".into());
+    }
+    let mut previous = kind;
+    for _ in 0..ATOMS {
+        let next = graph.create_node();
+        graph.connect(previous, next).map_err(|e| e.to_string())?;
+        previous = next;
+    }
+    Ok(())
 }
 
 /// Trusted bootstrap only. Existing declaration owns kind and scope, and
@@ -219,6 +234,9 @@ impl ValueOverlay {
         if self.remaining == 0 || self.view.values.len() >= MAX_MEMBERS {
             return Err("value intern quota or domain capacity".into());
         }
+        if builder.peek_next_id().checked_add(1).is_none() {
+            return Err("value node identity exhausted".into());
+        }
         self.remaining -= 1;
         let value = builder.create_node();
         builder
@@ -230,6 +248,88 @@ impl ValueOverlay {
         }
         self.view.values.insert(key, value);
         Ok(value)
+    }
+}
+
+/// Trusted typed-application binding: one fixed domain and exactly the
+/// constructor fields permitted to receive its input values.
+pub(crate) struct ValueBinding {
+    pub(crate) grant: ValueGrant,
+    pub(crate) inputs: Vec<Key128>,
+    pub(crate) fields: BTreeSet<NodeId>,
+}
+pub(crate) struct PreparedValues {
+    overlay: ValueOverlay,
+    inputs: Vec<Key128>,
+    pub(crate) fields: BTreeSet<NodeId>,
+    pub(crate) instance_of: NodeId,
+    calls: usize,
+}
+impl PreparedValues {
+    pub(crate) fn prepare(store: &Store, binding: ValueBinding, instance_of: NodeId) -> R<Self> {
+        if binding.inputs.is_empty()
+            || binding.inputs.len() > MAX_INPUTS
+            || (binding.grant.quota == 0 && !binding.fields.is_empty())
+            || (binding.grant.quota > 0 && binding.fields.is_empty())
+        {
+            return Err("invalid typed value binding".into());
+        }
+        Ok(Self {
+            overlay: ValueOverlay::prepare(store, binding.grant)?,
+            inputs: binding.inputs,
+            fields: binding.fields,
+            instance_of,
+            calls: MAX_CALLS,
+        })
+    }
+    pub(crate) fn kind(&self) -> NodeId {
+        self.overlay.view.grant.kind
+    }
+    pub(crate) fn quota(&self) -> usize {
+        self.overlay.view.grant.quota
+    }
+    pub(crate) fn graph_cost(&self) -> usize {
+        3 + ATOMS + (NIBBLES + 3) * self.overlay.view.values.len()
+    }
+    pub(crate) fn existing_inputs(&self) -> Vec<NodeId> {
+        self.inputs
+            .iter()
+            .filter_map(|k| self.overlay.lookup(*k))
+            .collect()
+    }
+    pub(crate) fn supports(&self, i: &Import) -> bool {
+        i.alias == "keys"
+            && match (i.name.as_str(), i.parameters.as_slice(), i.returns) {
+                ("input", [Ty::Int], Ty::Bytes)
+                | ("exists", [Ty::Bytes], Ty::Bool)
+                | ("lookup", [Ty::Bytes], Ty::Ref) => true,
+                ("intern", [Ty::Bytes], Ty::Ref) => self.quota() > 0,
+                _ => false,
+            }
+    }
+    pub(crate) fn charge(&mut self) -> R<()> {
+        self.calls = self.calls.checked_sub(1).ok_or("key call budget")?;
+        Ok(())
+    }
+    pub(crate) fn input(&self, index: i64) -> R<Bytes> {
+        let i = usize::try_from(index)
+            .ok()
+            .and_then(|i| i.checked_sub(1))
+            .ok_or("invalid key input index")?;
+        Bytes::new(&self.inputs.get(i).ok_or("invalid key input index")?.0)
+    }
+    pub(crate) fn key(&self, b: &Bytes) -> R<Key128> {
+        let key = Key128::from_bytes(b.as_slice())?;
+        if !self.inputs.contains(&key) {
+            return Err("key not granted as an input".into());
+        }
+        Ok(key)
+    }
+    pub(crate) fn lookup(&self, key: Key128) -> Option<NodeId> {
+        self.overlay.lookup(key)
+    }
+    pub(crate) fn intern(&mut self, builder: &mut ChangeSetBuilder, key: Key128) -> R<NodeId> {
+        self.overlay.intern(builder, key)
     }
 }
 

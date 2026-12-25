@@ -121,3 +121,27 @@ clients, and stop it. They demonstrate lost-reply recovery and exact
 replay, not distributed commit across databases. See the
 [transaction decision](../../docs/decision/bina-transaction-boundaries.md)
 for why this pilot remains separate from production read services.
+
+### Dynamic request identity, without predeclared request numbers
+
+`mall-dynamic-receipts.bapp` is a separate local-only fictional mall.
+Its nominal key value domain contains no predefined keys. The Bina
+purchase receives three exact 128-bit inputs, materializes them only
+through its explicit scoped grant and shares the same transaction
+builder as inventory reservation and Order creation.
+
+```sh
+cargo build --locked -p binary-grammar-exp --bin bina
+# Fresh directory, not an existing mall Store.
+target/debug/bina app examples/order-system/mall-dynamic-receipts.bapp ./dynamic-mall init
+target/debug/bina app examples/order-system/mall-dynamic-receipts.bapp ./dynamic-mall batch-status 00000000000000000000000000000001
+# {"result":"unknown"}; no creation
+target/debug/bina app examples/order-system/mall-dynamic-receipts.bapp ./dynamic-mall purchase 00000000000000000000000000000001 tea 00000000000000000000000000000002 cup 00000000000000000000000000000003
+# {"orders":2}; all three keys and both orders, one commit
+target/debug/bina app examples/order-system/mall-dynamic-receipts.bapp ./dynamic-mall purchase 00000000000000000000000000000001 tea 00000000000000000000000000000002 cup 00000000000000000000000000000003
+# {"orders":2}; same result, zero new commits
+```
+
+The existing predeclared and loopback command samples are unchanged.
+This dynamic-value declaration does not expose a network listener or
+native shortcut. See the [immutable value domain decision](../../docs/decision/bina-immutable-value-domains.md).

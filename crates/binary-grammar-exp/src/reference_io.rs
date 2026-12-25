@@ -152,6 +152,7 @@ impl<'a> MemoryTxn<'a> {
 }
 
 struct ReferenceEffects<'a,'m> {
+    values:Option<crate::value_domain::PreparedValues>,
     policy: Option<&'a mut dyn TargetPolicy>,
     handles: Vec<NodeId>,
     names: BTreeMap<String, BTreeSet<NodeId>>,
@@ -321,7 +322,7 @@ impl ReferenceEffects<'_,'_> {
                     binding,
                     initial: value,
                     current: value,
-                    writable: true,
+                    writable: !self.values.as_ref().is_some_and(|v|v.fields.contains(&field)),
                     targets,
                     target_class:None,
                 },
@@ -429,6 +430,41 @@ fn stage_plain_fact(
     binding
 }
 
+impl ReferenceEffects<'_,'_>{
+    fn invoke_key(&mut self,import:&Import,args:&[Val])->R<Val>{
+        let v=self.values.as_mut().ok_or("ungranted key capability")?;
+        v.charge()?;
+        let node=match(import.name.as_str(),args){
+            ("input",[Val::Int(index)])=>return Ok(Val::Bytes(v.input(*index)?)),
+            ("exists",[Val::Bytes(bytes)])=>return Ok(Val::Bool(v.lookup(v.key(bytes)?).is_some())),
+            ("lookup",[Val::Bytes(bytes)])=>v.lookup(v.key(bytes)?).ok_or("unknown key")?,
+            ("intern",[Val::Bytes(bytes)])=>{
+                let key=v.key(bytes)?;
+                let existed=v.lookup(key).is_some();
+                if !existed && self.builder.peek_next_id().checked_add(5).is_none(){
+                    return Err("node identity exhausted".into());
+                }
+                let node=v.intern(&mut self.builder,key)?;
+                if !existed {stage_plain_fact(&mut self.builder,node,v.instance_of,v.kind());}
+                node
+            },
+            _=>return Err("invalid key invocation".into()),
+        };
+        if !self.ids.contains_key(&node){
+            if self.handles.len()>=MAX_HANDLES {return Err("reference handle budget".into());}
+            self.handles.push(node);
+            self.ids.insert(node,self.handles.len() as i64);
+        }
+        // Only designated constructor fields receive an exact domain-validated
+        // invocation-input key. Unrelated targets are untouched.
+        if let Some(constructor)=self.constructor.as_mut(){
+            for field in &v.fields {
+                constructor.fields.get_mut(field).ok_or("missing value target field")?.insert(node);
+            }
+        }
+        Ok(Val::Ref(node))
+    }
+}
 impl HostImports for ReferenceEffects<'_,'_> {
     fn native_cache_view(&self)->Option<(u64,&[i64])>{
         if !self.native_read_only{return None;}
@@ -442,6 +478,7 @@ impl HostImports for ReferenceEffects<'_,'_> {
     }
 
     fn supports(&self, import: &Import) -> bool {
+        if import.alias=="keys" {return self.values.as_ref().is_some_and(|v|v.supports(import));}
         if import.alias == "cache" {
             return self.memory.is_some() && matches!((import.name.as_str(), import.parameters.as_slice(), import.returns),
                 ("invalidate", [], Ty::Bool) | ("size", [], Ty::Int) | ("alloc", [Ty::Int], Ty::Bool) |
@@ -490,6 +527,7 @@ impl HostImports for ReferenceEffects<'_,'_> {
             return Err("ungranted reference capability".into());
         }
         self.calls = self.calls.checked_sub(1).ok_or("reference call budget")?;
+        if import.alias=="keys" {return self.invoke_key(import,args);}
         if import.alias == "cache" {
             if self.memory.as_ref().unwrap().invalidated { return Err("cache invalidated".into()); }
             let index=|n:i64|usize::try_from(n).map_err(|_|"invalid cache index".to_string());
@@ -870,6 +908,18 @@ pub(crate) fn run_prepared_with_session(
     policy: Option<&mut dyn TargetPolicy>,
     session: Option<&mut SessionMemory>,
 ) -> R<ReferenceRun> {
+    run_prepared_with_values(program,store,handles,ids,slots,slot_ids,max_calls,max_writes,constructor,policy,session,None)
+}
+pub(crate) fn run_prepared_with_values(
+    program:&Program,store:&mut Store,handles:&[NodeId],ids:BTreeMap<NodeId,i64>,
+    slots:BTreeMap<(NodeId,NodeId),Slot>,slot_ids:BTreeSet<NodeId>,
+    max_calls:usize,max_writes:usize,constructor:Option<Constructor>,
+    policy:Option<&mut dyn TargetPolicy>,session:Option<&mut SessionMemory>,
+    values:Option<crate::value_domain::PreparedValues>,
+)->R<ReferenceRun>{
+    if values.is_some()&&(policy.is_some()||session.is_some()||constructor.as_ref().is_some_and(|c|c.scoped)){
+        return Err("value binding requires ordinary root invocation".into());
+    }
     let names = if program.imports().iter().any(|i| {
         i.alias == "refs"
             && (i.name == "named"
@@ -887,6 +937,7 @@ pub(crate) fn run_prepared_with_session(
     };
     let native_read_only=max_writes==0&&constructor.is_none();
     let mut effects = ReferenceEffects {
+        values,
         policy,
         handles: handles.to_vec(),
         names,
@@ -906,6 +957,9 @@ pub(crate) fn run_prepared_with_session(
         original_handle_count: handles.len(),
     };
     let value = program.run_with_host(&mut effects)?;
+    if effects.values.is_some()&&!matches!(value,Val::Int(_)|Val::Bool(_)){
+        return Err("value-bound invocation cannot return reference or Bytes".into());
+    }
     // Creation operations live in the private builder. A temporary object
     // that never escaped to the durable root has no committed identity.
     let temporary = effects.pending.map(|(owner, _)| owner);

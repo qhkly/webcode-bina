@@ -23,6 +23,14 @@ function fails(r,message) {
     assert.equal(r.stdout.trim(),'');
     assert.match(r.stderr,message);
 }
+// Mutation tests must alter exactly one intended source site; appending helper
+// functions is not evidence that the failure was actually injected.
+function replaceOnce(source, needle, replacement) {
+    const index=source.indexOf(needle);
+    assert.notEqual(index,-1,'fixture mutation anchor missing: '+needle);
+    assert.equal(source.indexOf(needle,index+needle.length),-1,'ambiguous fixture mutation anchor: '+needle);
+    return source.replace(needle,replacement);
+}
 function digest(dir) {
     const h=createHash('sha256');
     function walk(d,prefix='') {
@@ -46,7 +54,7 @@ test('declaration validation and fingerprint fail closed before binding',()=>{
             [3,source.replace('collection orders Order','collection orders Order tea-one'),/overlapping collection|wrong collection member/],
             [4,source.replace('orders 1 result=','missing 1 result='),/create outside/],
             [5,source.replace('stock:w,orders:r','stock:w,stock:r'),/duplicate collection/],
-            [6,source.replace('class Product','class Product\nclass bapp-v1-forged'),/reserved application fingerprint/],
+            [6,source.replace('class Product','class Product\nclass bapp-v1-forged'),/reserved application or artifact namespace/],
             [7,source.replace('class Product','class Product\nclass product'),/duplicate graph name/],
             [8,source.replace('reference-mall-stock.bina','../other.bina'),/invalid declaration name/],
             [9,source.replace('orders 1 result=','orders 99 result='),/budget exceeds/],
@@ -85,7 +93,7 @@ test('generic app real transactions, readonly grants and durable rollback',()=>{
         const invoke=(...args)=>run('app',decl,store,...args);
         ok(invoke('init'),{result:'initialized'});
         const before=digest(store);
-        const late=reserve.replace('                1\n','                let missing:Ref=refs.select(field,product,n);\n                1\n');
+        const late=replaceOnce(reserve,'            1\n','            let missing:Ref=refs.select(field,product,n);\n            1\n');
         assert.notEqual(late,reserve);
         writeFileSync(reservePath,late);
         fails(invoke('reserve','tea','req-a'),/ordinal/);
@@ -93,7 +101,7 @@ test('generic app real transactions, readonly grants and durable rollback',()=>{
         writeFileSync(reservePath,reserve.replace('"request",request','"request",product'));
         fails(invoke('reserve','tea','req-a'),/type/);
         assert.equal(digest(store),before);
-        const twoWrites=reserve.replace('let order:Ref=refs.create', 'let extra:Bool=refs.set(refs.select(field,product,1),"stock-status",refs.named("reserved"));\n                let order:Ref=refs.create');
+        const twoWrites=replaceOnce(reserve,'let order:Ref=create_order', 'let extra:Bool=refs.set(refs.select(field,product,1),"stock-status",refs.named("reserved"));\n            let order:Ref=create_order');
         assert.notEqual(twoWrites,reserve);
         writeFileSync(reservePath,twoWrites);
         fails(invoke('reserve','tea','req-a'),/write budget/);
@@ -212,7 +220,7 @@ test('unmapped integer outcome remains an explicit success after a durable write
         const decl=join(dir,'mall.bapp'),store=join(dir,'data');
         const sourcePath=join(dir,files[3]);
         const source=readFileSync(sourcePath,'utf8');
-        const custom=source.replace('                1\n','                99\n');
+        const custom=replaceOnce(source,'            1\n','            99\n');
         assert.notEqual(custom,source);
         writeFileSync(sourcePath,custom);
         const invoke=(...args)=>run('app',decl,store,...args);
@@ -233,7 +241,7 @@ test('app runtime first-fault location and real call chain, with atomic rollback
         ok(invoke('init'),{result:'initialized'});
         const before=digest(store);
         const faultExpression='refs.select(field,p,i)';
-        const late=original.replace('                1\n','                let missing:Ref=through(field,product,n);\n                1\n')+
+        const late=replaceOnce(original,'            1\n','            let missing:Ref=through(field,product,n);\n            1\n')+
             '\nfn through(field:Ref,p:Ref,i:Int)->Ref { late(field,p,i) }\n'+
             'fn late(field:Ref,p:Ref,i:Int)->Ref { let label:Bytes="茶😀"; '+faultExpression+' }\n';
         assert.notEqual(late,original);
@@ -247,7 +255,7 @@ test('app runtime first-fault location and real call chain, with atomic rollback
         const failed=invoke('reserve','tea','req-a');
         fails(failed,/query ordinal out of range/);
         assert(failed.stderr.includes(`reference-mall-reserve.bina:${line}:${col}: runtime: query ordinal out of range`),failed.stderr);
-        assert(failed.stderr.includes(`call chain: main -> through -> late; span ${line}:${col}-${line}:${end}`),failed.stderr);
+        assert(failed.stderr.includes(`call chain: main -> reserve_available -> through -> late; span ${line}:${col}-${line}:${end}`),failed.stderr);
         assert.equal(digest(store),before);
         ok(invoke('stock','tea'),{stock:2});
         ok(invoke('orders'),{orders:0});

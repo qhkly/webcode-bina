@@ -123,6 +123,6 @@ The current release is source-available under the specific license below; this o
 
 ## License
 
-This version is available under [MIT + NO CLAUDE (MITNC-1.0)](LICENSE), a source-available license distinct from the standard MIT License. It grants no license to Anthropic, PBC or other excluded parties defined in the license. This change does not revoke MIT permissions already granted for earlier versions.
+This version is available under [MIT + NO CLAUDE (MITNC-1.0)](LICENSE), a source-available license distinct from the standard MIT License. It grants no license to Anthropic, PBC or other excluded parties defined in the license. This change does not revoke MIT permissions already granted for earlier versions. [Why we retain this license](docs/LICENSE-RATIONALE.md#english).
 
 We welcome reproducible issues, small language examples and design discussion.

@@ -9,7 +9,7 @@ mod interface;
 pub mod publication;
 use crate::reference_io::SessionMemory;
 use crate::typed_reference_io::{run_typed_collection_impl,run_typed_collection_with_values,AuthorityCache};
-use crate::value_domain::{ValueBinding,ValueGrant,ValueEncoding,install_layout};
+use crate::value_domain::{ValueBinding,ValueGrant,ValueEncoding,SequenceBinding,MAX_SEQUENCE_RANGES,install_layout};
 use crate::{
     compiler::{self, Ty, Val},
     grammar::{FactSpec, World},
@@ -71,9 +71,11 @@ struct ArtifactIdentity{receipt_anchor:NodeId,key:String,dependency_hash:Vec<u8>
 #[derive(Debug)]
 struct ValueDomainDecl{kind:String,scope:String,encoding:ValueEncoding}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum ValueUseMode{Exact,Slice,Read}
+enum ValueUseMode{Exact,Slice,Read,Sequence}
 #[derive(Debug)]
-struct ValueUseDecl{domain:String,quota:usize,fields:BTreeSet<String>,mode:ValueUseMode}
+struct SequenceDecl{ordered_fields:Vec<String>,extent_field:String,extents:Vec<String>}
+#[derive(Debug)]
+struct ValueUseDecl{domain:String,quota:usize,fields:BTreeSet<String>,mode:ValueUseMode,sequence:Option<SequenceDecl>}
 fn value_members(root:&str)->String{format!("bval-members-{root}")}
 #[derive(Debug)]
 pub struct App {
@@ -201,9 +203,18 @@ impl App {
                         let listed=list(targets)?;
                         let fields=listed.iter().cloned().collect::<BTreeSet<_>>();
                         if fields.len()!=listed.len()||quota>4{return Err("invalid value quota or duplicate field".into());}
-                        put(&mut app.value_uses,name(operation)?,ValueUseDecl{domain:name(domain)?,quota,fields,mode:if *mode=="slice-use"{ValueUseMode::Slice}else{ValueUseMode::Exact}})
+                        put(&mut app.value_uses,name(operation)?,ValueUseDecl{domain:name(domain)?,quota,fields,mode:if *mode=="slice-use"{ValueUseMode::Slice}else{ValueUseMode::Exact},sequence:None})
                     },
-                    ["value-read",operation,domain] => put(&mut app.value_uses,name(operation)?,ValueUseDecl{domain:name(domain)?,quota:0,fields:BTreeSet::new(),mode:ValueUseMode::Read}),
+                    ["value-read",operation,domain] => put(&mut app.value_uses,name(operation)?,ValueUseDecl{domain:name(domain)?,quota:0,fields:BTreeSet::new(),mode:ValueUseMode::Read,sequence:None}),
+                    ["sequence-use",operation,domain,ordered,extent_field,extents] => {
+                        let ordered_fields=list(ordered)?;
+                        let extents=list(extents)?;
+                        let fields=ordered_fields.iter().cloned().collect::<BTreeSet<_>>();
+                        if fields.len()!=MAX_SEQUENCE_RANGES || ordered_fields.len()!=MAX_SEQUENCE_RANGES || extents.len()!=MAX_SEQUENCE_RANGES || extents.iter().collect::<BTreeSet<_>>().len()!=MAX_SEQUENCE_RANGES{
+                            return Err("invalid whole sequence descriptor".into());
+                        }
+                        put(&mut app.value_uses,name(operation)?,ValueUseDecl{domain:name(domain)?,quota:MAX_SEQUENCE_RANGES,fields,mode:ValueUseMode::Sequence,sequence:Some(SequenceDecl{ordered_fields,extent_field:name(extent_field)?,extents})})
+                    },
                     ["class", label, rest @ ..] => {
                         put(&mut app.classes, name(label)?, fields(rest, ':')?)
                     }
@@ -381,12 +392,22 @@ impl App {
             let dynamic=op.args.iter().filter(|c|value_kinds.contains(c.as_str())).collect::<Vec<_>>();
             let valid_mode=match u.mode{
                 ValueUseMode::Exact=>!dynamic.is_empty()&&dynamic.len()<=4,
-                ValueUseMode::Slice=>dynamic.len()==1&&domain.encoding==ValueEncoding::Text15,
+                ValueUseMode::Slice|ValueUseMode::Sequence=>dynamic.len()==1&&domain.encoding==ValueEncoding::Text15,
                 ValueUseMode::Read=>dynamic.is_empty()&&domain.encoding==ValueEncoding::Text15&&u.quota==0,
             };
             if !valid_mode||dynamic.iter().any(|c|c.as_str()!=domain.kind)||
                 op.writes+op.create_limit+u.quota>MAX_APP_EFFECTS {
                 return Err("invalid value input or root effect budget".into());
+            }
+            if let Some(sequence)=&u.sequence{
+                let create=op.create.as_ref().and_then(|root|self.collections.get(root)).ok_or("whole sequence needs one constructor")?;
+                let class=self.classes.get(&create.class).ok_or("unknown whole sequence constructor")?;
+                let extent_kind=class.get(&sequence.extent_field).ok_or("whole sequence extent field absent")?;
+                if op.create_limit!=1 || op.writes!=0 || op.scopes.iter().any(|(_,w)|*w)
+                    || class.len()!=MAX_SEQUENCE_RANGES+1 || u.fields.contains(&sequence.extent_field)
+                    || sequence.extents.iter().any(|value|self.objects.get(value).map(|o|&o.class)!=Some(extent_kind)||!op.constants.contains(value)){
+                    return Err("whole sequence requires one exact constructor and no ordinary writes".into());
+                }
             }
             if u.quota==0 {
                 if !u.fields.is_empty()||op.create.is_some()||op.writes>0||op.scopes.iter().any(|(_,w)|*w){
@@ -590,7 +611,7 @@ impl App {
         for (arg, class) in args.iter().zip(&op.args) {
             if domain.is_some_and(|d|d.kind==*class){
                 let encoding=domain.ok_or("missing value domain")?.encoding;
-                if use_values.is_some_and(|u|u.mode==ValueUseMode::Slice){
+                if use_values.is_some_and(|u|matches!(u.mode,ValueUseMode::Slice|ValueUseMode::Sequence)){
                     if slice_input.is_some(){return Err("only one slice input is permitted".into());}
                     slice_input=Some(encoding.parse_slice_input(arg)?);
                 }else{
@@ -646,7 +667,12 @@ impl App {
         let revision = store.commits();
         let value = if let Some(u)=use_values {
             let binding=ValueBinding{grant:self.resolve_value_grant(store,u)?,encoding:domain.ok_or("missing value domain")?.encoding,
-                inputs:key_inputs,slice_input,readback:u.mode==ValueUseMode::Read,fields:u.fields.iter().map(|f|Self::id(store,f)).collect::<R<_>>()?};
+                inputs:key_inputs,slice_input,readback:u.mode==ValueUseMode::Read,
+                sequence:u.sequence.as_ref().map(|s|->R<SequenceBinding>{Ok(SequenceBinding{
+                    ordered_fields:s.ordered_fields.iter().map(|f|Self::id(store,f)).collect::<R<_>>()?,
+                    extent_field:Self::id(store,&s.extent_field)?,
+                    extents:s.extents.iter().map(|e|Self::id(store,e)).collect::<R<_>>()?,
+                })}).transpose()?,fields:u.fields.iter().map(|f|Self::id(store,f)).collect::<R<_>>()?};
             let create=op.create.as_ref().map(|root| -> R<CreateGrant>{Ok(CreateGrant{root:Self::id(store,root)?,class:Self::id(store,&self.collections[root].class)?})}).transpose()?;
             let result=run_typed_collection_with_values(&program,store,revision,vocabulary,&extra,&scopes,create,op.create_limit,
                 16384,4096,op.writes,None,None,Some(binding)).map_err(|message|format!("app {operation}: {message}"))?;

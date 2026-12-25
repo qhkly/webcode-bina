@@ -1,0 +1,36 @@
+import keys.bytes(value:Ref)->Bytes;
+import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import scratch.alloc(n:Int)->Bool;
+import scratch.read(i:Int)->Int;
+import scratch.write(i:Int,v:Int)->Bool;
+fn two_digits(i:Int)->Bytes {
+    let digits:Bytes="0123456789";
+    byte_concat(byte_slice(digits,i/10,i/10+1),byte_slice(digits,i%10,i%10+1))
+}
+fn part(i:Int)->Bytes{byte_concat("part-",two_digits(i))}
+
+fn checksum(chunk:Bytes,i:Int,acc:Int)->Int{
+    if i==byte_len(chunk) {acc} else {checksum(chunk,i+1,(acc*257+byte_at(chunk,i))%1000003)}
+}
+fn main()->Int{
+    let extent:Ref=refs.input(1);
+    let field:Ref=refs.named("text-extent");
+    let number:Ref=refs.get(extent,"extent-number");
+    let n:Int=while i:Int=1;if i<=22 {number!=refs.named(byte_concat("size-",two_digits(i)))} else {false} {i+1};
+    let valid:Bool=assert(n<=22,"invalid extent");
+    if refs.count(field,extent)==0 {0} else {
+        let record:Ref=refs.select(field,extent,0);
+        let allocated:Bool=scratch.alloc(1);
+        let initial:Bool=scratch.write(0,1);
+        let done:Int=while i:Int=1;i<=n {
+            let chunk:Bytes=keys.bytes(refs.get(record,part(i)));
+            let updated:Bool=scratch.write(0,checksum(chunk,0,scratch.read(0)));
+            i+1
+        };
+        scratch.read(0)
+    }
+}

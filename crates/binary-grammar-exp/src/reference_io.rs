@@ -286,6 +286,7 @@ impl ReferenceEffects<'_,'_> {
                 return Err("invalid constructor field or value type".into());
             }
         }
+        if let Some(v)=self.values.as_mut(){v.check_sequence_constructor(&values)?;}
         let needed = 1 + 4 * (1 + plan.fields.len()) as u64;
         if self.builder.peek_next_id().checked_add(needed).is_none() {
             return Err("node identity exhausted".into());
@@ -972,6 +973,7 @@ pub(crate) fn run_prepared_with_values(
     if effects.values.is_some()&&!matches!(value,Val::Int(_)|Val::Bool(_)){
         return Err("value-bound invocation cannot return reference or Bytes".into());
     }
+    if let Some(v)=&effects.values{v.finish_sequence(effects.builder.len())?;}
     // Creation operations live in the private builder. A temporary object
     // that never escaped to the durable root has no committed identity.
     let temporary = effects.pending.map(|(owner, _)| owner);
@@ -995,6 +997,7 @@ pub(crate) fn run_prepared_with_values(
         Some(p) => stage_replacements(&mut builder, &fields, Some(&mut **p))?,
         None => stage_replacements(&mut builder, &fields, None)?,
     }
+    if let Some(v)=&effects.values{v.finish_sequence(builder.len())?;}
     let commit = if builder.is_empty() {
         None
     } else {

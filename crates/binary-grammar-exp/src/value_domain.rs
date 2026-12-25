@@ -23,6 +23,14 @@ const MAX_INPUTS: usize = 4;
 const MAX_CALLS: usize = 64;
 const MAX_SLICE_BYTES: usize = 256;
 const MAX_SLICE_RANGES: usize = 4;
+// Separate whole-sequence grant only: a nonfinal greedy UTF-8 chunk is
+// at least 12 bytes (the next scalar can be at most four).
+pub(crate) const MAX_SEQUENCE_RANGES: usize = 22;
+// Each value: one node, 35 value links, plus nominal fact
+// (4 nodes and 10 links). One record: owner+membership and
+// 24 facts (instance_of + 22 chunks + extent). Includes reused
+// values conservatively in the maximum; actual operations checked.
+const MAX_SEQUENCE_GRAPH_OPS: usize = MAX_SEQUENCE_RANGES*50 + 2 + (MAX_SEQUENCE_RANGES+2)*14;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Key128([u8; 16]);
@@ -187,8 +195,8 @@ fn bounded_edges(graph: &Graph, node: NodeId, bound: usize) -> R<Vec<NodeId>> {
 }
 
 impl DomainView {
-    fn prepare(store: &Store, grant: ValueGrant) -> R<Self> {
-        if grant.quota > MAX_NEW
+    fn prepare(store: &Store, grant: ValueGrant, max_new: usize) -> R<Self> {
+        if grant.quota > max_new
             || grant.root == grant.kind
             || grant.root == grant.scope
             || grant.kind == grant.scope
@@ -283,7 +291,7 @@ pub(crate) struct ValueOverlay {
 impl ValueOverlay {
     pub(crate) fn prepare(store: &Store, grant: ValueGrant) -> R<Self> {
         Ok(Self {
-            view: DomainView::prepare(store, grant)?,
+            view: DomainView::prepare(store, grant,MAX_NEW)?,
             remaining: grant.quota,
         })
     }
@@ -319,12 +327,23 @@ impl ValueOverlay {
 
 /// Trusted typed-application binding: one fixed domain and exactly the
 /// constructor fields permitted to receive its input values.
+pub(crate) struct SequenceBinding {
+    pub(crate) ordered_fields: Vec<NodeId>,
+    pub(crate) extent_field: NodeId,
+    pub(crate) extents: Vec<NodeId>,
+}
+struct SequenceState{
+    binding:SequenceBinding,
+    ranges:Vec<(usize,usize,Key128)>,
+    sealed:bool,
+}
 pub(crate) struct ValueBinding {
     pub(crate) grant: ValueGrant,
     pub(crate) encoding: ValueEncoding,
     pub(crate) inputs: Vec<Key128>,
     pub(crate) slice_input: Option<Bytes>,
     pub(crate) readback: bool,
+    pub(crate) sequence: Option<SequenceBinding>,
     pub(crate) fields: BTreeSet<NodeId>,
 }
 pub(crate) struct PreparedValues {
@@ -334,6 +353,7 @@ pub(crate) struct PreparedValues {
     slice_input: Option<Bytes>,
     ranges: BTreeSet<(usize,usize)>,
     readback: bool,
+    sequence:Option<SequenceState>,
     pub(crate) fields: BTreeSet<NodeId>,
     pub(crate) instance_of: NodeId,
     calls: usize,
@@ -357,7 +377,18 @@ impl PreparedValues {
                 return Err("invalid bounded slice input".into());
             }
         }
-        let overlay = ValueOverlay::prepare(store, binding.grant)?;
+        let sequence=binding.sequence.map(|plan|SequenceState{binding:plan,ranges:Vec::new(),sealed:false});
+        let overlay=if let Some(state)=&sequence {
+            let plan=&state.binding;
+            if !is_slice || binding.readback || plan.ordered_fields.len()!=MAX_SEQUENCE_RANGES
+                || plan.extents.len()!=MAX_SEQUENCE_RANGES || binding.grant.quota!=MAX_SEQUENCE_RANGES
+                || plan.ordered_fields.iter().copied().collect::<BTreeSet<_>>()!=binding.fields
+                || binding.fields.contains(&plan.extent_field)
+                || plan.extents.iter().copied().collect::<BTreeSet<_>>().len()!=MAX_SEQUENCE_RANGES {
+                return Err("invalid whole sequence grant".into());
+            }
+            ValueOverlay{view:DomainView::prepare(store,binding.grant,MAX_SEQUENCE_RANGES)?,remaining:binding.grant.quota}
+        } else {ValueOverlay::prepare(store,binding.grant)?};
         for key in overlay.view.values.keys().chain(binding.inputs.iter()) {
             binding.encoding.decode(key)?;
         }
@@ -368,6 +399,7 @@ impl PreparedValues {
             slice_input: binding.slice_input,
             ranges: BTreeSet::new(),
             readback: binding.readback,
+            sequence,
             fields: binding.fields,
             instance_of,
             calls: MAX_CALLS,
@@ -445,11 +477,52 @@ impl PreparedValues {
         let end=usize::try_from(end).map_err(|_|"invalid slice range")?;
         let bytes=raw.as_slice().get(start..end).ok_or("invalid slice range")?;
         let key=self.encoding.encode(bytes)?;
+        if let Some(sequence)=&mut self.sequence{
+            if sequence.sealed{return Err("whole sequence already sealed".into());}
+            if sequence.ranges.iter().any(|(a,b,_)|*a==start&&*b==end){return Ok(key);}
+            let expected=sequence.ranges.last().map_or(0,|(_,b,_)|*b);
+            if start!=expected || sequence.ranges.len()>=MAX_SEQUENCE_RANGES{
+                return Err("whole sequence range order or budget".into());
+            }
+            if end<raw.as_slice().len(){
+                let first=raw.as_slice()[end];
+                let width=if first<128{1}else if first<224{2}else if first<240{3}else{4};
+                if end-start+width<=15{return Err("whole sequence noncanonical range".into());}
+            }
+            sequence.ranges.push((start,end,key));
+            return Ok(key);
+        }
         if !self.ranges.contains(&(start,end)) && self.ranges.len()>=MAX_SLICE_RANGES{
             return Err("slice range budget".into());
         }
         self.ranges.insert((start,end));
         Ok(key)
+    }
+    pub(crate) fn check_sequence_constructor(&mut self,values:&BTreeMap<NodeId,NodeId>)->R<()>{
+        let Some(sequence)=&mut self.sequence else{return Ok(());};
+        let plan=&sequence.binding;
+        if sequence.sealed || sequence.ranges.is_empty()
+            || sequence.ranges.last().map(|(_,end,_)|*end)!=self.slice_input.as_ref().map(|b|b.as_slice().len())
+            || values.len()!=plan.ordered_fields.len()+1
+            || values.get(&plan.extent_field)!=plan.extents.get(sequence.ranges.len()-1){
+            return Err("whole sequence incomplete coverage or extent".into());
+        }
+        for (i,field) in plan.ordered_fields.iter().enumerate(){
+            let key=sequence.ranges.get(i).unwrap_or(&sequence.ranges[0]).2;
+            let node=self.overlay.lookup(key).ok_or("whole sequence missing range identity")?;
+            if values.get(field)!=Some(&node){
+                return Err("whole sequence field order or padding".into());
+            }
+        }
+        sequence.sealed=true;
+        Ok(())
+    }
+    pub(crate) fn finish_sequence(&self,graph_ops:usize)->R<()>{
+        if let Some(sequence)=&self.sequence{
+            if graph_ops>MAX_SEQUENCE_GRAPH_OPS{return Err("whole sequence graph write budget".into());}
+            if graph_ops>0&&!sequence.sealed{return Err("whole sequence incomplete at commit".into());}
+        }
+        Ok(())
     }
     pub(crate) fn bytes_for(&self,node:NodeId)->R<Bytes>{
         if !self.readback {return Err("ungranted value readback".into());}
@@ -773,7 +846,7 @@ fn main()->Int {
         // A structurally valid legacy key layout but invalid canonical text.
         run_value_program(&prog(WRITE), &mut s, write, &[bad]).unwrap();
         let before=snapshot(&s);
-        let binding=ValueBinding{grant:read,encoding:e,inputs:vec![good],slice_input:None,readback:false,fields:BTreeSet::new()};
+        let binding=ValueBinding{grant:read,encoding:e,inputs:vec![good],slice_input:None,readback:false,sequence:None,fields:BTreeSet::new()};
         let error=PreparedValues::prepare(&s,binding,read.kind).err().unwrap();
         assert!(error.contains("noncanonical stored text padding"),"{error}");
         assert_eq!(snapshot(&s),before);
@@ -802,13 +875,13 @@ fn main()->Int {
             initial.edges.len() + 2 * (NIBBLES + 3)
         );
         assert_eq!(committed.symbols, initial.symbols);
-        let a = DomainView::prepare(&s, read).unwrap();
+        let a = DomainView::prepare(&s, read,MAX_NEW).unwrap();
         let va = a.values[&key(KEY_A)];
         let vb = a.values[&key(KEY_B)];
         assert_ne!(va, vb);
         drop(s);
         let mut s = f.open();
-        let a = DomainView::prepare(&s, read).unwrap();
+        let a = DomainView::prepare(&s, read,MAX_NEW).unwrap();
         assert_eq!(a.values[&key(KEY_A)], va);
         assert_eq!(a.values[&key(KEY_B)], vb);
         assert_eq!(
@@ -832,7 +905,7 @@ fn main()->Int {
             Val::Int(0)
         );
         run_value_program(&prog(WRITE), &mut s, b, &[key(KEY_A)]).unwrap();
-        assert_ne!(DomainView::prepare(&s, b).unwrap().values[&key(KEY_A)], va);
+        assert_ne!(DomainView::prepare(&s, b,MAX_NEW).unwrap().values[&key(KEY_A)], va);
         let wrong = ValueGrant {
             scope: b.scope,
             ..write
@@ -910,7 +983,7 @@ fn main()->Int {
         assert_eq!(s.commits(), initial.revision + 1);
         assert!(s.graph().exists(business, value));
         assert_eq!(
-            DomainView::prepare(&s, g).unwrap().values[&key(KEY_A)],
+            DomainView::prepare(&s, g,MAX_NEW).unwrap().values[&key(KEY_A)],
             value
         );
     }
@@ -920,7 +993,7 @@ fn main()->Int {
         let mut s = f.open();
         let g = grant(&s, false, 1);
         run_value_program(&prog(WRITE), &mut s, g, &[key(KEY_C)]).unwrap();
-        let view = DomainView::prepare(&s, g).unwrap();
+        let view = DomainView::prepare(&s, g,MAX_NEW).unwrap();
         let original = view.values[&key(KEY_C)];
         assert!(s.symbols().labels_of(original).is_empty());
         let mut b = s.builder();
@@ -939,7 +1012,7 @@ fn main()->Int {
         let f = Fixture::new();
         let mut s = f.open();
         let g = grant(&s, false, 1);
-        let view = DomainView::prepare(&s, g).unwrap();
+        let view = DomainView::prepare(&s, g,MAX_NEW).unwrap();
         // Bootstrap exactly the valid capacity using the canonical graph shape.
         let mut b = s.builder();
         for i in 0..MAX_MEMBERS {
@@ -1033,7 +1106,7 @@ fn main()->Int {
                 .is_none()
         );
         assert_eq!(snapshot(&s), after);
-        assert_eq!(DomainView::prepare(&s, g).unwrap().values.len(), 1);
+        assert_eq!(DomainView::prepare(&s, g,MAX_NEW).unwrap().values.len(), 1);
     }
     #[test]
     fn value_scope_member_anchor_and_layout_are_checked_before_lookup() {
@@ -1055,7 +1128,7 @@ fn main()->Int {
             .is_err()
         );
         assert_eq!(snapshot(&s), before);
-        let view = DomainView::prepare(&s, g).unwrap();
+        let view = DomainView::prepare(&s, g,MAX_NEW).unwrap();
         let mut b = s.builder();
         // Malformed chain may not be repaired by scanning arbitrary nodes.
         b.disconnect(view.atoms[0], view.atoms[1]);

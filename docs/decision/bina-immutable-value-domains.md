@@ -157,3 +157,7 @@ Final candidate regression after value domain `deb57bc`: Rust workspace
 exit 0 (**346 passed, 0 failed, 9 ignored**); Node agent cold-bundle
 check exit 0, 1/1. The added ignored subprocess worker ran separately
 inside the passing concurrency test.
+
+Final bridge regression after `7c62c9e`: Rust workspace exit 0 (**351 passed,
+0 failed, 9 ignored**), Node agent check exit 0, 1/1. The private subprocess
+worker is separately run by the concurrency test.

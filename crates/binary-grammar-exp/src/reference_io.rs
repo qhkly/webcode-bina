@@ -368,6 +368,7 @@ impl HostImports for ReferenceEffects<'_> {
         ) {
             ("input", [Ty::Int], Ty::Ref) | ("named", [Ty::Bytes], Ty::Ref)
             | ("ordinal", [Ty::Ref], Ty::Int) => true,
+            ("rows", [Ty::Ref], Ty::Int) | ("snapshot", [Ty::Ref, Ty::Int, Ty::Int], Ty::Int) => true,
             ("create", [Ty::Bytes], Ty::Int | Ty::Ref) => self.constructor.is_some(),
             ("create", parameters, Ty::Ref) => self.constructor.as_ref().is_some_and(|plan| {
                 parameters.len() == plan.fields.len() * 2
@@ -426,6 +427,42 @@ impl HostImports for ReferenceEffects<'_> {
         if import.name == "ordinal" {
             let [Val::Ref(n)] = args else { return Err("invalid reference ordinal".into()); };
             return Ok(Val::Int(self.reference_index(*n)?));
+        }
+        // Generic authorized field projection: owner/value ordinal pairs in
+        // canonical slot order. Layout, indexing and lookup policy are Bina's.
+        if matches!(import.name.as_str(), "rows" | "snapshot") {
+            let (field, output) = match args {
+                [Val::Ref(field)] if import.name == "rows" => (*field, None),
+                [Val::Ref(field), Val::Int(start), Val::Int(capacity)] if import.name == "snapshot" => {
+                    (*field, Some((usize::try_from(*start).map_err(|_| "invalid snapshot offset")?,
+                        usize::try_from(*capacity).map_err(|_| "invalid snapshot capacity")?)))
+                }
+                _ => return Err("invalid field projection".into()),
+            };
+            self.reference_index(field)?;
+            self.calls = self.calls.checked_sub(self.slots.len()).ok_or("reference query budget")?;
+            let rows = self.slots.iter().filter(|((_, key), _)| *key == field);
+            if let Some((start, capacity)) = output {
+                let count = rows.clone().count();
+                let end = capacity.checked_mul(2).and_then(|n| start.checked_add(n))
+                    .ok_or("snapshot range overflow")?;
+                if count > capacity || self.scratch.as_ref().is_none_or(|a| end > a.len()) {
+                    return Err("snapshot exceeds scratch allocation".into());
+                }
+                self.calls = self.calls.checked_sub(count).ok_or("reference query budget")?;
+                // Validate every ordinal before modifying local scratch cells.
+                for ((owner, _), slot) in rows.clone() {
+                    self.reference_index(*owner)?;
+                    self.reference_index(slot.current)?;
+                }
+                let cells = self.scratch.as_mut().unwrap();
+                for (i, ((owner, _), slot)) in rows.enumerate() {
+                    cells[start + i*2] = self.ids[owner];
+                    cells[start + i*2 + 1] = self.ids[&slot.current];
+                }
+                return Ok(Val::Int(count as i64));
+            }
+            return Ok(Val::Int(rows.count() as i64));
         }
         if import.name == "input" {
             let [Val::Int(index)] = args else {

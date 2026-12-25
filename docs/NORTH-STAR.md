@@ -46,6 +46,8 @@ Record nontrivial design decisions in implementation documentation or a decision
 
 Treat each optimization as a stable, versioned relation-owned Bina Optimization Unit (BOU), with explicit activation, dependency, validation and cost. Treat the proposed .bopt compiled artifact as disposable derived work, reusable across restart only after exact manifest/provenance validation. Keep one authoritative binary semantics and avoid whole-network scans. See [BOU and artifact/service roadmap](decision/bina-optimization-units.md) for the phased gates and future query/remote service boundary; these are development targets, not present capabilities. Apply the [three deployment gates](decision/bina-optimization-units.md#5-demand-driven-deployment-three-hard-decision-gates--按需部署拆分三条硬判据) before creating a separate service: independent survival/authority, measured resource benefit, and preserved atomic transactions.
 
+**Bina-defined specialized capabilities are a required direction:** transaction data, full-text search, cache, queues and logs must be definable and executable through Bina's own binary semantics and extensible structures, not merely external database wrappers. Reuse proven substrate; implement on demand and prove characteristic behavior, permissions, recovery and measurable benefit. Deployment (embedded or separate process) does not change the user-level contract or promise identical guarantees across these capabilities. See [specialized capability requirement](decision/bina-optimization-units.md#4-later-service-and-query-architecture--后续服务与查询方向).
+
 ## Engineering decision gate
 
 Before introducing syntax, a subsystem, or an optimization, ask:

@@ -44,6 +44,7 @@ pub(crate) struct Constructor {
     pub(crate) instance_of: NodeId,
     pub(crate) root: NodeId,
     pub(crate) scoped: bool,
+    pub(crate) remaining:usize,
     pub(crate) fields: BTreeMap<NodeId, BTreeSet<NodeId>>,
 }
 
@@ -157,7 +158,7 @@ struct ReferenceEffects<'a,'m> {
     builder: ChangeSetBuilder,
     constructor: Option<Constructor>,
     pending: Option<(NodeId, NodeId)>,
-    created_durable:Option<(NodeId,NodeId)>,
+    created_durable:BTreeMap<NodeId,NodeId>,
     allow_retain: bool,
     ids: BTreeMap<NodeId, i64>,
     slots: BTreeMap<(NodeId, NodeId), Slot>,
@@ -265,11 +266,12 @@ impl ReferenceEffects<'_,'_> {
         Ok(Val::Ref(self.node(index)?))
     }
     fn create_pairs(&mut self, pairs: Vec<(NodeId, NodeId)>) -> R<Val> {
-        let plan = self
+        let mut plan = self
             .constructor
             .take()
             .ok_or("constructor absent or already used")?;
-        if pairs.len() != plan.fields.len() || self.handles.len() >= MAX_HANDLES {
+        if plan.remaining>1&&(plan.scoped||self.policy.is_some()){return Err("multi-creation requires ordinary durable grant".into());}
+        if plan.remaining==0||pairs.len() != plan.fields.len() || self.handles.len() >= MAX_HANDLES {
             return Err("constructor requires every declared field exactly once".into());
         }
         let mut values = BTreeMap::new();
@@ -305,8 +307,13 @@ impl ReferenceEffects<'_,'_> {
         };
         if plan.scoped {
             self.pending = Some((owner, plan.root));
-        } else { self.created_durable=Some((owner,plan.class)); }
-        for ((field, targets), binding) in plan.fields.into_iter().zip(bindings) {
+        } else { self.created_durable.insert(owner,plan.class); }
+        plan.remaining-=1;
+        // Retain the exact original constructor contract only when another
+        // bounded durable creation is explicitly granted. The final use
+        // moves the target sets, preserving the old single-create path.
+        let fields=if plan.remaining>0{plan.fields.clone()}else{std::mem::take(&mut plan.fields)};
+        for ((field, targets), binding) in fields.into_iter().zip(bindings) {
             let value = values[&field];
             self.slots.insert(
                 (owner, field),
@@ -323,6 +330,7 @@ impl ReferenceEffects<'_,'_> {
         self.handles.push(owner);
         let handle = self.handles.len() as i64;
         self.ids.insert(owner, handle);
+        if plan.remaining>0{self.constructor=Some(plan);}
         Ok(Val::Int(handle))
     }
 }
@@ -718,7 +726,7 @@ impl ReferenceEffects<'_,'_> {
                     return Err("cannot assign a structural slot as a value".into());
                 }
                 let field = self.slots.get_mut(&key).ok_or("ungranted reference slot")?;
-                let created_matches=self.created_durable.is_some_and(|(owner,class)|owner==value&&field.target_class==Some(class));
+                let created_matches=self.created_durable.get(&value).is_some_and(|class|field.target_class==Some(*class));
                 if !field.targets.contains(&value)&&!created_matches {
                     return Err("reference value outside slot contract".into());
                 }
@@ -885,7 +893,7 @@ pub(crate) fn run_prepared_with_session(
         builder: store.builder(),
         allow_retain: constructor.as_ref().is_some_and(|c| c.scoped),
         pending: None,
-        created_durable:None,
+        created_durable:BTreeMap::new(),
         constructor,
         ids,
         slots,
@@ -1049,6 +1057,7 @@ mod construction_tests {
                     instance_of: NodeId(3001),
                     root: NodeId(3002),
                     scoped,
+                    remaining:1,
                     fields,
                 };
                 let mut expected = ChangeSetBuilder::new(4000);

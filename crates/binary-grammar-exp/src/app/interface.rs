@@ -77,6 +77,9 @@ impl Method {
         parts.extend(op.constants.iter().cloned());
         parts.push(op.create.clone().unwrap_or_default());
         parts.push(op.writes.to_string());
+        if op.create_limit > 1 {
+            parts.extend(["create-quota".into(), op.create_limit.to_string()]);
+        }
         let version = hash_parts(parts);
         let member = format!(
             "biface-method-{}",
@@ -117,6 +120,13 @@ impl Method {
             authority.clone(),
             format!("biface-writes-{}", op.writes),
         );
+        if op.create_limit > 1 {
+            add(
+                &mut edges,
+                authority.clone(),
+                format!("biface-create-quota-{}", op.create_limit),
+            );
+        }
         if let Some(create) = &op.create {
             let node = format!("biface-create-{version}");
             add(&mut edges, authority, node.clone());
@@ -411,6 +421,25 @@ mod tests {
                 .unwrap()
                 .version
         };
+        let reserve_version = |text: &str| {
+            App::parse(text)
+                .unwrap()
+                .interface_methods()
+                .unwrap()
+                .into_iter()
+                .find(|m| m.name == "reserve")
+                .unwrap()
+                .version
+        };
+        let legacy = reserve_version(&base);
+        assert_eq!(
+            legacy,
+            reserve_version(&base.replace("orders 1 result=", "orders:1 1 result="))
+        );
+        assert_ne!(
+            legacy,
+            reserve_version(&base.replace("orders 1 result=", "orders:2 1 result="))
+        );
         let a = version(&base);
         assert_eq!(
             a,

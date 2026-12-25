@@ -30,6 +30,7 @@ impl Fixture {
             "reference-mall-stock.bina",
             "reference-mall-reserve.bina",
             "reference-mall-orders.bina",
+            "reference-mall-reserve-pair.bina",
         ] {
             fs::copy(examples.join(name), root.join(name)).unwrap();
         }
@@ -227,4 +228,253 @@ fn nested_mall_methods_share_one_transaction_and_propagate_inner_failure() {
     f.ok(&["stock", "cup"], r#"{"stock":0}"#);
     f.ok(&["orders"], r#"{"orders":3}"#);
     assert_eq!(f.snapshot().commits, initial.commits + 3);
+}
+
+fn batch_fixture(quota: &str, writes: usize, split_scope: bool) -> Fixture {
+    let mut f = Fixture::new();
+    f.source = f.root.join("reference-mall-reserve-pair.bina");
+    let raw = fs::read_to_string(&f.app).unwrap();
+    let raw = if split_scope {
+        raw.replace("collection stock StockUnit tea-one tea-two cup-one","collection tea-stock StockUnit tea-one tea-two\ncollection cup-stock StockUnit cup-one").replace("stock:r,orders:r","tea-stock:r,cup-stock:r,orders:r").replace("stock:w,orders:r","tea-stock:w,cup-stock:w,orders:r")
+    } else {
+        raw
+    };
+    let stocks = "\n";
+    let scope = if split_scope {
+        "tea-stock:w,cup-stock:r,orders:r"
+    } else {
+        "stock:w,orders:r"
+    };
+    fs::write(&f.app,format!("{raw}{stocks}op reserve-pair reference-mall-reserve-pair.bina Product,RequestIdentity,Product,RequestIdentity available,reserved,open {scope} {quota} {writes} orders\n")).unwrap();
+    f.ok(&["init"], r#"{"result":"initialized"}"#);
+    f
+}
+#[test]
+fn two_item_root_creates_two_stable_orders_and_rolls_back_all_failures() {
+    let f = batch_fixture("orders:2", 2, false);
+    let initial = f.snapshot();
+    let original = fs::read_to_string(&f.source).unwrap();
+    // Existing input authority rejects duplicate opaque handles before execution.
+    f.error(
+        &["reserve-pair", "cup", "req-a", "cup", "req-b"],
+        "duplicate collection handles",
+    );
+    assert_eq!(f.snapshot(), initial);
+    f.error(
+        &["reserve-pair", "tea", "req-a", "cup", "req-a"],
+        "duplicate collection handles",
+    );
+    assert_eq!(f.snapshot(), initial);
+    // Separate real Store: cup already consumed; first tea reservation is
+    // staged and the second sees no cup. Both newly staged effects disappear.
+    {
+        let sold = batch_fixture("orders:2", 2, false);
+        sold.ok(&["reserve", "cup", "req-d"], r#"{"result":"created"}"#);
+        let before = sold.snapshot();
+        sold.error(
+            &["reserve-pair", "tea", "req-a", "cup", "req-b"],
+            "batch stock unavailable",
+        );
+        assert_eq!(sold.snapshot(), before);
+        sold.ok(&["stock", "tea"], r#"{"stock":2}"#);
+        sold.ok(&["orders"], r#"{"orders":1}"#);
+    }
+    // Complete both child allocations then fail on an explicit root invariant.
+    let marker = "let separate:Bool=";
+    let bad = original.replace(
+        marker,
+        "let stopped:Bool=assert(false,\"batch after two abort\"); let separate:Bool=",
+    );
+    assert_ne!(bad, original);
+    fs::write(&f.source, bad).unwrap();
+    f.error(
+        &["reserve-pair", "tea", "req-a", "cup", "req-b"],
+        "batch after two abort",
+    );
+    assert_eq!(f.snapshot(), initial);
+    let third = original.replace(
+        marker,
+        "let third:Ref=create_order(refs.get(first,\"unit\"),product_one,request_one); let separate:Bool=",
+    );
+    fs::write(&f.source, third).unwrap();
+    f.error(
+        &["reserve-pair", "tea", "req-a", "cup", "req-b"],
+        "ungranted reference capability",
+    );
+    assert_eq!(f.snapshot(), initial);
+    // First construction is valid, second attempts a mismatched nominal unit.
+    let bad=original.replace("    refs.create(\"order-product\",product,\"unit\",unit,","    let target:Ref=if request==refs.input(4){product}else{unit}; refs.create(\"order-product\",product,\"unit\",target,");
+    assert_ne!(bad, original);
+    fs::write(&f.source, bad).unwrap();
+    f.error(
+        &["reserve-pair", "tea", "req-a", "cup", "req-b"],
+        "invalid constructor field or value type",
+    );
+    assert_eq!(f.snapshot(), initial);
+    fs::write(&f.source, &original).unwrap();
+    f.ok(
+        &["reserve-pair", "tea", "req-a", "cup", "req-b"],
+        r#"{"orders":2}"#,
+    );
+    let committed = f.snapshot();
+    assert_eq!(committed.commits, initial.commits + 1);
+    f.ok(&["stock", "tea"], r#"{"stock":1}"#);
+    f.ok(&["stock", "cup"], r#"{"stock":0}"#);
+    f.ok(&["orders"], r#"{"orders":2}"#);
+    // Reopened durable graph: two distinct order IDs, correct request/product
+    // associations and their different actual reserved StockUnit identities.
+    {
+        use binary_grammar_exp::typed_reference_io::{Vocabulary, inspect_property};
+        let s = Store::open(&f.store).unwrap();
+        let id = |label: &str| s.symbols().resolve(label).unwrap();
+        let vocabulary = Vocabulary {
+            instance_of: id("instance-of"),
+            has_field: id("has-field"),
+            value_type: id("value-type"),
+        };
+        let get = |owner, field: &str| {
+            inspect_property(&s, s.commits(), vocabulary, owner, id(field), 16384)
+                .unwrap()
+                .value
+        };
+        let rows = s.graph().outgoing(id("orders"));
+        assert_eq!(rows.len(), 2);
+        assert_ne!(rows[0], rows[1]);
+        assert!(rows.iter().all(|r| !initial.nodes.contains(r)));
+        let first = *rows
+            .iter()
+            .find(|r| get(**r, "request") == id("req-a"))
+            .unwrap();
+        let second = *rows
+            .iter()
+            .find(|r| get(**r, "request") == id("req-b"))
+            .unwrap();
+        assert_eq!(get(first, "order-product"), id("tea"));
+        assert_eq!(get(second, "order-product"), id("cup"));
+        let u1 = get(first, "unit");
+        let u2 = get(second, "unit");
+        assert_ne!(u1, u2);
+        assert_eq!(get(u1, "stock-status"), id("reserved"));
+        assert_eq!(get(u2, "stock-status"), id("reserved"));
+    }
+    // A committed request for the second item aborts the staged first new order.
+    f.error(
+        &["reserve-pair", "tea", "req-c", "cup", "req-b"],
+        "batch request already exists",
+    );
+    assert_eq!(f.snapshot(), committed);
+    f.error(
+        &["reserve-pair", "tea", "req-a", "cup", "req-b"],
+        "batch request already exists",
+    );
+    assert_eq!(f.snapshot(), committed);
+    // Legacy single reservation unchanged, including idempotent same request.
+    f.ok(&["reserve", "tea", "req-c"], r#"{"result":"created"}"#);
+    let last = f.snapshot();
+    assert_eq!(last.commits, committed.commits + 1);
+    f.ok(
+        &["reserve", "tea", "req-c"],
+        r#"{"result":"already-created"}"#,
+    );
+    assert_eq!(f.snapshot(), last);
+    f.ok(&["orders"], r#"{"orders":3}"#);
+}
+#[test]
+fn multi_create_requires_explicit_quota_and_second_item_authority() {
+    for (quota, writes, split, reason) in [
+        ("orders", 2, false, "ungranted reference capability"),
+        ("orders:2", 1, false, "reference write budget"),
+        ("orders:2", 2, true, "reference slot is read-only"),
+    ] {
+        let f = batch_fixture(quota, writes, split);
+        let before = f.snapshot();
+        f.error(&["reserve-pair", "tea", "req-a", "cup", "req-b"], reason);
+        assert_eq!(f.snapshot(), before);
+        f.ok(&["stock", "tea"], r#"{"stock":2}"#);
+        f.ok(&["stock", "cup"], r#"{"stock":1}"#);
+        f.ok(&["orders"], r#"{"orders":0}"#);
+    }
+    let root = Fixture::new();
+    let raw = fs::read_to_string(&root.app).unwrap();
+    for quota in ["orders:0", "orders:65", "orders:64"] {
+        let app = format!(
+            "{raw}\nop reserve-pair reference-mall-reserve-pair.bina Product,RequestIdentity,Product,RequestIdentity available,reserved,open stock:w,orders:r {quota} 2 orders\n"
+        );
+        assert!(binary_grammar_exp::app::App::parse(&app).is_err());
+    }
+}
+#[test]
+fn batch_concurrency_and_resident_failure_preserve_single_commit() {
+    let f = batch_fixture("orders:2", 2, false);
+    let initial = f.snapshot();
+    let spawn = |a: &str, b: &str| {
+        f.command()
+            .args(["reserve-pair", "tea", a, "cup", b])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let one = spawn("req-a", "req-b");
+    let two = spawn("req-c", "req-d");
+    let mut successes = 0;
+    for (out, a, b) in [
+        (one.wait_with_output().unwrap(), "req-a", "req-b"),
+        (two.wait_with_output().unwrap(), "req-c", "req-d"),
+    ] {
+        let out = if !out.status.success()
+            && String::from_utf8_lossy(&out.stderr).contains("writer.lock held")
+        {
+            f.run(&["reserve-pair", "tea", a, "cup", b])
+        } else {
+            out
+        };
+        if out.status.success() {
+            successes += 1;
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                r#"{"orders":2}"#
+            );
+        } else {
+            assert!(out.stdout.is_empty());
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("batch stock unavailable"),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+    assert_eq!(successes, 1);
+    assert_eq!(f.snapshot().commits, initial.commits + 1);
+    f.ok(&["stock", "tea"], r#"{"stock":1}"#);
+    f.ok(&["stock", "cup"], r#"{"stock":0}"#);
+    f.ok(&["orders"], r#"{"orders":2}"#);
+    let f = batch_fixture("orders:2", 2, false);
+    let initial = f.snapshot();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bina"))
+        .arg("app-session")
+        .arg(&f.app)
+        .arg(&f.store)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"reserve-pair tea req-a cup req-b\nreserve-pair tea req-c cup req-d\nquit\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        r#"{"orders":2}"#
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("batch stock unavailable"));
+    assert_eq!(f.snapshot().commits, initial.commits + 1);
+    f.ok(&["stock", "tea"], r#"{"stock":1}"#);
+    f.ok(&["stock", "cup"], r#"{"stock":0}"#);
+    f.ok(&["orders"], r#"{"orders":2}"#);
 }

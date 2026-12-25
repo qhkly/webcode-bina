@@ -411,7 +411,7 @@ pub fn run_typed_collections_references(
     max_writes: usize,
 ) -> R<(Val, Option<CommitInfo>)> {
     let result = run_typed_collection_impl(
-        program, store, revision, vocabulary, extra_handles, scopes, None,
+        program, store, revision, vocabulary, extra_handles, scopes, None, 0,
         max_edges, max_calls, max_writes, None, None,
     )?;
     Ok((result.value, result.commit))
@@ -439,7 +439,7 @@ pub fn run_typed_collection_creation(
         return Err("constructor target is outside the collection scope".into());
     }
     run_typed_collection_impl(
-        program, store, revision, vocabulary, extra_handles, scopes, Some(create),
+        program, store, revision, vocabulary, extra_handles, scopes, Some(create), 1,
         max_edges, max_calls, max_writes, None, None,
     )
 }
@@ -449,7 +449,7 @@ pub fn run_typed_collection_creation(
 #[derive(Clone,PartialEq,Eq)]
 struct AuthorityKey {
     revision:u64, vocabulary:[NodeId;3], extra:Vec<NodeId>,
-    scopes:Vec<(NodeId,NodeId,bool)>, create:Option<(NodeId,NodeId)>,
+    scopes:Vec<(NodeId,NodeId,bool)>, create:Option<(NodeId,NodeId,usize)>,
     budgets:[usize;3],
 }
 #[derive(Clone)]
@@ -473,6 +473,8 @@ impl AuthorityCache {
         self.entries.push((key,prepared));
     }
 }
+// App roots may explicitly pass a bounded durable creation quota. Public
+// typed/scoped/policy wrappers above retain their historical 0/1 grants.
 pub(crate) fn run_typed_collection_impl(
     program: &Program,
     store: &mut Store,
@@ -481,6 +483,7 @@ pub(crate) fn run_typed_collection_impl(
     extra_handles: &[NodeId],
     scopes: &[CollectionGrant],
     create: Option<CreateGrant>,
+    create_limit:usize,
     max_edges: usize,
     max_calls: usize,
     max_writes: usize,
@@ -497,9 +500,10 @@ pub(crate) fn run_typed_collection_impl(
     {
         return Err("stale revision or collection budget".into());
     }
+    if create.is_some()!=(create_limit>0)||create_limit>MAX_HANDLES||create_limit>1&&create_limit>max_calls||create.is_some_and(|g|!scopes.iter().any(|s|s.root==g.root&&s.class==g.class)){return Err("invalid collection creation grant or budget".into());}
     let key=AuthorityKey{revision,vocabulary:[vocabulary.instance_of,vocabulary.has_field,vocabulary.value_type],
         extra:extra_handles.to_vec(),scopes:scopes.iter().map(|s|(s.root,s.class,s.writable)).collect(),
-        create:create.map(|g|(g.root,g.class)),budgets:[max_edges,max_calls,max_writes]};
+        create:create.map(|g|(g.root,g.class,create_limit)),budgets:[max_edges,max_calls,max_writes]};
     if let Some(prepared)=authority.as_deref_mut().and_then(|cache|cache.find(&key)){
         return run_prepared_with_session(program,store,&prepared.handles,prepared.ids,prepared.slots,
             prepared.fields,max_calls,max_writes,prepared.constructor,None,session);
@@ -593,7 +597,7 @@ pub(crate) fn run_typed_collection_impl(
     let prepared=(std::mem::take(&mut reader.cache),std::mem::take(&mut reader.semantic_cache));
     drop(reader);
     run_typed_creation_impl(
-        program, store, revision, vocabulary, &handles, &grants, create, false,
+        program, store, revision, vocabulary, &handles, &grants, create, false, create_limit,
         remaining, max_calls, max_writes, None, session, Some(prepared), authority.map(|a|(a,key)),
     )
 }
@@ -615,7 +619,7 @@ pub fn run_typed_creation(
     max_writes: usize,
 ) -> R<ReferenceRun> {
     run_typed_creation_impl(
-        program, store, revision, vocabulary, handles, grants, create, false, max_edges, max_calls,
+        program, store, revision, vocabulary, handles, grants, create, false, usize::from(create.is_some()), max_edges, max_calls,
         max_writes, None, None, None, None,
     )
 }
@@ -645,6 +649,7 @@ pub fn run_typed_scoped_creation(
         grants,
         Some(create),
         true,
+        1,
         max_edges,
         max_calls,
         max_writes,
@@ -751,6 +756,7 @@ pub fn run_typed_creation_with_policy(
         grants,
         create,
         scoped,
+        usize::from(create.is_some()),
         max_edges,
         max_calls,
         max_writes,
@@ -831,6 +837,7 @@ fn run_typed_creation_impl(
     grants: &[FieldGrant],
     create: Option<CreateGrant>,
     scoped: bool,
+    create_limit:usize,
     max_edges: usize,
     max_calls: usize,
     max_writes: usize,
@@ -848,6 +855,7 @@ fn run_typed_creation_impl(
     {
         return Err("stale revision or typed reference budget".into());
     }
+    if create.is_some()!=(create_limit>0)||create_limit>1&&(scoped||policy.is_some()||create_limit>max_calls||create_limit>MAX_HANDLES.saturating_sub(handles.len())){return Err("invalid durable creation budget".into());}
     let graph = store.graph();
     let voc = [
         vocabulary.instance_of,
@@ -971,7 +979,7 @@ fn run_typed_creation_impl(
             reader.semantic_node(ty)?;
             let targets = selector.select(ty, &mut reader.policy)?;
             remaining_targets = remaining_targets
-                .checked_sub(targets.len())
+                .checked_sub(targets.len().checked_mul(create_limit).ok_or("typed target budget")?)
                 .ok_or("typed target budget")?;
             if targets.is_empty() {
                 return Err("constructor has no valid visible value".into());
@@ -983,6 +991,7 @@ fn run_typed_creation_impl(
             instance_of: vocabulary.instance_of,
             root: g.root,
             scoped,
+            remaining:create_limit,
             fields,
         })
     } else {

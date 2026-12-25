@@ -14,7 +14,7 @@ use crate::{
     grammar::{FactSpec, World},
     persist,
     typed_reference_io::{
-        run_typed_collection_creation, run_typed_collections_references, CollectionGrant,
+        run_typed_collections_references, CollectionGrant,
         CreateGrant, Vocabulary,
     },
 };
@@ -30,6 +30,7 @@ use std::{
 
 type R<T> = Result<T, String>;
 const MAX_DECLARATION: usize = 64 * 1024;
+const MAX_APP_EFFECTS:usize=64;
 const VOCAB: [&str; 3] = ["instance-of", "has-field", "value-type"];
 type Fields = BTreeMap<String, String>;
 #[derive(Debug)]
@@ -49,6 +50,7 @@ struct Operation {
     constants: Vec<String>,
     scopes: Vec<(String, bool)>,
     create: Option<String>,
+    create_limit:usize,
     writes: usize,
     output: Output,
 }
@@ -232,9 +234,14 @@ impl App {
                         let writes = writes
                             .parse::<usize>()
                             .map_err(|_| "invalid write budget")?;
-                        if writes > 64 {
+                        if writes > MAX_APP_EFFECTS {
                             return Err("write budget exceeds app limit".into());
                         }
+                        let (create,create_limit)=if *create=="-"{(None,0)}else if let Some((root,quota))=create.split_once(':'){
+                            let quota=quota.parse::<usize>().map_err(|_|"invalid creation budget")?;
+                            if quota==0||quota>MAX_APP_EFFECTS||quota>1&&writes+quota>MAX_APP_EFFECTS{return Err("creation budget exceeds app effect limit".into());}
+                            (Some(name(root)?),quota)
+                        }else{(Some(name(create)?),1)};
                         put(
                             &mut app.operations,
                             name(label)?,
@@ -243,11 +250,8 @@ impl App {
                                 args: list(args)?,
                                 constants: list(constants)?,
                                 scopes,
-                                create: if *create == "-" {
-                                    None
-                                } else {
-                                    Some(name(create)?)
-                                },
+                                create,
+                                create_limit,
                                 writes,
                                 output: output(result)?,
                             },
@@ -512,7 +516,7 @@ impl App {
             let use_cache=program.imports().iter().any(|i|i.alias=="cache");
             let domain=scopes.iter().map(|s|(s.root,s.class)).collect();
             let memory=if use_cache {Some(banks.get(&domain))} else {None};
-            let result=run_typed_collection_impl(&program,store,revision,vocabulary,&extra,&scopes,create,
+            let result=run_typed_collection_impl(&program,store,revision,vocabulary,&extra,&scopes,create,op.create_limit,
                 16384,4096,op.writes,memory,authority)
                 .map_err(|message|format!("app {operation}: {message}"))?;
             // A graph-writing operation outside the cache-aware code path
@@ -524,9 +528,9 @@ impl App {
                 root: Self::id(store, root)?,
                 class: Self::id(store, &self.collections[root].class)?,
             };
-            run_typed_collection_creation(
-                &program, store, revision, vocabulary, &extra, &scopes, create, 16384, 4096,
-                op.writes,
+            run_typed_collection_impl(
+                &program, store, revision, vocabulary, &extra, &scopes, Some(create),op.create_limit,16384,4096,
+                op.writes,None,None,
             )
             .map_err(|message| format!("app {operation}: {message}"))?
             .value

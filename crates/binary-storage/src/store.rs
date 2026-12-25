@@ -117,7 +117,7 @@ pub struct Store {
     wal: Option<File>,
     /// Cross-process single-writer gate (`writer.lock`, flock'd while the
     /// store is open). `None` for in-memory stores.
-    writer_lock: Option<File>,
+    writer_lock: Option<WriterGate>,
     kernel: KernelInfo,
     commits: u64,
     wal_records: u64,
@@ -126,21 +126,38 @@ pub struct Store {
     pub durable: bool,
 }
 
+/// A writer gate belongs to the logical Store, not to any unrelated
+/// process that temporarily inherits its file description before exec.
+#[derive(Debug)]
+struct WriterGate(File);
+
+impl Drop for WriterGate {
+    fn drop(&mut self) {
+        // Normal ownership release must unlock even if a concurrent Unix
+        // fork temporarily inherited this open file description before
+        // CLOEXEC takes effect. On failure, File drop retains the old
+        // conservative close-based fallback. Never remove the lockfile.
+        let _ = self.0.unlock();
+    }
+}
+
 /// Take the cross-process single-writer gate for `dir`.
 ///
 /// `std::fs::File::try_lock` semantics (the reason for this choice over
 /// lockfile-with-pid or `O_EXCL` create): the lock is an OS-level advisory
 /// lock on the open *file description* (a `flock` on Unix, `LockFileEx` on
-/// Windows) and — critically — is released by the OS when that description
-/// closes, including when the whole process dies. A crashed writer
-/// therefore cannot leave a stale lock that wedges the directory forever,
-/// which an `O_EXCL` lockfile would. `try_lock` makes a second opener fail
+/// Windows). Normal Store drop explicitly releases the lock, after the WAL
+/// field is dropped. Process death closes that process's descriptors; the
+/// OS releases the lock when the last reference closes, including any
+/// temporarily inherited Unix description. It does not depend on removing
+/// a lockfile, unlike an `O_EXCL`-based lock. This does not authorize a child
+/// to use an inherited Store. `try_lock` makes a second opener fail
 /// fast with a clear message instead of queueing behind a long-lived
 /// holder. Known bounds: on NFS locks are advisory-only and may not be
 /// enforced by the server — the supported deployment is local disk. It
 /// guards writers, not readers-without-`Store`; anything bypassing
 /// `Store::open` bypasses the gate.
-fn acquire_writer_lock(dir: &Path) -> io::Result<File> {
+fn acquire_writer_lock(dir: &Path) -> io::Result<WriterGate> {
     let path = dir.join("writer.lock");
     let file = OpenOptions::new().create(true).read(true).write(true).open(&path)?;
     // `try_lock` fails with `WouldBlock` when another description holds it.
@@ -150,7 +167,7 @@ fn acquire_writer_lock(dir: &Path) -> io::Result<File> {
             "store is already open by another process (writer.lock held)",
         ));
     }
-    Ok(file)
+    Ok(WriterGate(file))
 }
 
 impl Store {

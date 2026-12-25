@@ -341,10 +341,18 @@ impl App {
             }
         }
         let value_kinds=self.value_domains.values().map(|d|d.kind.as_str()).collect::<BTreeSet<_>>();
-        // First bridge is local application execution only; the existing
-        // published/native contracts must not silently acquire a new wire type.
-        if !self.value_domains.is_empty()&&(self.interface.is_some()||!self.artifacts.is_empty()){
-            return Err("value-domain pilot is local application only".into());
+        // A value-domain interface is allowed only as an explicitly marked
+        // command pilot. Ordinary services still refuse it; every dynamic
+        // method requires an explicit semantic revision and typed wire shape.
+        if !self.value_domains.is_empty(){
+            if !self.artifacts.is_empty(){return Err("value-domain native artifacts are not supported".into());}
+            if self.interface.is_some() {
+                let command=self.interface_command.as_ref().ok_or("dynamic interface requires explicit command pilot")?;
+                if !self.value_uses.get(&command.0).is_some_and(|u|u.quota>0) ||
+                    self.value_uses.keys().any(|n|!self.interface_versions.contains_key(n)){
+                    return Err("dynamic command pilot requires a value-bound command and explicit versions".into());
+                }
+            }
         }
         for (root,d) in &self.value_domains {
             unique(root)?;
@@ -524,6 +532,11 @@ impl App {
         Ok(ArtifactIdentity{receipt_anchor:version,dependency_hash:dependency_hash.to_vec(),key:format!("{}:{}:{}:{}:{}:{}:{}:{}",
             anchor.0,unit.0,scope.0,target.0,version.0,definition.0,dependency.0,digest.0)})
     }
+    fn resolve_value_grant(&self,store:&Store,usage:&ValueUseDecl)->R<ValueGrant>{
+        let domain=self.value_domains.get(&usage.domain).ok_or("unknown value domain")?;
+        Ok(ValueGrant{root:Self::id(store,&usage.domain)?,kind:Self::id(store,&domain.kind)?,
+            scope:Self::id(store,&domain.scope)?,members:Self::id(store,&value_members(&usage.domain))?,quota:usage.quota})
+    }
     pub fn execute(
         &self,
         store: &mut Store,
@@ -608,10 +621,8 @@ impl App {
             return Err("app operation must return Int".into());
         }
         let revision = store.commits();
-        let value = if let (Some(u),Some(d))=(use_values,domain) {
-            let binding=ValueBinding{grant:ValueGrant{
-                root:Self::id(store,&u.domain)?,kind:Self::id(store,&d.kind)?,scope:Self::id(store,&d.scope)?,
-                members:Self::id(store,&value_members(&u.domain))?,quota:u.quota},
+        let value = if let Some(u)=use_values {
+            let binding=ValueBinding{grant:self.resolve_value_grant(store,u)?,
                 inputs:key_inputs,fields:u.fields.iter().map(|f|Self::id(store,f)).collect::<R<_>>()?};
             let create=op.create.as_ref().map(|root| -> R<CreateGrant>{Ok(CreateGrant{root:Self::id(store,root)?,class:Self::id(store,&self.collections[root].class)?})}).transpose()?;
             let result=run_typed_collection_with_values(&program,store,revision,vocabulary,&extra,&scopes,create,op.create_limit,

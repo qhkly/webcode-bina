@@ -16,9 +16,22 @@ struct CommandPilot {
 }
 impl ReadService {
     pub(super) fn open(declaration: &Path, dir: &Path, operations: &[String]) -> R<Self> {
+        Self::open_inner(declaration, dir, operations, false)
+    }
+    fn open_inner(
+        declaration: &Path,
+        dir: &Path,
+        operations: &[String],
+        command_pilot: bool,
+    ) -> R<Self> {
         let app = App::parse(&read_bounded(declaration, MAX_DECLARATION)?)?;
-        if !app.value_domains.is_empty() {
-            return Err("value-domain pilot is local application only".into());
+        if !app.value_domains.is_empty()
+            && (!command_pilot || app.interface_command.is_none() || app.interface.is_none())
+        {
+            return Err(
+                "value-domain pilot is local application only unless explicitly command-bound"
+                    .into(),
+            );
         }
         if operations.is_empty() || operations.len() > 64 {
             return Err("read operation allowlist required (1..64)".into());
@@ -69,7 +82,7 @@ impl ReadService {
         command: &str,
         reads: &[String],
     ) -> R<Self> {
-        let mut service = Self::open(declaration, dir, reads)?;
+        let mut service = Self::open_inner(declaration, dir, reads, true)?;
         if service.publication_epoch.is_some() {
             return Err("command pilot disabled for managed publication".into());
         }
@@ -80,6 +93,30 @@ impl ReadService {
             .ok_or("no declared local command")?;
         if command != declared {
             return Err("command pilot must select the declared command".into());
+        }
+        if !service.app.value_domains.is_empty() {
+            let chosen = service
+                .app
+                .value_uses
+                .get(declared)
+                .ok_or("command has no value domain grant")?;
+            if chosen.quota == 0
+                || service.allowed.iter().any(|name| {
+                    service
+                        .app
+                        .value_uses
+                        .get(name)
+                        .is_some_and(|u| u.domain != chosen.domain)
+                })
+            {
+                return Err("command pilot read domain must match its declared command".into());
+            }
+            // Validate the actual bounded graph domain, not just the method
+            // signature metadata, before opening the listener.
+            crate::value_domain::ValueOverlay::prepare(
+                &service.store,
+                service.app.resolve_value_grant(&service.store, chosen)?,
+            )?;
         }
         service
             .app

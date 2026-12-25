@@ -1331,3 +1331,564 @@ fn local_command_marker_is_required_in_authoritative_interface_graph() {
     );
     assert_eq!(durable_shape(&f), corrupt);
 }
+
+const DYNAMIC_SERVICE: &str = "dynamic-mall-pilot";
+const DBATCH: &str = "9f17e2d4e8a54d3fb23f72eea5b6107c";
+const DREQ1: &str = "9f17e2d4e8a54d3fb23f72eea5b6107d";
+const DREQ2: &str = "9f17e2d4e8a54d3fb23f72eea5b6107e";
+const DBATCH2: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const DREQ3: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const DREQ4: &str = "cccccccccccccccccccccccccccccccc";
+fn dynamic_args(batch: &str, one: &str, two: &str) -> String {
+    format!("&arg={batch}&arg=tea&arg={one}&arg=cup&arg={two}")
+}
+fn dynamic_command_fixture() -> Fixture {
+    let mut f = Fixture::new();
+    let dir = f.app.parent().unwrap();
+    for name in [
+        "mall-dynamic-command-pilot.bapp",
+        "reference-mall-dynamic-purchase.bina",
+        "reference-mall-dynamic-status.bina",
+        "reference-mall-stock.bina",
+        "reference-mall-orders.bina",
+    ] {
+        fs::copy(dir.join(name), f.root.join(name)).unwrap();
+    }
+    let purchase = fs::read_to_string(f.root.join("reference-mall-dynamic-purchase.bina")).unwrap();
+    let status = fs::read_to_string(f.root.join("reference-mall-dynamic-status.bina")).unwrap();
+    fs::write(
+        f.root.join("dynamic-other.bina"),
+        purchase.replace("buyer-a", "buyer-b"),
+    )
+    .unwrap();
+    fs::write(
+        f.root.join("dynamic-v2.bina"),
+        purchase.replace("batch-v1", "batch-v2"),
+    )
+    .unwrap();
+    fs::write(
+        f.root.join("dynamic-status-other.bina"),
+        status.replace("buyer-a", "buyer-b"),
+    )
+    .unwrap();
+    f.app = f.root.join("mall-dynamic-command-pilot.bapp");
+    let mut raw = fs::read_to_string(&f.app).unwrap();
+    // Separately trusted local operations, never remotely enabled as commands.
+    raw.push_str("op purchase-other dynamic-other.bina KeyIdentity,Product,KeyIdentity,Product,KeyIdentity available,reserved,open,buyer-b,batch-v1,first,second stock:w,orders:r orders:2 2 orders\nvalue-use purchase-other mall-keys 3 order-batch,request\ninterface-version purchase-other 1\n");
+    raw.push_str("op purchase-v2 dynamic-v2.bina KeyIdentity,Product,KeyIdentity,Product,KeyIdentity available,reserved,open,buyer-a,batch-v2,first,second stock:w,orders:r orders:2 2 orders\nvalue-use purchase-v2 mall-keys 3 order-batch,request\ninterface-version purchase-v2 2\n");
+    raw.push_str("value-domain extra-keys KeyIdentity buyer-b\nop status-extra dynamic-status-other.bina KeyIdentity buyer-b,batch-v1,batch-v2,first,second stock:r,orders:r - 0 result=0:unknown,1:committed\nvalue-use status-extra extra-keys 0 -\ninterface-version status-extra 1\n");
+    fs::write(&f.app, raw).unwrap();
+    ok(f.cli(&["init"]));
+    f
+}
+fn dcall(addr: &str, token: &str, method: &str, version: &str, args: &str) -> (u16, String) {
+    call(addr, token, DYNAMIC_SERVICE, method, version, args)
+}
+fn dshape(
+    f: &Fixture,
+) -> (
+    (
+        u64,
+        u64,
+        Vec<binary_core::NodeId>,
+        Vec<(binary_core::NodeId, binary_core::NodeId)>,
+    ),
+    Vec<(binary_core::NodeId, String)>,
+) {
+    let shape = durable_shape(f);
+    let store = binary_storage::Store::open(&f.store).unwrap();
+    let mut labels = shape
+        .2
+        .iter()
+        .flat_map(|n| {
+            store
+                .symbols()
+                .labels_of(*n)
+                .iter()
+                .map(|l| (*n, l.clone()))
+        })
+        .collect::<Vec<_>>();
+    labels.sort();
+    (shape, labels)
+}
+fn dynamic_client(addr: &str, token: &str, lost: bool) -> Child {
+    // Real independent Python client discovers the native graph contract and
+    // uses the advertised service, version, parameter encoding and order.
+    Command::new("python3").arg("-c").arg(r#"
+import os,sys,urllib.request,urllib.parse,json,socket
+addr,mode=sys.argv[1:3]
+token=os.environ['BINA_COMMAND_PILOT_TOKEN']
+headers={'Authorization':'Bearer '+token}
+with urllib.request.urlopen(urllib.request.Request('http://'+addr+'/v1/interface',headers=headers),timeout=4) as response:
+    description=json.load(response)
+assert description['service']=='dynamic-mall-pilot'
+assert {m['method'] for m in description['methods']}=={'purchase','stock','orders','batch-status'}
+method=next(m for m in description['methods'] if m['method']=='purchase')
+assert method['local_command_pilot'] is True
+assert [p['type'] for p in method['params']]==['KeyIdentity','Product','KeyIdentity','Product','KeyIdentity']
+assert [p['position'] for p in method['params'] if p.get('encoding')=='key128-lower-hex']==[0,2,4]
+status=next(m for m in description['methods'] if m['method']=='batch-status')
+domain=method['params'][0]['value_domain']
+assert len(domain)==64 and all(c in '0123456789abcdef' for c in domain)
+assert all(method['params'][i]['value_domain']==domain for i in (0,2,4))
+assert all('value_domain' not in method['params'][i] for i in (1,3))
+assert status['params']==[{'position':0,'type':'KeyIdentity','encoding':'key128-lower-hex','value_domain':domain}]
+args=['9f17e2d4e8a54d3fb23f72eea5b6107c','tea','9f17e2d4e8a54d3fb23f72eea5b6107d','cup','9f17e2d4e8a54d3fb23f72eea5b6107e']
+params=[('service',description['service']),('operation',method['method']),('version',method['version'])]
+params += [('arg',arg) for arg in args]
+body=urllib.parse.urlencode(params).encode('ascii')
+if mode=='lost':
+    host,port=addr.rsplit(':',1)
+    wire=('POST /v1/call HTTP/1.1\r\nHost: '+addr+'\r\nAuthorization: Bearer '+token+'\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: '+str(len(body))+'\r\n\r\n').encode('ascii')+body
+    s=socket.create_connection((host,int(port)),timeout=3)
+    s.sendall(wire)
+    s.shutdown(socket.SHUT_WR)
+    s.close()
+else:
+    headers['Content-Type']='application/x-www-form-urlencoded'
+    request=urllib.request.Request('http://'+addr+'/v1/call',data=body,headers=headers)
+    with urllib.request.urlopen(request,timeout=4) as response:
+        assert response.status==200
+        print(response.read().decode('utf-8'))
+"#).arg(addr).arg(if lost{"lost"}else{"normal"}).env("BINA_COMMAND_PILOT_TOKEN",token)
+        .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+}
+#[test]
+fn dynamic_native_key_wire_lost_reply_and_exact_atomic_recovery() {
+    let f = dynamic_command_fixture();
+    let initial = dshape(&f);
+    let token = ephemeral_token();
+    let other_token = ephemeral_token();
+    rejected_start(
+        &f,
+        "app-serve-http-local",
+        &["batch-status"],
+        None,
+        "local application only",
+    );
+    rejected_start(
+        &f,
+        "app-serve-http-command-pilot",
+        &["purchase", "status-extra"],
+        Some(&token),
+        "read domain must match",
+    );
+    rejected_start(
+        &f,
+        "app-serve-http-command-pilot",
+        &["purchase-other", "batch-status"],
+        Some(&token),
+        "select the declared command",
+    );
+    rejected_start(
+        &f,
+        "app-serve-http-command-pilot",
+        &["purchase", "batch-status"],
+        None,
+        "BINA_COMMAND_PILOT_TOKEN required",
+    );
+    assert_eq!(dshape(&f), initial);
+    let (worker, addr) = start_pilot(&f, &token);
+    let (status, desc) = describe(&addr, &token);
+    assert_eq!(status, 200);
+    assert!(desc.contains("\"encoding\":\"key128-lower-hex\""));
+    for private in [
+        "mall-keys",
+        "mall-key-scope",
+        "bval-members",
+        "buyer-a",
+        "order-batch",
+        "purchase-other",
+        "status-extra",
+    ] {
+        assert!(!desc.contains(private), "private contract metadata exposed");
+    }
+    let purchase = method_version(&desc, "purchase");
+    let batch_status = method_version(&desc, "batch-status");
+    let stock = method_version(&desc, "stock");
+    let orders = method_version(&desc, "orders");
+    let args = dynamic_args(DBATCH, DREQ1, DREQ2);
+    let revision = pilot_revision(&addr, &token);
+    assert_eq!(revision, initial.0.0);
+    assert_eq!(
+        dcall(
+            &addr,
+            &token,
+            "batch-status",
+            &batch_status,
+            &format!("&arg={DBATCH}")
+        ),
+        (200, r#"{"result":"unknown"}"#.into())
+    );
+    assert_eq!(
+        dcall(&addr, &other_token, "purchase", &purchase, &args).0,
+        401
+    );
+    assert_eq!(dcall(&addr, &token, "purchase", &stock, &args).0, 409);
+    assert_eq!(
+        call(&addr, &token, "wrong-service", "purchase", &purchase, &args).0,
+        403
+    );
+    assert_eq!(
+        dcall(&addr, &token, "purchase-other", &purchase, &args).0,
+        403
+    );
+    assert_eq!(
+        http(&addr, Some(&token), Some("operation=purchase&arg=a")).0,
+        409
+    );
+    for invalid in [
+        DBATCH.to_uppercase(),
+        "123".into(),
+        format!("0x{DBATCH}"),
+        "f".repeat(33),
+        "a".repeat(81),
+    ] {
+        assert_eq!(
+            dcall(
+                &addr,
+                &token,
+                "purchase",
+                &purchase,
+                &dynamic_args(&invalid, DREQ1, DREQ2)
+            )
+            .0,
+            400
+        );
+    }
+    assert_eq!(
+        dcall(
+            &addr,
+            &token,
+            "purchase",
+            &purchase,
+            &dynamic_args(DBATCH, "tea", DREQ2)
+        )
+        .0,
+        400
+    );
+    assert_eq!(
+        dcall(&addr, &token, "batch-status", &batch_status, "&arg=xyz").0,
+        400
+    );
+    let huge = format!(
+        "POST /v1/call HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 4097\r\n\r\n"
+    );
+    assert_eq!(http_raw(&addr, &huge).0, 413);
+    assert_eq!(
+        dcall(&addr, &token, "purchase", &purchase, &"&arg=a".repeat(65)).0,
+        400
+    );
+    assert_eq!(pilot_revision(&addr, &token), revision);
+    let lost = dynamic_client(&addr, &token, true)
+        .wait_with_output()
+        .unwrap();
+    assert!(
+        lost.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lost.stderr)
+    );
+    assert!(lost.stdout.is_empty());
+    assert_eq!(
+        dcall(
+            &addr,
+            &token,
+            "batch-status",
+            &batch_status,
+            &format!("&arg={DBATCH}")
+        ),
+        (200, r#"{"result":"committed"}"#.into())
+    );
+    assert_eq!(
+        dcall(&addr, &token, "stock", &stock, "&arg=tea"),
+        (200, r#"{"stock":1}"#.into())
+    );
+    assert_eq!(
+        dcall(&addr, &token, "stock", &stock, "&arg=cup"),
+        (200, r#"{"stock":0}"#.into())
+    );
+    assert_eq!(
+        dcall(&addr, &token, "orders", &orders, ""),
+        (200, r#"{"orders":2}"#.into())
+    );
+    assert_eq!(pilot_revision(&addr, &token), revision + 1);
+    drop(worker);
+    let committed = dshape(&f);
+    assert_eq!(
+        committed.1, initial.1,
+        "new key should not be a symbol alias"
+    );
+    {
+        let s = binary_storage::Store::open(&f.store).unwrap();
+        let members = s.symbols().resolve("bval-members-mall-keys").unwrap();
+        assert_eq!(s.graph().outgoing(members).len(), 3);
+    }
+    let (worker, addr) = start_pilot(&f, &token);
+    assert_eq!(describe(&addr, &token).1, desc);
+    assert_eq!(
+        dcall(&addr, &token, "purchase", &purchase, &args),
+        (200, r#"{"orders":2}"#.into())
+    );
+    assert_eq!(
+        dcall(
+            &addr,
+            &token,
+            "purchase",
+            &purchase,
+            &dynamic_args(DBATCH, DREQ3, DREQ4)
+        ),
+        (400, r#"{"error":"command_rejected"}"#.into())
+    );
+    // Three fresh key identities plus first item are staged before the second
+    // item fails. None may survive a failed command or its later status query.
+    assert_eq!(
+        dcall(
+            &addr,
+            &token,
+            "purchase",
+            &purchase,
+            &dynamic_args(DBATCH2, DREQ3, DREQ4)
+        )
+        .0,
+        400
+    );
+    assert_eq!(
+        dcall(
+            &addr,
+            &token,
+            "batch-status",
+            &batch_status,
+            &format!("&arg={DBATCH2}")
+        ),
+        (200, r#"{"result":"unknown"}"#.into())
+    );
+    assert_eq!(
+        dcall(&addr, &token, "stock", &stock, "&arg=tea"),
+        (200, r#"{"stock":1}"#.into())
+    );
+    assert_eq!(pilot_revision(&addr, &token), revision + 1);
+    drop(worker);
+    assert_eq!(dshape(&f), committed);
+    let audit = fs::read_to_string(f.root.join("http-audit")).unwrap();
+    assert!(audit.contains("operation=purchase outcome=ok"));
+    for private in [
+        token.as_str(),
+        other_token.as_str(),
+        DBATCH,
+        DREQ1,
+        DREQ2,
+        DBATCH2,
+        DREQ3,
+        DREQ4,
+    ] {
+        assert!(
+            !audit.contains(private),
+            "audit leaked key input or credential"
+        );
+    }
+}
+#[test]
+fn dynamic_native_key_wire_rejects_other_buyer_and_business_version() {
+    for operation in ["purchase-other", "purchase-v2"] {
+        let f = dynamic_command_fixture();
+        assert_eq!(
+            ok(f.cli(&["batch-status", DBATCH])),
+            r#"{"result":"unknown"}"#
+        );
+        assert_eq!(
+            ok(f.cli(&[operation, DBATCH, "tea", DREQ1, "cup", DREQ2])),
+            r#"{"orders":2}"#
+        );
+        let committed = dshape(&f);
+        let token = ephemeral_token();
+        let (worker, addr) = start_pilot(&f, &token);
+        let desc = describe(&addr, &token).1;
+        let version = method_version(&desc, "purchase");
+        let query = method_version(&desc, "batch-status");
+        assert_eq!(
+            dcall(
+                &addr,
+                &token,
+                "purchase",
+                &version,
+                &dynamic_args(DBATCH, DREQ1, DREQ2)
+            ),
+            (400, r#"{"error":"command_rejected"}"#.into())
+        );
+        let status = dcall(
+            &addr,
+            &token,
+            "batch-status",
+            &query,
+            &format!("&arg={DBATCH}"),
+        );
+        if operation == "purchase-other" {
+            assert_eq!(status, (400, r#"{"error":"query_rejected"}"#.into()));
+        } else {
+            assert_eq!(status, (200, r#"{"result":"committed"}"#.into()));
+        }
+        drop(worker);
+        assert_eq!(dshape(&f), committed);
+    }
+}
+#[test]
+fn independent_dynamic_python_clients_commit_once_with_no_predefined_keys() {
+    let f = dynamic_command_fixture();
+    let initial = dshape(&f);
+    let token = ephemeral_token();
+    let (worker, addr) = start_pilot(&f, &token);
+    let a = dynamic_client(&addr, &token, false);
+    let b = dynamic_client(&addr, &token, false);
+    for result in [a.wait_with_output().unwrap(), b.wait_with_output().unwrap()] {
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&result.stdout).trim(),
+            r#"{"orders":2}"#
+        );
+    }
+    assert_eq!(pilot_revision(&addr, &token), initial.0.0 + 1);
+    drop(worker);
+    let committed = dshape(&f);
+    assert_eq!(committed.1, initial.1);
+    let (worker, addr) = start_pilot(&f, &token);
+    let result = dynamic_client(&addr, &token, false)
+        .wait_with_output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    drop(worker);
+    assert_eq!(dshape(&f), committed);
+}
+#[test]
+fn dynamic_pilot_authority_graph_encoding_and_field_grants_are_mandatory() {
+    for (prefix, label) in [
+        ("biface-param-", "biface-encoding-key128-lower-hex"),
+        ("biface-value-field-", "order-batch"),
+    ] {
+        let f = dynamic_command_fixture();
+        let token = ephemeral_token();
+        let (worker, addr) = start_pilot(&f, &token);
+        let version = method_version(&describe(&addr, &token).1, "purchase");
+        drop(worker);
+        let mut store = binary_storage::Store::open(&f.store).unwrap();
+        let owner = store
+            .symbols()
+            .resolve(&format!("{prefix}{version}-0"))
+            .unwrap();
+        let target = store.symbols().resolve(label).unwrap();
+        assert!(store.graph().exists(owner, target));
+        let mut delta = store.builder();
+        delta.disconnect(owner, target);
+        store.commit(&delta.build()).unwrap();
+        drop(store);
+        let corrupt = dshape(&f);
+        rejected_start(
+            &f,
+            "app-serve-http-command-pilot",
+            &["purchase", "batch-status"],
+            Some(&token),
+            "interface graph shape mismatch",
+        );
+        assert_eq!(dshape(&f), corrupt);
+    }
+}
+
+#[test]
+fn dynamic_pilot_requires_explicit_marker_and_unmanaged_intact_domain() {
+    let f = dynamic_command_fixture();
+    let token = ephemeral_token();
+    let initial = dshape(&f);
+    let raw = fs::read_to_string(&f.app).unwrap();
+    let marker = raw
+        .lines()
+        .find(|l| l.starts_with("interface-command "))
+        .unwrap();
+    fs::write(&f.app, raw.replace(marker, "")).unwrap();
+    rejected_start(
+        &f,
+        "app-serve-http-command-pilot",
+        &["purchase", "batch-status"],
+        Some(&token),
+        "requires explicit command pilot",
+    );
+    fs::write(&f.app, &raw).unwrap();
+    assert_eq!(dshape(&f), initial);
+    // Ordinary Unix transport shares the same fail-closed read-service boundary.
+    let mut unix = Worker(
+        Command::new(env!("CARGO_BIN_EXE_bina"))
+            .arg("app-serve-local")
+            .arg(&f.app)
+            .arg(&f.store)
+            .arg(&f.socket)
+            .arg("batch-status")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = unix.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "unexpected dynamic Unix listener"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    let mut error = String::new();
+    unix.0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut error)
+        .unwrap();
+    assert!(
+        !status.success() && error.contains("local application only"),
+        "{error}"
+    );
+    assert_eq!(dshape(&f), initial);
+    // Managed publication cannot promote a dynamic command through the
+    // existing read-only publication mechanism or bypass a withdrawal.
+    let publication = publication(&f, Some(0), &["batch-status"]);
+    assert!(
+        publication.status.success(),
+        "{}",
+        String::from_utf8_lossy(&publication.stderr)
+    );
+    let published = dshape(&f);
+    rejected_start(
+        &f,
+        "app-serve-http-command-pilot",
+        &["purchase", "batch-status"],
+        Some(&token),
+        "disabled for managed publication",
+    );
+    assert_eq!(dshape(&f), published);
+
+    let f = dynamic_command_fixture();
+    let mut store = binary_storage::Store::open(&f.store).unwrap();
+    let root = store.symbols().resolve("mall-keys").unwrap();
+    let members = store.symbols().resolve("bval-members-mall-keys").unwrap();
+    let mut delta = store.builder();
+    delta.disconnect(root, members);
+    store.commit(&delta.build()).unwrap();
+    drop(store);
+    let corrupt = dshape(&f);
+    rejected_start(
+        &f,
+        "app-serve-http-command-pilot",
+        &["purchase", "batch-status"],
+        Some(&token),
+        "value domain type or scope denied",
+    );
+    assert_eq!(dshape(&f), corrupt);
+}

@@ -15,6 +15,30 @@ pub(super) struct Method {
     edges: BTreeMap<String, BTreeSet<String>>,
     member: String,
     local_command: bool,
+    key_slots: BTreeSet<usize>,
+    key_domain: Option<String>,
+}
+const KEY_ENCODING: &str = "key128-lower-hex";
+const KEY_ENCODING_NODE: &str = "biface-encoding-key128-lower-hex";
+struct ValueWire<'a> {
+    domain: &'a str,
+    kind: &'a str,
+    scope: &'a str,
+    quota: usize,
+    fields: &'a BTreeSet<String>,
+}
+impl App {
+    fn method_value_wire(&self, operation: &str) -> Option<ValueWire<'_>> {
+        let usage = self.value_uses.get(operation)?;
+        let domain = self.value_domains.get(&usage.domain)?;
+        Some(ValueWire {
+            domain: &usage.domain,
+            kind: &domain.kind,
+            scope: &domain.scope,
+            quota: usage.quota,
+            fields: &usage.fields,
+        })
+    }
 }
 pub(super) fn root(service: &str) -> String {
     format!("biface-service-{service}")
@@ -37,6 +61,7 @@ impl Method {
         revision: &str,
         op: &Operation,
         command_digest: Option<&str>,
+        value_wire: Option<ValueWire<'_>>,
     ) -> R<Self> {
         if op.scopes.len() > 64 || op.constants.len() > 64 {
             return Err("public interface authority budget".into());
@@ -90,6 +115,40 @@ impl Method {
         if let Some(digest) = command_digest {
             parts.extend(["local-command-pilot".into(), digest.into()]);
         }
+        let key_slots: BTreeSet<usize> = op
+            .args
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| value_wire.as_ref().filter(|v| v.kind == t).map(|_| i))
+            .collect();
+        let key_domain = value_wire.as_ref().map(|v| {
+            hash_parts([
+                "biface-value-domain-v1".to_owned(),
+                service.to_owned(),
+                v.domain.to_owned(),
+                v.kind.to_owned(),
+                v.scope.to_owned(),
+            ])
+        });
+        if let Some(v) = &value_wire {
+            if key_slots.is_empty() {
+                return Err("value interface has no key slots".into());
+            }
+            parts.extend([
+                "value-wire-v1".into(),
+                KEY_ENCODING.into(),
+                key_domain.clone().expect("value domain"),
+                v.domain.into(),
+                v.kind.into(),
+                v.scope.into(),
+                value_members(v.domain),
+                v.quota.to_string(),
+                v.fields.len().to_string(),
+            ]);
+            parts.extend(v.fields.iter().cloned());
+            parts.push(key_slots.len().to_string());
+            parts.extend(key_slots.iter().map(|i| i.to_string()));
+        }
         let version = hash_parts(parts);
         let member = format!(
             "biface-method-{}",
@@ -102,7 +161,18 @@ impl Method {
         for (i, ty) in op.args.iter().enumerate() {
             let param = format!("biface-param-{version}-{i}");
             add(&mut edges, signature.clone(), param.clone());
-            add(&mut edges, param, ty.clone());
+            add(&mut edges, param.clone(), ty.clone());
+            if key_slots.contains(&i) {
+                add(&mut edges, param.clone(), KEY_ENCODING_NODE.into());
+                add(
+                    &mut edges,
+                    param,
+                    format!(
+                        "biface-value-domain-id-{}",
+                        key_domain.as_deref().expect("key domain")
+                    ),
+                );
+            }
         }
         let authority = format!("biface-authority-{version}");
         add(&mut edges, signature.clone(), authority.clone());
@@ -117,6 +187,39 @@ impl Method {
                 authority.clone(),
                 format!("biface-command-source-{digest}"),
             );
+        }
+        if let Some(v) = &value_wire {
+            let use_node = format!("biface-value-use-{version}");
+            add(&mut edges, authority.clone(), use_node.clone());
+            add(&mut edges, use_node.clone(), KEY_ENCODING_NODE.into());
+            add(
+                &mut edges,
+                use_node.clone(),
+                format!(
+                    "biface-value-domain-id-{}",
+                    key_domain.as_deref().expect("value domain")
+                ),
+            );
+            for (role, target) in [
+                ("domain", v.domain.to_owned()),
+                ("kind", v.kind.to_owned()),
+                ("scope", v.scope.to_owned()),
+                ("members", value_members(v.domain)),
+            ] {
+                let binding = format!("biface-value-{role}-{version}");
+                add(&mut edges, use_node.clone(), binding.clone());
+                add(&mut edges, binding, target);
+            }
+            add(
+                &mut edges,
+                use_node.clone(),
+                format!("biface-value-quota-{}", v.quota),
+            );
+            for (i, field) in v.fields.iter().enumerate() {
+                let binding = format!("biface-value-field-{version}-{i}");
+                add(&mut edges, use_node.clone(), binding.clone());
+                add(&mut edges, binding, field.clone());
+            }
         }
         for (i, (scope, write)) in op.scopes.iter().enumerate() {
             let grant = format!("biface-grant-{version}-{i}");
@@ -181,6 +284,8 @@ impl Method {
             edges,
             member,
             local_command: command_digest.is_some(),
+            key_slots,
+            key_domain,
         })
     }
     pub(super) fn graph_identity(&self) -> &str {
@@ -191,7 +296,13 @@ impl Method {
             .params
             .iter()
             .enumerate()
-            .map(|(i, t)| format!("{{\"position\":{i},\"type\":\"{t}\"}}"))
+            .map(|(i, t)| {
+                if self.key_slots.contains(&i) {
+                    format!("{{\"position\":{i},\"type\":\"{t}\",\"encoding\":\"{KEY_ENCODING}\",\"value_domain\":\"{}\"}}",self.key_domain.as_deref().expect("key domain"))
+                } else {
+                    format!("{{\"position\":{i},\"type\":\"{t}\"}}")
+                }
+            })
             .collect::<Vec<_>>()
             .join(",");
         let command = if self.local_command {
@@ -252,11 +363,33 @@ impl Method {
         for i in 0..self.params.len() {
             let slot = App::id(store, &format!("biface-param-{}-{i}", self.version))?;
             let targets = store.graph().outgoing(slot);
-            let ty = label(targets[0])?;
-            if ty != self.params[i] {
-                return Err("interface graph type label mismatch".into());
+            let mut ty = None;
+            let mut encoded = false;
+            let mut domain = None;
+            for target in targets {
+                let text = label(target)?;
+                if text == KEY_ENCODING_NODE {
+                    encoded = true;
+                } else if let Some(id) = text.strip_prefix("biface-value-domain-id-") {
+                    if domain.replace(id).is_some() {
+                        return Err("interface graph ambiguous value domain".into());
+                    }
+                } else if ty.replace(text).is_some() {
+                    return Err("interface graph ambiguous parameter type".into());
+                }
             }
-            params.push(name(ty)?);
+            let expected_domain = if self.key_slots.contains(&i) {
+                self.key_domain.as_deref()
+            } else {
+                None
+            };
+            if ty != Some(self.params[i].as_str())
+                || encoded != self.key_slots.contains(&i)
+                || domain != expected_domain
+            {
+                return Err("interface graph parameter type, encoding or domain mismatch".into());
+            }
+            params.push(name(ty.unwrap())?);
         }
         let ret = App::id(store, &format!("biface-return-{}", self.version))?;
         let targets = store.graph().outgoing(ret);
@@ -384,6 +517,7 @@ impl App {
                         .as_ref()
                         .filter(|(command, _)| command == n)
                         .map(|(_, digest)| digest.as_str()),
+                    self.method_value_wire(n),
                 )
             })
             .collect()
@@ -427,6 +561,7 @@ impl App {
                 .as_ref()
                 .filter(|(command, _)| command == name)
                 .map(|(_, digest)| digest.as_str()),
+            self.method_value_wire(name),
         )?;
         m.validate_graph(store, service)?;
         m.decode_public(store)
@@ -536,5 +671,56 @@ mod tests {
         ] {
             assert!(App::parse(&invalid).is_err());
         }
+    }
+    #[test]
+    fn dynamic_wire_version_binds_canonical_slots_domain_and_grants() {
+        let raw = include_str!("../../../../examples/order-system/mall-dynamic-command-pilot.bapp");
+        let get = |text: &str, method: &str| {
+            App::parse(text)
+                .unwrap()
+                .interface_methods()
+                .unwrap()
+                .into_iter()
+                .find(|m| m.name == method)
+                .unwrap()
+        };
+        let purchase = get(raw, "purchase");
+        let status = get(raw, "batch-status");
+        let stock = get(raw, "stock");
+        assert_eq!(purchase.key_slots, BTreeSet::from([0, 2, 4]));
+        assert_eq!(status.key_slots, BTreeSet::from([0]));
+        assert_eq!(purchase.key_domain, status.key_domain);
+        assert!(stock.key_domain.is_none());
+        let smaller = raw.replace(
+            "value-use purchase mall-keys 3 ",
+            "value-use purchase mall-keys 2 ",
+        );
+        assert_ne!(purchase.version, get(&smaller, "purchase").version);
+        assert_eq!(purchase.key_domain, get(&smaller, "purchase").key_domain);
+        assert_eq!(stock.version, get(&smaller, "stock").version);
+        assert_eq!(status.version, get(&smaller, "batch-status").version);
+        let scope = raw.replace(
+            "value-domain mall-keys KeyIdentity mall-key-scope",
+            "value-domain mall-keys KeyIdentity buyer-b",
+        );
+        assert_ne!(purchase.version, get(&scope, "purchase").version);
+        assert_ne!(purchase.key_domain, get(&scope, "purchase").key_domain);
+        assert_ne!(status.version, get(&scope, "batch-status").version);
+        assert_eq!(stock.version, get(&scope, "stock").version);
+        let reordered = raw.replace(
+            "KeyIdentity,Product,KeyIdentity,Product,KeyIdentity",
+            "Product,KeyIdentity,KeyIdentity,Product,KeyIdentity",
+        );
+        assert_ne!(purchase.version, get(&reordered, "purchase").version);
+        assert_eq!(purchase.key_domain, get(&reordered, "purchase").key_domain);
+        let marker = raw
+            .lines()
+            .find(|l| l.starts_with("interface-command "))
+            .unwrap();
+        assert!(App::parse(&raw.replace(marker, "")).is_err());
+        assert!(App::parse(&raw.replace("interface-version batch-status 1", "")).is_err());
+        assert!(
+            App::parse(&raw.replace("order-batch,request", "order-batch,order-product")).is_err()
+        );
     }
 }

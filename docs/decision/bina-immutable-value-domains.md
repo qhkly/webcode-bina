@@ -1,9 +1,10 @@
 # Bounded graph-native immutable value identity pilot
 
-Status: phase 1 isolated graph value experiment, followed by the implemented
-phase 2 explicitly granted local BApp bridge below. Existing declarations
-and read/command services remain unchanged. No dynamic wire contract,
-production remote writes, or migration of an existing mall Store.
+Status: phase 1 graph value experiment, phase 2 explicitly granted local
+BApp bridge, and phase 3 isolated versioned loopback command pilot.
+Existing declarations, ordinary read services and non-dynamic command
+contracts remain unchanged. No production remote writes or existing Store
+migration.
 
 ## Why
 
@@ -146,12 +147,11 @@ Product field, smuggle an unrelated visible historical key into another
 constructor, modify the immutable key field, or intern from a read-only
 grant. Invalid declarations and native/HTTP shortcuts are rejected.
 
-The next wire-interface task, if needed, is a bounded canonical value
-parameter encoding with explicit versioned grant metadata and separate
-local command-pilot tests; do not lift this local-only boundary by
-treating arbitrary caller text as a previously existing Ref. No claims of
-high-volume key-domain optimization: this pilot still respects the
-256-member bound and invokes the ordinary typed graph runtime.
+The phase 2 local declaration itself stays local-only. The separate phase 3
+declaration below supplies the bounded canonical wire encoding and
+versioned grants; arbitrary caller text is never treated as an existing
+Ref. No claims of high-volume key-domain optimization: this pilot still
+respects the 256-member bound and invokes the ordinary typed graph runtime.
 
 Final candidate regression after value domain `deb57bc`: Rust workspace
 exit 0 (**346 passed, 0 failed, 9 ignored**); Node agent cold-bundle
@@ -161,3 +161,76 @@ inside the passing concurrency test.
 Final bridge regression after `7c62c9e`: Rust workspace exit 0 (**351 passed,
 0 failed, 9 ignored**), Node agent check exit 0, 1/1. The private subprocess
 worker is separately run by the concurrency test.
+
+## Phase 3: versioned dynamic value command across loopback processes
+
+The separate `mall-dynamic-command-pilot.bapp` binds the same actual Bina
+purchase and status programs to the already isolated command service.
+It declares the one explicit `interface-command` with pinned source
+digest plus explicit semantic revisions for every value-bound method.
+A dynamic interface without that marker, positive command value grant,
+or explicit dynamic method versions is invalid. Native shortcuts/artifacts
+remain disabled.
+
+Native discovery marks every dynamic argument slot with its declared
+nominal `type` (e.g. KeyIdentity), `encoding: "key128-lower-hex"`, and a
+stable opaque logical `value_domain` ID derived from the service and the
+declared domain/kind/scope. Clients can compare that ID across methods
+without recovering internal graph IDs, labels or private grants. It is
+not a token, an authorization claim, a Store identity or a cross-Store
+reference. The canonical wire value is exactly 32 lowercase hexadecimal
+digits **after** the existing URL-form decode; leading zeros are retained.
+Ordinary Ref input slots keep their previous descriptor and semantics.
+
+The authoritative method graph records each key parameter's type,
+encoding and logical domain ID, with private authority relationships
+for the actual declared domain root, kind, scope, member anchor,
+creation quota and exact constructor field set. These plus parameter
+order and the existing authority/source/revision fields enter the
+method version. Changing the value quota, scope or position changes the
+affected version; an unrelated ordinary method retains its old version.
+Discovery checks the actual graph before returning public metadata.
+The command service additionally checks the real bounded value domain
+before listener startup. It uses the existing checked Bina Program,
+typed reference root transaction and graph-backed immutable key overlay.
+No new cross-Store protocol or Rust business registry is introduced.
+
+Ordinary HTTP and Unix read services still reject dynamic declarations.
+Only the separately enabled command pilot, explicit marker, ephemeral
+command token and allowlist can expose this declaration. The command
+name must be the single marker; dynamic read methods must use its same
+declared key domain. The command's fixed buyer scope is still checked by
+the Bina order methods, with no caller-chosen authority. A managed Store
+cannot use the pilot. Requests are loopback-only, length/deadline bounded,
+versioned and redacted; no arbitrary command source or remote execution
+grant. Host verification retains all typed field, graph, value and
+transaction limits. Uncertain replies are recovered by exact ID status
+and replay, not by starting a second transaction.
+
+Evidence: local-data-service suite 14/14 (five new dynamic command tests),
+interface unit suite 3/3, mall transaction suite 14/14. A real independent
+Python client read discovery, checked the key slots and common domain ID,
+sent the discovered version with three previously unknown request IDs
+and closed without reading its reply. Subsequent status found committed;
+inventory tea=1/cup=0 and two orders; exactly one revision advance.
+After service restart the same parameters returned two orders without
+changing graph, allocator, symbols or revision. Changed parameters,
+business buyer/version conflicts, wrong credentials/service/version,
+unmarked operations, noncanonical/oversized keys, excessive arguments
+and body size failed without mutation. A second-item failure left the
+new three-key set absent, first inventory unchanged, and status unknown.
+Two independent Python clients used the same discovered contract and
+converged on one commit. No key labels, credentials or argument values
+appeared in the audit. Missing command marker, different dynamic read
+domain, managed publication, removed key encoding/field authority edge
+or corrupt actual member anchor refused startup. Ordinary Unix/HTTP
+remained fail-closed. This is still a single-Store loopback experiment,
+not production authentication, public network access or multi-Store
+transaction support.
+
+Next practical limitation: the key domain is still bounded at 256
+members per domain and revalidated from the graph per root. A real
+larger-request workload should measure that validation and lookup cost,
+then derive and verify a reusable index from the graph if beneficial.
+Do not silently lift its budget or replace authoritative key relations
+with an external registry.

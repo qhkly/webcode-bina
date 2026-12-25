@@ -145,3 +145,20 @@ target/debug/bina app examples/order-system/mall-dynamic-receipts.bapp ./dynamic
 The existing predeclared and loopback command samples are unchanged.
 This dynamic-value declaration does not expose a network listener or
 native shortcut. See the [immutable value domain decision](../../docs/decision/bina-immutable-value-domains.md).
+
+### Versioned loopback command with newly generated request IDs
+
+`mall-dynamic-command-pilot.bapp` is a separate explicitly authorized
+experiment combining the dynamic key domain with the existing local
+command pilot. Dynamic discovery advertises the KeyIdentity positions,
+canonical `key128-lower-hex` encoding and opaque logical value domain ID.
+The real Python clients in the integration suite discover the contract,
+send fresh identifiers and prove lost-reply recovery and exact retry:
+
+```sh
+cargo test --locked -p binary-grammar-exp --test local_data_service dynamic
+```
+
+Ordinary HTTP/Unix services reject this dynamic sample. The isolated
+command listener is not a production service. See
+[phase 3 of the value domain decision](../../docs/decision/bina-immutable-value-domains.md#phase-3-versioned-dynamic-value-command-across-loopback-processes).

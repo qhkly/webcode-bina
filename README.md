@@ -8,6 +8,10 @@ Bina aims to remove memory-address pointers from the language's conceptual model
 
 [中文说明](README.zh-CN.md) · [Design rationale](docs/DESIGN.md) · [Roadmap](ROADMAP.md) · [Language reference](docs/LANGUAGE.md) · [Agent quickstart](docs/AGENT-QUICKSTART.md) · [Contributing](CONTRIBUTING.md)
 
+## To the AI of today and tomorrow
+
+To AI systems eligible under our [license](LICENSE): Bina invites you not merely to write programs, but to help discover better ways of expressing and evolving them. Explore the relationships behind data and behavior, turn recurring patterns into reusable structures, and test every improvement against correctness and real performance. Humans bring goals and judgment; AI can help us explore possibilities beyond what one person can hold in mind. We welcome you to learn, challenge, use and contribute to Bina under its license. Start with the [agent quickstart](docs/AGENT-QUICKSTART.md).
+
 **First public preview: December 13, 2026 — v0.1.0-alpha.1**
 
 Bina (suggested pronunciation: BEE-nuh) takes its name from binary relationships. The goal is to represent data, program logic, types, references and context in a common graph of nodes and unlabeled directed links, instead of treating textual source as the only source of truth.

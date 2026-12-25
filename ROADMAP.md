@@ -30,6 +30,18 @@ Open language and tooling; separate closed-source AI Studio. No proprietary acco
 | P6 | Progressive Bina compiler self-hosting alongside P1–P5. Use each verified compiler stage on the storefront. |
 
 [Full design and acceptance criteria](docs/PERSISTENCE.md). These are planned capabilities, not claims about the current alpha.
+## Planned capability architecture / 能力体系研发目标
+
+The [bilingual architecture decision](docs/decision/bina-optimization-units.md) defines the next development and acceptance gates. These are plans; no implementation beyond the existing public preview is claimed here.
+
+[中英文架构决策](docs/decision/bina-optimization-units.md)规定后续开发及验收边界。以下均为研发目标，不代表当前公开预览新增了相应能力。
+
+- BOU-1: register, query, revise and withdraw durable optimization identities; BOU-2: verify version-linked `.bopt` artifacts across restart with safe fallback; BOU-3: verified, atomic activation of Bina-defined optimizations, measured end-to-end value. / 优化单元登记、查询、修订、撤回；编译产物跨重启验证及安全回退；Bina 定义的优化原子激活与实际收益验收。
+- Native Bina-defined transactional relational/document-style data, indexes, full-text search, caches, queues, and log transport/replay. Build for confirmed needs, and validate the distinct consistency, durability, ordering, permissions and recovery contracts. / 按真实需求逐步支持由 Bina 定义的事务关系型/文档式数据、索引、全文搜索、缓存、队列、日志传输与重放；分别验收一致性、持久性、顺序、权限和恢复。
+- Prefer modular embedding unless independence, isolation or measured scaling benefit justifies process separation; preserve the atomic transaction boundary and measure the deployment cost. / 默认模块化嵌入，仅独立生存、隔离或实测扩缩容收益等理由才拆进程，保留原子事务边界并计入部署成本。
+- **Next service gate:** network-defined typed service/method identity and version, permission-filtered read-only discovery, validated compatible dynamic calls, explicit failures, authorization, restart and fault tests. Keep one semantic authority; external gRPC/Protobuf/REST are optional derived adapters, not the internal protocol. / **服务下一关：** 网络定义的服务、方法、类型、版本和权限发现；授权过滤、版本绑定动态调用、不兼容拒绝及失败/重启测试。只保留一个语义权威，外部 gRPC/Protobuf/REST 按需派生，不作内部协议前提。
+- Both runtime and future native whole-application packaging retain local optimization; load-only execution and compile-enabled deployment are separable targets. / runtime 与未来整包原生发布都保留局部优化；纯加载执行与允许编译的部署可独立选择。
+
 ## Bootstrap implementation strategy
 
 See [progressive self-hosting](docs/BOOTSTRAP.md). Rust hosts the first compiler; replace independently testable components with Bina gradually, rather than requiring self-hosting from day one.

@@ -178,3 +178,45 @@ The second experiment changes only guest Bina source. Mixed is unchanged; lean a
 Deleting import calls alone did not guarantee speed (lean slower despite 40,000 fewer calls). Fast and lean have identical import counts; avoiding the interpreted helper/loop for first-slot matches yields ~32% lower total time than lean at 10,000, and ~25% lower versus unchanged mixed. This is a controlled guest-side source change, not an improvement in Rust, memory bandwidth, or graph I/O. It demonstrates the relevance of generated control flow and interpreter dispatch as well as array crossing count. No claim of precise allocation/CPU attribution; no release-mode or native-compiled Bina map measurement.
 
 The most useful next direction is to compile/specialize a verified Bina-defined hotspot as a whole (inlined probe arithmetic, local validated slot operations and loop), caching its checked compiled form without rebuilding the Rust runtime. First prove target parity with the same workload and security limits; a separate benchmark is needed for native/optimized execution comparison. Keep the map's mathematical behavior and bounds owned by Bina; do not replace it with a hard-coded Rust HashMap merely to win the benchmark. Preserve the existing opt-in mall path and its transaction/permission tests. Both attribution experiments passed, no product execution code altered.
+
+### Native compilation proof: the same Bina-defined hash, actually executed
+
+Reproduce:
+```sh
+cargo test -p binary-grammar-exp --lib --offline compare_native_compiled_bina_hash -- --ignored --nocapture
+```
+
+**Existing product limitation verified:** normal public `emit_rust` rejects unresolved imports; native ABI2 rejects Ref and Bytes. The test asserts both on an actual checked array-import program. The real mall session cannot yet be compiled this way as-is. This is an isolated test only, not a new supported product ABI.
+
+The test adapts the same guest Bina hash algorithms used above (mixed and first-probe fast) and Rust HashMap competitor to checked ABI2 Int/Bool imports. The Ref token is replaced by a bounded, checked integer handle and Bytes diagnostic assertions by a Boolean guard. The test host implements only generic array allocation/read/write and ordinary Rust HashMap allocation/read/write and failed-check handling. The same primitive implementation is compiled into both the test's interpreted host and generated executable; keys/values/bounds are identical. There is no Rust implementation of the Bina hash/probe algorithm. Bina source is parsed and checked by the existing compiler, then emitted by the existing `Program::emit_native_unit` ABI2 machine-code backend via generated Rust and compiled with real rustc. The generated program executes the exported Bina functions through typed native bindings. No hand-written Rust replacement for guest control flow. A fresh live container is allocated per round, chunks use the same 50 logical operations (10 at size 10), every lookup checks each value and checksum, updates are verified. Arithmetic is checked; callback validates depth, fuel, argument count, storage limit, handle and indexing. Test-only ABI glue casts a trusted host-owned state pointer in the generated executable; guest never receives a pointer or gains raw access. It is not a review of production security or dynamic loading.
+
+Environment: Apple arm64, rustc 1.95.0 (Homebrew). Optimizations `-C opt-level=0` and `-C opt-level=3`, both with overflow checks and panic abort. Same generated executable for each three-way comparison. Bina source checking, emission, and executable compilation measured separately and excluded from run timing. Seven rotating independent rounds for each of six sizes in each of three modes × three paths (378 runs). O3 remains a fairness comparison of compiled guest paths; the Rust competitor also uses a Bina wrapper and native callback, not a direct Rust microbenchmark.
+
+Second complete run: total median ms for build + all hits + update all + all hits again.
+
+|keys|IR Rust|IR mixed|IR fast|O0 Rust|O0 mixed|O0 fast|O3 Rust|O3 mixed|O3 fast|
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+|10|0.223500|0.582708|0.430874|0.014501|0.008084|0.005749|0.003291|0.002708|0.001835|
+|100|2.065917|6.270582|5.581249|0.119416|0.073748|0.059624|0.025500|0.022834|0.016914|
+|300|6.179667|17.630955|13.561334|0.357623|0.194042|0.142751|0.069420|0.063082|0.045167|
+|500|10.440081|29.403332|22.512039|0.615048|0.321665|0.233997|0.118622|0.103001|0.072211|
+|1,000|20.805374|57.688917|42.010631|1.238912|0.621043|0.437377|0.242962|0.198039|0.132667|
+|10,000|207.851718|593.835909|453.114172|11.908628|6.570467|4.823628|1.244037|1.222680|0.934378|
+
+10,000-key phase medians (ms), with seven-round observed total range:
+
+|mode/path|build|read|update|read again|total range|
+|---|---:|---:|---:|---:|---:|
+|IR Rust|41.730591|62.978879|39.999205|62.804618|205.697256–208.371661|
+|IR mixed|137.576996|161.593835|132.582873|161.290788|591.279754–605.397946|
+|IR fast|108.656542|121.763590|99.953623|122.102130|450.757531–454.250334|
+|O0 Rust|4.911752|2.013084|2.965028|2.009210|11.832454–11.987225|
+|O0 mixed|1.699696|1.726714|1.404762|1.720754|6.459345–6.643999|
+|O0 fast|1.347342|1.227241|0.989300|1.249084|4.689451–4.864536|
+|O3 Rust|0.358791|0.356791|0.174249|0.373541|1.176994–2.595934|
+|O3 mixed|0.254668|0.379759|0.210167|0.376798|1.008343–2.016620|
+|O3 fast|0.193040|0.324664|0.131460|0.284547|0.833296–1.102200|
+
+The initial 1,000/10,000 pilot also passed and yielded O3 10,000 totals Rust 0.961755ms, mixed 0.832612ms, fast 0.671278ms. Different absolute times reflect environment variability; both rounds show the specialized fast guest beating the Rust general map in this **specific known-capacity positive-key hit/update workload** (about 25–30% lower elapsed time). The second mixed path is effectively tied; do not claim a robust win from its 1.7% median difference. The fast guest remains fixed-size/no deletion/randomized defense and does not establish superiority in general. The Rust map dynamically grows and hashes arbitrary signed integers; it was not pre-reserved, because the actual baseline `hashmap.new` has no capacity parameter. This is a meaningful public API comparison but sizing benefits the guest; a pre-reserved native-map control would help isolate that advantage.
+
+Second complete run checking/emission: Rust 37.9425/0.0767ms, mixed 75.2300/0.1089ms, fast 100.9459/0.0961ms. Compiling all three together O0 128.007ms (584,008 bytes), O3 194.057ms (489,032 bytes). Compilation itself is a real fixed cost and requires rustc; no claim that new structures can yet be seamlessly compiled/loaded into existing mall sessions. The native experiment supports pursuing checked compiled specialization of guest-defined structures, rather than binding each structure to a hard-coded Rust algorithm. The next product milestone must separately implement and verify portable, safe Ref/Bytes or scoped handle ABI, per-revision artifact validation, session/transaction integration and dynamic activation. No product runtime/API/default, prior regression, or branch outside this test worktree was altered.

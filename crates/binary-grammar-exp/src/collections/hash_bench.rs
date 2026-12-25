@@ -42,7 +42,7 @@ import bench.offset()->Int;
 import bench.version()->Int;
 fn key(i:Int)->Int { ((i*104729+12345)%1000003)+1 }
 "#;
-const RUST_MAP:&str=r#"
+pub(super) const RUST_MAP:&str=r#"
 import hashmap.new()->Ref;
 import hashmap.get(m:Ref,k:Int)->Int;
 import hashmap.set(m:Ref,k:Int,v:Int)->Bool;
@@ -50,7 +50,7 @@ fn new(n:Int)->Ref { hashmap.new() }
 fn put(m:Ref,k:Int,v:Int,n:Int)->Bool { hashmap.set(m,k,v) }
 fn get(m:Ref,k:Int,n:Int)->Int { hashmap.get(m,k) }
 "#;
-const BINA_MAP:&str=r#"
+pub(super) const BINA_MAP:&str=r#"
 fn new(n:Int)->Ref { array.new(2*(2*n+1),0) }
 fn probe(m:Ref,k:Int,n:Int)->Int {
     let cap:Int=2*n+1;
@@ -76,7 +76,7 @@ fn get(m:Ref,k:Int,n:Int)->Int {
 "#;
 // Test-only variants: return slot+occupancy rather than re-reading its key.
 // Fast path also avoids an interpreted while loop for the common first probe.
-const LEAN_MAP:&str=r#"
+pub(super) const LEAN_MAP:&str=r#"
 fn new(n:Int)->Ref {array.new(2*(2*n+1),0)}
 fn probe_slow(m:Ref,k:Int,cap:Int,start:Int,first:Int)->Int {
     let offset:Int=while (i:Int=first;i<cap) {

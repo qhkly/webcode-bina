@@ -778,3 +778,6 @@ mod tests {
 
 #[cfg(test)]
 mod hash_bench;
+
+#[cfg(test)]
+mod native_hash_bench;

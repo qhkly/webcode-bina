@@ -50,6 +50,10 @@ Treat each optimization as a stable, versioned relation-owned Bina Optimization 
 
 One Bina capability contract, deployment-specific adapters: standard Rust library/local calls when embedded; one standard remote interface first (e.g. gRPC) when independently deployed. Extend protocols only on demand. Serialize stable identities, enforce explicit authorization and timeout/failure semantics, and never transfer local pointers or temporary handles over the network or equate remote and local transactions. See the [interface principle](decision/bina-optimization-units.md#4-later-service-and-query-architecture--后续服务与查询方向).
 
+## Free Bina ecosystem, independent commercial IDE (development goal)
+
+The Bina language, compiler, runtime, native data capabilities, standard library and public extension interfaces are intended to be entirely free and openly available. Keep these capabilities independent of AI Studio; AI Studio is only the first IDE implementation, an independent closed-source commercial product with its own pricing. Welcome other IDEs and tools, and do not design the public protocols or interfaces to lock users into one IDE. Track the source, license and obligations of any reused mature third-party technology. The current repository is source-available under [MITNC-1.0](../LICENSE), which is not the standard MIT license and excludes Anthropic and other defined excluded parties. The stated goal does not alter the current license. Formal re-licensing requires an explicit separate license decision and a review of contribution and third-party rights.
+
 ## Engineering decision gate
 
 Before introducing syntax, a subsystem, or an optimization, ask:

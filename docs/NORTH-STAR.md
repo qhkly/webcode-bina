@@ -48,6 +48,8 @@ Treat each optimization as a stable, versioned relation-owned Bina Optimization 
 
 **Bina-defined specialized capabilities are a required direction:** transaction data, full-text search, cache, queues and logs must be definable and executable through Bina's own binary semantics and extensible structures, not merely external database wrappers. Reuse proven substrate; implement on demand and prove characteristic behavior, permissions, recovery and measurable benefit. Deployment (embedded or separate process) does not change the user-level contract or promise identical guarantees across these capabilities. See [specialized capability requirement](decision/bina-optimization-units.md#4-later-service-and-query-architecture--后续服务与查询方向).
 
+One Bina capability contract, deployment-specific adapters: standard Rust library/local calls when embedded; one standard remote interface first (e.g. gRPC) when independently deployed. Extend protocols only on demand. Serialize stable identities, enforce explicit authorization and timeout/failure semantics, and never transfer local pointers or temporary handles over the network or equate remote and local transactions. See the [interface principle](decision/bina-optimization-units.md#4-later-service-and-query-architecture--后续服务与查询方向).
+
 ## Engineering decision gate
 
 Before introducing syntax, a subsystem, or an optimization, ask:

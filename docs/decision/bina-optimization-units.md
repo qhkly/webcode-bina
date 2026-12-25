@@ -54,6 +54,10 @@ Remote operation should first expose bounded read-only discovery, status and que
 
 远程能力先做有界的只读发现、状态与查询，使用标准、已鉴权、按权限域授权并可审计的接口。权限按准确网络/单元和操作限定；远程写入必须明确授权，并沿用正常事务和回滚机制。管理接口不得暴露任意进程内存访问、原生可执行文件上传或不受限修改。gRPC 可作为后续传输选项，不是 BOU 语义前提。AI Studio 可视化同一网络的身份、依赖、版本/启停和成本/验证证据，不另建一份模型。真实需求和测试证明后才加服务或协议。
 
+**One capability contract, two deployment adapters.** When embedded in the same process, use the standard Rust library interface or a local-call adapter. When independently deployed, first provide one standard remote interface (for example, gRPC), extending to other protocols only on demonstrated demand; neither universal protocol support nor day-one coverage is an obligation. Keep the Bina business logic and relationship semantics shared, rather than rewriting them for each deployment. Across the network, serialize explicitly defined values and stable identities, never process-local pointers or temporary handles. Enforce scoped authorization, bounded requests, deadlines/timeouts and explicit failure/retry semantics. A remote call is not a transparent local function call; preserve declared transaction boundaries and do not imply identical atomic guarantees across processes.
+
+**一套能力契约，两种部署适配。** 同进程嵌入采用标准 Rust 库接口或本地调用适配；独立部署先提供一种标准远程接口（例如 gRPC），其他协议按真实需求扩展，不承诺全部兼容，也不要求第一天就支持。Bina 的业务逻辑和关系语义共享，不为不同部署重写。跨网络显式序列化约定值与稳定身份，绝不传递进程内指针或临时句柄。实行按权限域授权、请求上限、超时及明确的失败/重试语义。远程调用不是透明的本地函数调用；保留已声明的事务边界，不假装跨进程具备同进程原子保证。
+
 ## 5. Demand-driven deployment: three hard decision gates / 按需部署拆分：三条硬判据
 
 **Default: a modular single process or embedded engine.** Separate source modules and semantic ownership first; a module interface is not automatically a network service. Preserve the same Bina relationship/query semantics whichever deployment is chosen. Evaluate the proposed boundary against these three gates:

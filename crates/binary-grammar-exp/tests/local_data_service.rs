@@ -1024,6 +1024,17 @@ fn durable_shape(
     Vec<(binary_core::NodeId, binary_core::NodeId)>,
 ) {
     let store = binary_storage::Store::open(&f.store).unwrap();
+    durable_shape_from_store(&store)
+}
+
+fn durable_shape_from_store(
+    store: &binary_storage::Store,
+) -> (
+    u64,
+    u64,
+    Vec<binary_core::NodeId>,
+    Vec<(binary_core::NodeId, binary_core::NodeId)>,
+) {
     let mut nodes = store.graph().nodes().collect::<Vec<_>>();
     let mut edges = store.graph().links().collect::<Vec<_>>();
     nodes.sort();
@@ -1395,8 +1406,10 @@ fn dshape(
     ),
     Vec<(binary_core::NodeId, String)>,
 ) {
-    let shape = durable_shape(f);
+    // Inspect graph and labels from the same exclusive snapshot, without
+    // dropping and reacquiring the writer gate between the two observations.
     let store = binary_storage::Store::open(&f.store).unwrap();
+    let shape = durable_shape_from_store(&store);
     let mut labels = shape
         .2
         .iter()

@@ -338,19 +338,44 @@ fn native_read_mode_keeps_rollback_and_exclusion(flag:&str) {
     child.stdin.take().unwrap().write_all(b"stock tea\norders\nquit\n").unwrap();
     let result=child.wait_with_output().unwrap();assert!(result.status.success());
     assert_eq!(String::from_utf8(result.stdout).unwrap().lines().collect::<Vec<_>>(),vec![r#"{"stock":2}"#,r#"{"orders":0}"#]);
+    // A lock-rejected child may legitimately exit before the parent writes.
+    // Only that precise pipe error can be reconciled with a rejected process.
+    let write_request=|child:&mut std::process::Child, req:&str| {
+        match write!(child.stdin.take().unwrap(),"reserve cup {req}\nquit\n"){
+            Ok(())=>false,
+            Err(error) if error.kind()==std::io::ErrorKind::BrokenPipe=>true,
+            Err(error)=>panic!("unexpected child stdin error: {error}"),
+        }
+    };
+    // Deterministically reproduce a child that rejects the writer lock
+    // before its parent gets scheduled to write the first command.
+    let holder=binary_storage::Store::open(&store).unwrap();
+    let mut rejected=spawn();
+    let start=std::time::Instant::now();
+    while rejected.try_wait().unwrap().is_none(){
+        assert!(start.elapsed()<std::time::Duration::from_secs(5),"lock rejection did not exit");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(write_request(&mut rejected,"req-a"),"expected broken pipe from already-exited lock rejection");
+    let rejected=rejected.wait_with_output().unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8(rejected.stderr).unwrap().contains("writer.lock held"));
+    drop(holder);
     let mut jobs=Vec::new();
     for req in ["req-a","req-b","req-c","req-d"]{
-        let mut child=spawn();write!(child.stdin.take().unwrap(),"reserve cup {req}\nquit\n").unwrap();jobs.push(child);
+        let mut child=spawn();let broken_pipe=write_request(&mut child,req);jobs.push((child,broken_pipe));
     }
     let mut created=0;
-    for job in jobs {
+    for (job,broken_pipe) in jobs {
         let result=job.wait_with_output().unwrap();
         if result.status.success(){
+            assert!(!broken_pipe,"successful reservation had broken input pipe");
             let value=String::from_utf8(result.stdout).unwrap();
             match value.trim(){r#"{"result":"created"}"#=>created+=1,r#"{"result":"sold-out"}"#=>{},_=>panic!("unexpected {value}")};
         }else{
             let diagnostic=String::from_utf8(result.stderr).unwrap();
             assert!(diagnostic.to_lowercase().contains("lock"),"{diagnostic}");
+            if broken_pipe{assert!(diagnostic.contains("writer.lock held"),"{diagnostic}");}
         }
     }
     assert_eq!(created,1);

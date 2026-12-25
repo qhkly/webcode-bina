@@ -350,3 +350,20 @@ fn bopt_invalidates_on_source_revision_and_withdrawal_and_pins_scope(){
     let (out,diag)=native_session(&f,"--native-hot-cache-load","bou-tea-stock\nbou-tea-stock\nbou-tea-stock\nquit\n",true);
     assert_stock_queries(&out,3,1);assert!(diag.contains("load_only=true")&&diag.contains("summary used=1"),"{diag}");
 }
+
+#[test]
+fn publication_epochs_do_not_change_bou_identity_or_native_artifact_provenance(){
+    let f=Fixture::new();let mut app=fs::read_to_string(&f.app).unwrap();app.push_str("\ninterface mall-bou-public\n");fs::write(&f.app,app).unwrap();
+    f.ok(&["init"],r#"{"result":"initialized"}"#);
+    f.ok(&["bou-tea-register","bou-key-tea","bou-index"],r#"{"result":"registered"}"#);
+    f.ok(&["bou-tea-revise","bou-key-tea","bou-def-none","bou-def-stock-v1","bou-dep-tea"],r#"{"result":"revised"}"#);
+    let (unit,version)=f.current("bou-key-tea");let reads="bou-tea-stock\nbou-tea-stock\nbou-tea-stock\nquit\n";
+    let(out,diag)=native_session(&f,"--native-hot-cache",reads,false);assert_stock_queries(&out,3,2);assert!(diag.contains("BINA_BOPT compiled bytes=")&&diag.contains("summary used=1"),"{diag}");
+    let package=packages(&f);assert_eq!(package.len(),1);let bytes=fs::read(&package[0]).unwrap();let before=f.open().commits();
+    let publish=|epoch:&str,ops:&[&str]|Command::new(env!("CARGO_BIN_EXE_bina")).arg("app-interface-publish").arg(&f.app).arg(&f.store).arg(epoch).args(ops).output().unwrap();
+    let res=publish("0",&["orders"]);assert!(res.status.success(),"{}",String::from_utf8_lossy(&res.stderr));assert!(String::from_utf8_lossy(&res.stdout).contains("\"epoch\":1"));assert_eq!(f.open().commits(),before+1);
+    let denied=publish("1",&["orders","reserve"]);assert!(!denied.status.success());assert_eq!(f.open().commits(),before+1);
+    let res=publish("1",&["orders","bou-tea-status"]);assert!(res.status.success(),"{}",String::from_utf8_lossy(&res.stderr));assert_eq!(f.open().commits(),before+2);
+    assert_eq!(f.current("bou-key-tea"),(unit,version));assert_eq!(packages(&f),package);assert_eq!(fs::read(&package[0]).unwrap(),bytes);
+    let(out,diag)=native_session(&f,"--native-hot-cache-load",reads,true);assert_stock_queries(&out,3,2);assert!(diag.contains("load_only=true")&&diag.contains("compiled_artifact_loaded")&&diag.contains("summary used=1"),"{diag}");assert_eq!(f.open().commits(),before+2);assert_eq!(f.current("bou-key-tea"),(unit,version));
+}

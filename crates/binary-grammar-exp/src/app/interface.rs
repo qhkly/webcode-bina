@@ -150,6 +150,9 @@ impl Method {
             member,
         })
     }
+    pub(super) fn graph_identity(&self) -> &str {
+        &self.member
+    }
     pub(super) fn json(&self) -> String {
         let params = self
             .params

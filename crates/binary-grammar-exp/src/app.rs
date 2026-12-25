@@ -6,6 +6,7 @@ pub mod local_service;
 pub mod http_service;
 mod read_service;
 mod interface;
+pub mod publication;
 use crate::reference_io::SessionMemory;
 use crate::typed_reference_io::{run_typed_collection_impl,AuthorityCache};
 use crate::{

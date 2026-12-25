@@ -671,3 +671,229 @@ fn public_interface_dynamic_versions_and_graph_authority() {
         .unwrap();
     reject(corrupt, "interface graph shape mismatch");
 }
+
+fn publication(f: &Fixture, epoch: Option<u64>, ops: &[&str]) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_bina"));
+    c.arg(if epoch.is_some() {
+        "app-interface-publish"
+    } else {
+        "app-interface-publication"
+    })
+    .arg(&f.app)
+    .arg(&f.store);
+    if let Some(n) = epoch {
+        c.arg(n.to_string()).args(ops);
+    }
+    c.output().unwrap()
+}
+fn graph_counts(f: &Fixture) -> (u64, usize, u64) {
+    let s = binary_storage::Store::open(&f.store).unwrap();
+    (s.commits(), s.graph().node_count(), s.graph().link_count())
+}
+#[test]
+fn persistent_publication_evolves_same_store_without_business_migration() {
+    let f = interface_fixture(true, false);
+    let initial = graph_counts(&f);
+    let direct = ok(f.cli(&["stock", "tea"]));
+    let orders_direct = ok(f.cli(&["orders"]));
+    let (a, b, anchor) = {
+        let s = binary_storage::Store::open(&f.store).unwrap();
+        (
+            s.symbols().resolve("tea").unwrap(),
+            s.symbols().resolve("req-a").unwrap(),
+            s.symbols().resolve("biface-service-mall-public").unwrap(),
+        )
+    };
+    assert_eq!(
+        ok(publication(&f, None, &[])),
+        r#"{"managed":false,"epoch":0,"changed":false,"methods":[]}"#
+    );
+    reject(
+        publication(&f, Some(0), &["reserve"]),
+        "read-only operations",
+    );
+    assert_eq!(graph_counts(&f), initial);
+    assert_eq!(
+        ok(publication(&f, Some(0), &["stock"])),
+        r#"{"managed":true,"epoch":1,"changed":true,"methods":["stock"]}"#
+    );
+    let p1 = graph_counts(&f);
+    assert_eq!(p1.0, initial.0 + 1);
+    let token = ephemeral_token();
+    let (w, addr) = http_start_ops(&f, &token, &["stock", "orders"]);
+    let (_, desc1) = describe(&addr, &token);
+    assert!(desc1.contains("\"publication_epoch\":1"));
+    assert!(!desc1.contains("orders"));
+    let stock = method_version(&desc1, "stock");
+    assert_eq!(
+        call(&addr, &token, "mall-public", "stock", &stock, "&arg=tea"),
+        (200, direct.clone())
+    );
+    assert_eq!(
+        call(&addr, &token, "mall-public", "orders", &stock, "").0,
+        403
+    );
+    // Exclusive Store prevents altering publication under a live service; no
+    // client sees a half-swapped policy or performs an arbitrary live edit.
+    assert!(
+        !publication(&f, Some(1), &["stock", "orders"])
+            .status
+            .success()
+    );
+    assert_eq!(describe(&addr, &token).1, desc1);
+    drop(w);
+    assert_eq!(graph_counts(&f), p1);
+    reject(
+        publication(&f, Some(1), &["stock", "reserve"]),
+        "read-only operations",
+    );
+    reject(
+        publication(&f, Some(1), &["stock", "stock"]),
+        "read-only operations",
+    );
+    reject(
+        publication(&f, Some(0), &["stock", "orders"]),
+        "epoch mismatch",
+    );
+    assert_eq!(graph_counts(&f), p1);
+    assert!(ok(publication(&f, Some(1), &["stock", "orders"])).contains("\"epoch\":2"));
+    let p2 = graph_counts(&f);
+    assert_eq!(p2.0, p1.0 + 1);
+    assert!(ok(publication(&f, Some(2), &["orders", "stock"])).contains("\"changed\":false"));
+    assert_eq!(graph_counts(&f), p2);
+    let (w, addr) = http_start_ops(&f, &token, &["stock", "orders"]);
+    let (_, desc2) = describe(&addr, &token);
+    assert!(desc2.contains("\"publication_epoch\":2"));
+    assert_eq!(method_version(&desc2, "stock"), stock);
+    let orders = method_version(&desc2, "orders");
+    assert_eq!(
+        call(&addr, &token, "mall-public", "stock", &stock, "&arg=tea"),
+        (200, direct.clone())
+    );
+    assert_eq!(
+        call(&addr, &token, "mall-public", "orders", &orders, ""),
+        (200, orders_direct.clone())
+    );
+    drop(w);
+    assert_eq!(graph_counts(&f), p2);
+    // The operator's narrower per-process grant still intersects the graph set.
+    let (w, addr) = http_start(&f, &token);
+    assert!(!describe(&addr, &token).1.contains("orders"));
+    assert_eq!(
+        call(&addr, &token, "mall-public", "orders", &orders, "").0,
+        403
+    );
+    drop(w);
+    assert!(ok(publication(&f, Some(2), &["stock"])).contains("\"epoch\":3"));
+    let p3 = graph_counts(&f);
+    assert_eq!(p3.0, p2.0 + 1);
+    reject(
+        publication(&f, Some(1), &["stock", "orders"]),
+        "epoch mismatch",
+    );
+    assert_eq!(graph_counts(&f), p3);
+    let (w, addr) = http_start_ops(&f, &token, &["stock", "orders"]);
+    assert_eq!(method_version(&describe(&addr, &token).1, "stock"), stock);
+    assert_eq!(
+        call(&addr, &token, "mall-public", "orders", &orders, "").0,
+        403
+    );
+    assert_eq!(
+        call(&addr, &token, "mall-public", "stock", &stock, "&arg=tea"),
+        (200, direct.clone())
+    );
+    drop(w);
+    assert!(ok(publication(&f, Some(3), &[])).contains("\"epoch\":4"));
+    let p4 = graph_counts(&f);
+    let (w, addr) = http_start_ops(&f, &token, &["stock", "orders"]);
+    assert!(describe(&addr, &token).1.contains("\"methods\":[]"));
+    assert_eq!(
+        call(&addr, &token, "mall-public", "stock", &stock, "&arg=tea").0,
+        403
+    );
+    assert_eq!(http(&addr, Some(&token), None).0, 200);
+    drop(w);
+    assert_eq!(graph_counts(&f), p4);
+    let local = f.start();
+    reject(f.query(&["stock", "tea"]), "not authorized");
+    drop(local);
+    assert_eq!(graph_counts(&f), p4);
+    assert!(ok(publication(&f, Some(4), &["stock"])).contains("\"epoch\":5"));
+    let (w, addr) = http_start_ops(&f, &token, &["stock", "orders"]);
+    assert_eq!(
+        call(&addr, &token, "mall-public", "stock", &stock, "&arg=tea"),
+        (200, direct.clone())
+    );
+    drop(w);
+    assert_eq!(ok(f.cli(&["stock", "tea"])), direct);
+    assert_eq!(ok(f.cli(&["orders"])), orders_direct);
+    // Two independent local publishers race the same CAS epoch; neither can
+    // overwrite the other or produce a partial set. Exactly one commit wins.
+    let p5 = graph_counts(&f);
+    let spawn = |ops: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_bina"))
+            .arg("app-interface-publish")
+            .arg(&f.app)
+            .arg(&f.store)
+            .arg("5")
+            .args(ops)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let one = spawn(&["stock", "orders"]);
+    let two = spawn(&["orders"]);
+    let one = one.wait_with_output().unwrap();
+    let two = two.wait_with_output().unwrap();
+    assert_ne!(one.status.success(), two.status.success());
+    assert_eq!(graph_counts(&f).0, p5.0 + 1);
+    let current = ok(publication(&f, None, &[]));
+    assert!(current.contains("\"epoch\":6"));
+    assert!(current.contains(if one.status.success() {
+        "\"methods\":[\"orders\",\"stock\"]"
+    } else {
+        "\"methods\":[\"orders\"]"
+    }));
+
+    let mut s = binary_storage::Store::open(&f.store).unwrap();
+    assert_eq!(s.symbols().resolve("tea"), Some(a));
+    assert_eq!(s.symbols().resolve("req-a"), Some(b));
+    assert_eq!(
+        s.symbols().resolve("biface-service-mall-public"),
+        Some(anchor)
+    );
+    let root = s
+        .symbols()
+        .resolve("biface-publication-root-mall-public")
+        .unwrap();
+    let v5 = s
+        .symbols()
+        .resolve("biface-publication-mall-public-6")
+        .unwrap();
+    let v4 = s
+        .symbols()
+        .resolve("biface-publication-mall-public-5")
+        .unwrap();
+    assert!(s.graph().exists(root, v5) && s.graph().exists(v5, v4));
+    let mut d = s.builder();
+    d.disconnect(root, v5);
+    s.commit(&d.build()).unwrap();
+    drop(s);
+    // Broken managed state can never silently return to the legacy allowlist.
+    let before = graph_counts(&f);
+    reject(
+        publication(&f, Some(6), &["stock"]),
+        "publication root invalid",
+    );
+    let broken = Command::new(env!("CARGO_BIN_EXE_bina"))
+        .arg("app-serve-http-local")
+        .arg(&f.app)
+        .arg(&f.store)
+        .args(["0", "stock"])
+        .env("BINA_QUERY_TOKEN", &token)
+        .output()
+        .unwrap();
+    reject(broken, "publication root invalid");
+    assert_eq!(graph_counts(&f), before);
+}

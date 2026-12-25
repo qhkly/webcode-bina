@@ -5,6 +5,7 @@ pub(super) struct ReadService {
     store: Store,
     root: PathBuf,
     allowed: BTreeSet<String>,
+    publication_epoch: Option<u64>,
 }
 use std::path::PathBuf;
 impl ReadService {
@@ -32,6 +33,11 @@ impl ReadService {
         let store = Store::open(dir).map_err(|e| e.to_string())?;
         App::id(&store, &app.fingerprint)
             .map_err(|_| "store is not bound to this app declaration")?;
+        let publication = super::publication::current(&app, &store)?;
+        let publication_epoch = publication.as_ref().map(|p| p.epoch);
+        if let Some(p) = &publication {
+            allowed.retain(|name| p.methods.contains(name));
+        }
         if app.interface.is_some() {
             for method in &allowed {
                 app.checked_public_method(&store, method)?;
@@ -42,6 +48,7 @@ impl ReadService {
             store,
             root,
             allowed,
+            publication_epoch,
         })
     }
     pub(super) fn len(&self) -> usize {
@@ -58,8 +65,12 @@ impl ReadService {
             .map(|name| self.app.checked_public_method(&self.store, name))
             .collect::<R<Vec<_>>>()?;
         let view = super::interface::view_version(service, &methods);
+        let epoch = self
+            .publication_epoch
+            .map(|n| format!(",\"publication_epoch\":{n}"))
+            .unwrap_or_default();
         Ok(format!(
-            "{{\"service\":\"{service}\",\"view_version\":\"{view}\",\"methods\":[{}]}}",
+            "{{\"service\":\"{service}\",\"view_version\":\"{view}\"{epoch},\"methods\":[{}]}}",
             methods
                 .iter()
                 .map(|m| m.json())

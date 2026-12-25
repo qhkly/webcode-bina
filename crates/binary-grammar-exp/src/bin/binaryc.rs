@@ -81,6 +81,15 @@ fn cli() -> R<()> {
         let [_,socket,words @ ..]=a.as_slice() else{return Err("usage: bina app-query-local <private-socket> <operation> [inputs]".into());};
         println!("{}",binary_grammar_exp::app::local_service::query(Path::new(socket),words)?);return Ok(());
     }
+    if a[0] == "app-interface-publication" {
+        let [_,declaration,dir]=a.as_slice() else{return Err("usage: bina app-interface-publication <declaration> <store>".into());};
+        println!("{}",binary_grammar_exp::app::publication::status(Path::new(declaration),Path::new(dir))?);return Ok(());
+    }
+    if a[0] == "app-interface-publish" {
+        let [_,declaration,dir,expected,ops @ ..]=a.as_slice() else{return Err("usage: bina app-interface-publish <declaration> <store> <expected-epoch> [readonly-operation...]".into());};
+        let epoch=expected.parse::<u64>().map_err(|_|"invalid publication epoch")?;
+        println!("{}",binary_grammar_exp::app::publication::publish(Path::new(declaration),Path::new(dir),epoch,ops)?);return Ok(());
+    }
     if a[0] == "app-serve-http-local" {
         let [_,declaration,dir,port,operations @ ..]=a.as_slice() else{return Err("usage: bina app-serve-http-local <declaration> <store> <loopback-port> <readonly-operation>...".into());};
         let port=port.parse::<u16>().map_err(|_|"invalid loopback port")?;

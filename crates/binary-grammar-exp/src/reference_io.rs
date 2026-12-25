@@ -32,6 +32,9 @@ pub(crate) struct Slot {
     pub(crate) current: NodeId,
     pub(crate) writable: bool,
     pub(crate) targets: BTreeSet<NodeId>,
+    // Only typed authority can admit an exact-class node created durably
+    // by this invocation; raw authority remains a closed target set.
+    pub(crate) target_class:Option<NodeId>,
 }
 
 /// The constructor is derived from the authoritative class declarations.
@@ -154,6 +157,7 @@ struct ReferenceEffects<'a,'m> {
     builder: ChangeSetBuilder,
     constructor: Option<Constructor>,
     pending: Option<(NodeId, NodeId)>,
+    created_durable:Option<(NodeId,NodeId)>,
     allow_retain: bool,
     ids: BTreeMap<NodeId, i64>,
     slots: BTreeMap<(NodeId, NodeId), Slot>,
@@ -301,7 +305,7 @@ impl ReferenceEffects<'_,'_> {
         };
         if plan.scoped {
             self.pending = Some((owner, plan.root));
-        }
+        } else { self.created_durable=Some((owner,plan.class)); }
         for ((field, targets), binding) in plan.fields.into_iter().zip(bindings) {
             let value = values[&field];
             self.slots.insert(
@@ -312,6 +316,7 @@ impl ReferenceEffects<'_,'_> {
                     current: value,
                     writable: true,
                     targets,
+                    target_class:None,
                 },
             );
         }
@@ -713,7 +718,8 @@ impl ReferenceEffects<'_,'_> {
                     return Err("cannot assign a structural slot as a value".into());
                 }
                 let field = self.slots.get_mut(&key).ok_or("ungranted reference slot")?;
-                if !field.targets.contains(&value) {
+                let created_matches=self.created_durable.is_some_and(|(owner,class)|owner==value&&field.target_class==Some(class));
+                if !field.targets.contains(&value)&&!created_matches {
                     return Err("reference value outside slot contract".into());
                 }
                 if !field.writable {
@@ -801,6 +807,7 @@ pub fn run_references(
                 current: value,
                 writable: grant.writable,
                 targets,
+                target_class:None,
             },
         );
     }
@@ -878,6 +885,7 @@ pub(crate) fn run_prepared_with_session(
         builder: store.builder(),
         allow_retain: constructor.as_ref().is_some_and(|c| c.scoped),
         pending: None,
+        created_durable:None,
         constructor,
         ids,
         slots,

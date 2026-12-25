@@ -1795,3 +1795,31 @@ fn collection_scope_derives_objects_and_fields_from_one_class() -> Result<(), St
     assert_eq!(f.store.export_checkpoint().unwrap(), before);
     Ok(())
 }
+
+#[test]
+fn exact_typed_slot_can_link_new_durable_instance_but_not_temporary() -> Result<(),String>{
+    let mut w=World::new();
+    let vocabulary=Vocabulary{instance_of:w.intern("instance-of"),has_field:w.intern("has-field"),value_type:w.intern("value-type")};
+    let anchor_cls=w.intern("Anchor");let version_cls=w.intern("Version");let payload_cls=w.intern("Payload");
+    let anchor=w.intern("anchor");let previous=w.intern("previous");let payload=w.intern("payload-value");
+    let current=w.intern("current");let payload_field=w.intern("payload");let root=w.intern("version-root");
+    for (s,p,o) in [
+        (anchor,vocabulary.instance_of,anchor_cls),(previous,vocabulary.instance_of,version_cls),
+        (payload,vocabulary.instance_of,payload_cls),(anchor_cls,vocabulary.has_field,current),
+        (current,vocabulary.value_type,version_cls),(version_cls,vocabulary.has_field,payload_field),
+        (payload_field,vocabulary.value_type,payload_cls),(anchor,current,previous),(previous,payload_field,payload)
+    ]{w.assert_fact_raw(FactSpec::new(s,p,o));}
+    let mut store=Store::in_memory();persist::install(&mut store,&w).map_err(|e|e.to_string())?;
+    let handles=[anchor,previous,payload,current,payload_field];
+    let grant=[FieldGrant{owner:anchor,field:current,writable:true}];
+    let create=Some(CreateGrant{class:version_cls,root});
+    let p=compiler::check_source("import refs.input(i:Int)->Ref;import refs.create(f:Bytes,v:Ref)->Ref;import refs.set(o:Ref,f:Bytes,v:Ref)->Bool;fn main()->Bool{let v:Ref=refs.create(\"payload\",refs.input(3));refs.set(refs.input(1),\"current\",v)}")?;
+    let before=store.export_checkpoint().map_err(|e|e.to_string())?;let rev=store.commits();
+    assert!(run_typed_scoped_creation(&p,&mut store,rev,vocabulary,&handles,&grant,create.unwrap(),2000,20,1).is_err());
+    assert_eq!(store.export_checkpoint().map_err(|e|e.to_string())?,before);
+    let result=run_typed_creation(&p,&mut store,rev,vocabulary,&handles,&grant,create,2000,20,1)?;
+    assert_eq!(result.value,Val::Bool(true));let new=*result.handles.last().unwrap();assert_ne!(previous,new);
+    assert_eq!(inspect_property(&store,store.commits(),vocabulary,anchor,current,2000)?.value,new);
+    assert!(store.graph().exists(root,new));
+    Ok(())
+}

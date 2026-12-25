@@ -955,6 +955,7 @@ fn run_typed_creation_impl(
                         current: actual.value,
                         writable: g.writable,
                         targets,
+                        target_class:reader.policy.is_none().then_some(ty),
                     },
                 )
                 .is_some()

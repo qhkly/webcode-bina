@@ -1,0 +1,12 @@
+import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+fn main()->Int {
+    let unit:Ref=refs.get(refs.input(1),"bou-key-unit");
+    if unit==refs.named("bou-no-unit"){0}else{
+        let version:Ref=refs.get(unit,"bou-unit-current");
+        if version==refs.named("bou-no-version"){0}else{
+            if refs.get(version,"bou-ver-definition")==refs.input(2){1}else{0}
+        }
+    }
+}

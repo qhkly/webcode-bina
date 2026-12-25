@@ -34,6 +34,13 @@ Evaluate every design, implementation and optimization in this order:
 
 Record nontrivial design decisions in implementation documentation or a decision record: the actual problem, why existing mechanisms are insufficient, at least one simpler feasible alternative, the selection rationale, verification evidence and known limitations. When existing mechanisms suffice, use them. Label unmeasured performance or cost benefits as hypotheses. Routine fixes may reference existing decisions rather than duplicate documentation.
 
+## Demand-driven evolution of efficient structures (2026-12-25)
+
+- **One semantics, demand-driven optimization.** The authoritative binary network and stable identities remain primary. Arrays, hash maps, trees, sets, queues, classes and methods can be useful abstractions; contiguous memory, indexes and blocks are replaceable physical layouts, not independent authoritative semantics.
+- **Common structures built in; unusual structures on demand.** Implement what real applications use; do not exhaust the universe of containers. Developers or AI should eventually be able to define new structures, constraints, layouts and operations in Bina using a small, safe storage substrate, without modifying the Rust host for every new structure. Existing Rust containers may remain as proven optimizations or interim implementations, not the source of user-defined structure semantics. This extensibility is a development target, not a claim of current implementation.
+- **AI discovers patterns; deterministic mechanisms verify them.** Data and operations may generalize from individual cases to structures and methods in either order. AI proposes optimizations from observed shapes, access patterns and costs. Adopt only when constraints, identity, references, observable behavior, permissions and transaction equivalence are verified and the benefit justifies complexity; support safe reorganization or withdrawal. Never silently generalize an incidental example into a business rule.
+- **Prove one end-to-end case first.** Reuse the mall example to validate evolution from ordinary relations to one efficient layout, semantic equivalence after restart, and measured benefit before broadening. AI Studio's readable code and relationship views must correspond to the same authoritative representation. Do not claim automatic evolution, user-defined layouts or bidirectional editing before verification.
+
 ## Engineering decision gate
 
 Before introducing syntax, a subsystem, or an optimization, ask:

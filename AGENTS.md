@@ -14,6 +14,8 @@ Apply **simple, correct, easy to use, economical** to each engineering decision.
 
 Follow [lifetime policy](docs/LIFETIME.md): explicit lifetime release first, durable data retained by default, logical deletion separate from physical reclamation. No automatic whole-store garbage collection based on reachability or access frequency. Require a concrete unmet need and evidence before adding a more complex collector. Test retained independent knowledge, live references, failed transactions and restart safety when changing lifetime behavior.
 
+Follow the [demand-driven structure evolution principle](docs/NORTH-STAR.md#demand-driven-evolution-of-efficient-structures-2026-12-25): common structures built in; unusual structures on demand; one authoritative binary semantics; AI proposes and deterministic checks verify. Prefer a small safe underlying storage substrate that permits Bina-defined structures without per-container host changes. Prove one mall evolution and measured benefit before expanding. Existing Rust implementations are permitted optimizations; user-defined layouts and automatic evolution are goals, not current guarantees.
+
 ## First-contact agent guide
 
 For writing Bina source, start with [the executable agent quickstart](docs/AGENT-QUICKSTART.md) and [the versioned teaching profile](docs/agent-profile.json). Do not infer unimplemented syntax or production capabilities. Run `node tools/agent-check.mjs` after building the documented CLI and three hosted examples; use `node --test tools/tests/agent-check.test.mjs` to verify the portable cold-start harness. These are public tasks under MITNC-1.0, not evidence of model training or out-of-sample generalization.

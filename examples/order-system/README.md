@@ -72,3 +72,32 @@ identity linked to Product and creates an Order with an explicit request
 identity in the same atomic graph transaction. It has a versioned local
 JSON CLI contract for IDE integration and fourteen restart-separated
 command checks in the agent harness. See `reference-mall-reserve.bina`.
+
+## Retry an entire two-product purchase
+
+`mall-receipts.bapp` is a separate sample with a named batch identity, not a
+migration of an existing mall Store. Its two orders form the persisted batch
+result. The source is Bina; it uses the same bounded atomic Store operations
+as the earlier mall examples without adding a Rust receipt database.
+
+```sh
+cargo build --locked -p binary-grammar-exp --bin bina
+# Use a new empty directory (not an existing mall Store).
+target/debug/bina app examples/order-system/mall-receipts.bapp ./receipt-demo init
+target/debug/bina app examples/order-system/mall-receipts.bapp ./receipt-demo batch-status batch-a
+# {"result":"unknown"}
+target/debug/bina app examples/order-system/mall-receipts.bapp ./receipt-demo purchase batch-a tea req-a cup req-b
+# {"orders":2} -- one atomic commit
+target/debug/bina app examples/order-system/mall-receipts.bapp ./receipt-demo batch-status batch-a
+# {"result":"committed"}
+target/debug/bina app examples/order-system/mall-receipts.bapp ./receipt-demo purchase batch-a tea req-a cup req-b
+# {"orders":2} -- same batch, no second commit
+```
+
+A different product/request in either slot, a different operation version,
+or a different bound business domain cannot reuse that batch identity.
+The example uses fixed, predeclared request/batch IDs and a trusted local
+CLI, not a network identity or arbitrary idempotency-key issuing service.
+An independent order does not count as a batch receipt. See the
+[transaction decision](../../docs/decision/bina-transaction-boundaries.md)
+for the distinctions between persisted result, lock contention and failure.

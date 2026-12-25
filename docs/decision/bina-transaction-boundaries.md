@@ -57,3 +57,65 @@ This uses the existing BApp `create-scope` slot with optional explicit `:quota`.
 **中文。** 当前商城一个库存单元一张Order，先验证一次原子购买两个不同商品、创建两张真实订单，而不先重造购物车/明细模型。根声明显式 `orders:2`；默认一次、临时构造和策略接口不扩大。配额与原写入合计仍受64上限及原句柄、调用、目标集合、类型/可见权限约束，共享同一事务；子方法不能重置。实际两订单ID和对应商品、库存、请求均持久且不同；第二项缺货/已有请求/权限错误、构造类型错误、默认一次和第三次配额失败、全部暂存后的断言等都严格整体回滚。并发两个批次只一组成功，驻留失败不损之前已提交组。保留当前不允许重复输入Ref的限制，不开放远程写，不宣称已实现任意多Store/独立子事务。
 
 Final bounded multiple-create acceptance on Mac ARM64, code commit `ee035dc`: process mall transactions 4/4, reference 6/6 and typed reference 31/31, interface quota-version check 1/1, entire `cargo test --workspace --offline --quiet` exit 0 (**329 passed, 0 failed, 8 ignored**); Node cold compiler bundle check exit 0, 1/1. No production deployment, remote writes or main change.
+
+### Durable exact batch replay — local pilot
+
+The bounded pair sample is extended by the separate
+`examples/order-system/mall-receipts.bapp` (new Store only; no migration).
+It defines `BatchIdentity` with its stable graph identity and domain field,
+plus a `BatchSlot` and explicit `BatchVersion`. Each of the two Orders
+records batch identity, position, version, Product, RequestIdentity and
+StockUnit in the **same** successful commit as both reservations. The batch
+result is represented by these authoritative two relationship records:
+the result of this particular operation is exactly two orders. There is
+no second Rust outcome database, no separate success write, and no
+additional constructor class or expanded quota. Bina source performs
+the checks and defines the behavior using existing typed graph operations.
+Ordinary single orders in this separate declaration use a reserved
+no-batch sentinel outside the batch collection.
+
+Before any purchase or status query, the Bina method compares the batch's
+domain with its fixed, declaration-granted domain (not a parameter
+selected by the caller). The first purchase must find zero matching batch
+orders and both individual requests unused. The two created orders are
+checked before commit. A replay must find exactly two distinct order rows,
+their expected ordered slots, the original semantic operation version,
+exact two product/request bindings and consistent unit/product references.
+It returns the same `{"orders":2}` without staging writes. Reordering
+items or changing either parameter is a different call. Read-only
+`batch-status` returns unknown for zero rows and committed for a valid
+complete receipt; malformed or ambiguous receipts fail closed rather
+than inventing success. This pilot treats the receipt links (identity,
+ordered members, version, and original allocation) as immutable; current
+stock/order status is not substituted for original outcome. Future
+cancellation, deletion and arbitrary outcome shapes must explicitly
+preserve a durable historical receipt.
+
+The authority boundary is a trusted local application declaration with
+fixed business-domain grant and existing Store permissions; the test
+adds independently bound domain and version operations to the same
+declaration. It is **not** network authentication or arbitrary user-key
+issuance. IDs are named/predeclared like the existing RequestIdentity;
+no runtime token minting, receipt expiry, schema migration, remote write,
+payment, distributed transaction or cross-Store atomicity is implemented.
+A future external caller must be authenticated and bound to the correct
+operation/domain by the service before invoking it. Semantic versions are
+explicit Bina business markers, not whole-source hashes or an automatic
+migration mechanism; a changed contract must use a new marker.
+The Store retains its existing exclusive process lock. A competing
+process may receive lock contention rather than an operation result; it
+can retry using the unchanged batch ID and parameters after lock release.
+
+Evidence on macOS ARM64: `cargo test --offline -p binary-grammar-exp --test
+mall_transactions --quiet` 9/9 passed. Five new tests use real separate
+CLI processes and Store reopening, including a successful first command
+with stdout discarded (lost application reply), exact replay, reordered
+or changed parameters, version mismatch, distinct bound domain mismatch,
+positive alternate domain/version, second-item inventory failure,
+independent single orders, identical concurrent calls and conflicting
+concurrent calls. For each failed or replayed call the assertions compare
+the full graph nodes, edges, allocator identity and commit count.
+Both concurrent cases produce exactly one successful commit; a loser
+may see the existing lock error and can retry, with exact arguments
+succeeding and different arguments rejecting. The graph is inspected
+directly for the two durable original Order IDs and batch bindings.

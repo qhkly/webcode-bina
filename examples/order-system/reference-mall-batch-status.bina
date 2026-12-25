@@ -1,0 +1,26 @@
+import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+
+fn main()->Int {
+    let batch:Ref=refs.input(1);
+    let granted:Bool=assert(refs.get(batch,"batch-domain")==refs.named("buyer-a"),"batch domain denied");
+    let field:Ref=refs.named("order-batch");
+    let n:Int=refs.count(field,batch);
+    if n==0 {0} else {
+        let complete:Bool=assert(n==2,"batch receipt invalid");
+        let a:Ref=refs.select(field,batch,0);
+        let b:Ref=refs.select(field,batch,1);
+        let first:Ref=if refs.get(a,"batch-slot")==refs.named("first") {a} else {b};
+        let second:Ref=if first==a {b} else {a};
+        let slots_ok:Bool=assert(refs.get(first,"batch-slot")==refs.named("first") && refs.get(second,"batch-slot")==refs.named("second"),"batch receipt invalid");
+        let version_ok:Bool=assert(refs.get(first,"batch-version")==refs.get(second,"batch-version") && (refs.get(first,"batch-version")==refs.named("batch-v1") || refs.get(first,"batch-version")==refs.named("batch-v2")),"batch receipt invalid");
+        let requests_ok:Bool=assert(refs.get(first,"request")!=refs.get(second,"request") && refs.count(refs.named("request"),refs.get(first,"request"))==1 && refs.count(refs.named("request"),refs.get(second,"request"))==1,"batch receipt invalid");
+        let products_distinct:Bool=assert(refs.get(first,"order-product")!=refs.get(second,"order-product"),"batch receipt invalid");
+        let units_ok:Bool=assert(refs.get(first,"unit")!=refs.get(second,"unit"),"batch receipt invalid");
+        let product_ok:Bool=assert(refs.get(refs.get(first,"unit"),"stock-product")==refs.get(first,"order-product") && refs.get(refs.get(second,"unit"),"stock-product")==refs.get(second,"order-product"),"batch receipt invalid");
+        1
+    }
+}

@@ -478,3 +478,321 @@ fn batch_concurrency_and_resident_failure_preserve_single_commit() {
     f.ok(&["stock", "cup"], r#"{"stock":0}"#);
     f.ok(&["orders"], r#"{"orders":2}"#);
 }
+
+fn receipt_fixture() -> Fixture {
+    let f = Fixture::new();
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/order-system");
+    for name in [
+        "mall-receipts.bapp",
+        "reference-mall-purchase.bina",
+        "reference-mall-batch-status.bina",
+        "reference-mall-reserve-receipt-single.bina",
+    ] {
+        fs::copy(examples.join(name), f.root.join(name)).unwrap();
+    }
+    // Alternative business-authority and semantic version use the same Bina
+    // source with different fixed grants, not a caller-provided domain/version.
+    let purchase = fs::read_to_string(f.root.join("reference-mall-purchase.bina")).unwrap();
+    let query = fs::read_to_string(f.root.join("reference-mall-batch-status.bina")).unwrap();
+    fs::write(
+        f.root.join("purchase-other.bina"),
+        purchase.replace("buyer-a", "buyer-b"),
+    )
+    .unwrap();
+    fs::write(
+        f.root.join("purchase-v2.bina"),
+        purchase.replace("batch-v1", "batch-v2"),
+    )
+    .unwrap();
+    fs::write(
+        f.root.join("batch-status-other.bina"),
+        query.replace("buyer-a", "buyer-b"),
+    )
+    .unwrap();
+    let mut declaration = fs::read_to_string(f.root.join("mall-receipts.bapp")).unwrap();
+    declaration.push_str("op purchase-other purchase-other.bina BatchIdentity,Product,RequestIdentity,Product,RequestIdentity available,reserved,open,buyer-b,batch-v1,first,second batches:r,stock:w,orders:r orders:2 2 orders\n");
+    declaration.push_str("op purchase-v2 purchase-v2.bina BatchIdentity,Product,RequestIdentity,Product,RequestIdentity available,reserved,open,buyer-a,batch-v2,first,second batches:r,stock:w,orders:r orders:2 2 orders\n");
+    declaration.push_str("op batch-status-other batch-status-other.bina BatchIdentity buyer-b,batch-v1,batch-v2,first,second batches:r,stock:r,orders:r - 0 result=0:unknown,1:committed\n");
+    fs::write(&f.app, declaration).unwrap();
+    f.ok(&["init"], r#"{"result":"initialized"}"#);
+    f
+}
+
+#[test]
+fn receipt_survives_lost_reply_and_exact_replay_without_a_second_commit() {
+    let f = receipt_fixture();
+    let initial = f.snapshot();
+    f.ok(&["batch-status", "batch-a"], r#"{"result":"unknown"}"#);
+    assert_eq!(f.snapshot(), initial);
+    // An independent client completes the command while its reply is discarded.
+    // Later processes cannot rely on an earlier process's in-memory result.
+    let command = ["purchase", "batch-a", "tea", "req-a", "cup", "req-b"];
+    let lost = f
+        .command()
+        .args(command)
+        .stdout(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        lost.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lost.stderr)
+    );
+    assert!(lost.stdout.is_empty());
+    let committed = f.snapshot();
+    assert_eq!(committed.commits, initial.commits + 1);
+    f.ok(&["batch-status", "batch-a"], r#"{"result":"committed"}"#);
+    f.ok(&command, r#"{"orders":2}"#);
+    f.ok(&["stock", "tea"], r#"{"stock":1}"#);
+    f.ok(&["stock", "cup"], r#"{"stock":0}"#);
+    f.ok(&["orders"], r#"{"orders":2}"#);
+    assert_eq!(f.snapshot(), committed);
+    let cases = [
+        (
+            ["purchase", "batch-a", "tea", "req-c", "cup", "req-b"],
+            "batch replay conflict",
+        ),
+        (
+            ["purchase", "batch-a", "cup", "req-b", "tea", "req-a"],
+            "batch replay conflict",
+        ),
+        (
+            ["purchase", "batch-a", "cup", "req-a", "tea", "req-b"],
+            "batch replay conflict",
+        ),
+        (
+            ["purchase-v2", "batch-a", "tea", "req-a", "cup", "req-b"],
+            "batch replay conflict",
+        ),
+        (
+            ["purchase-other", "batch-a", "tea", "req-a", "cup", "req-b"],
+            "batch domain denied",
+        ),
+        (
+            ["purchase", "batch-other", "tea", "req-a", "cup", "req-b"],
+            "batch domain denied",
+        ),
+        (
+            ["purchase", "batch-b", "tea", "req-a", "cup", "req-b"],
+            "batch request already exists",
+        ),
+        (
+            ["purchase", "batch-b", "tea", "req-c", "cup", "req-d"],
+            "batch stock unavailable",
+        ),
+    ];
+    for (args, err) in cases {
+        f.error(&args, err);
+        assert_eq!(f.snapshot(), committed);
+    }
+    f.error(&["batch-status-other", "batch-a"], "batch domain denied");
+    f.error(&["batch-status", "batch-other"], "batch domain denied");
+    f.ok(&["batch-status", "batch-b"], r#"{"result":"unknown"}"#);
+    f.ok(
+        &["reserve", "tea", "req-a"],
+        r#"{"result":"request-conflict"}"#,
+    );
+    assert_eq!(f.snapshot(), committed);
+    // Receipt fields and stable order IDs exist in the durable graph itself,
+    // not a process-local cache or a separate Rust business record.
+    {
+        use binary_grammar_exp::typed_reference_io::{Vocabulary, inspect_property};
+        let store = Store::open(&f.store).unwrap();
+        let id = |label: &str| store.symbols().resolve(label).unwrap();
+        let vocab = Vocabulary {
+            instance_of: id("instance-of"),
+            has_field: id("has-field"),
+            value_type: id("value-type"),
+        };
+        let get = |owner, field: &str| {
+            inspect_property(&store, store.commits(), vocab, owner, id(field), 16384)
+                .unwrap()
+                .value
+        };
+        let rows = store.graph().outgoing(id("orders"));
+        assert_eq!(rows.len(), 2);
+        assert_ne!(rows[0], rows[1]);
+        for (slot, product, request) in [("first", "tea", "req-a"), ("second", "cup", "req-b")] {
+            let order = *rows
+                .iter()
+                .find(|o| get(**o, "batch-slot") == id(slot))
+                .unwrap();
+            assert_eq!(get(order, "order-batch"), id("batch-a"));
+            assert_eq!(get(order, "batch-version"), id("batch-v1"));
+            assert_eq!(get(order, "order-product"), id(product));
+            assert_eq!(get(order, "request"), id(request));
+        }
+    }
+}
+
+#[test]
+fn receipt_failed_pair_and_independent_orders_cannot_create_false_success() {
+    let f = receipt_fixture();
+    f.ok(&["reserve", "cup", "req-b"], r#"{"result":"created"}"#);
+    let before = f.snapshot();
+    f.error(
+        &["purchase", "batch-a", "tea", "req-a", "cup", "req-c"],
+        "batch stock unavailable",
+    );
+    f.ok(&["stock", "tea"], r#"{"stock":2}"#);
+    f.ok(&["batch-status", "batch-a"], r#"{"result":"unknown"}"#);
+    assert_eq!(f.snapshot(), before);
+    f.ok(&["reserve", "tea", "req-a"], r#"{"result":"created"}"#);
+    let singles = f.snapshot();
+    f.error(
+        &["purchase", "batch-a", "tea", "req-a", "cup", "req-b"],
+        "batch request already exists",
+    );
+    f.ok(&["batch-status", "batch-a"], r#"{"result":"unknown"}"#);
+    f.ok(
+        &["reserve", "tea", "req-a"],
+        r#"{"result":"already-created"}"#,
+    );
+    assert_eq!(f.snapshot(), singles);
+}
+
+#[test]
+fn concurrent_identical_receipt_requests_commit_once() {
+    let f = receipt_fixture();
+    let initial = f.snapshot();
+    let args = ["purchase", "batch-a", "tea", "req-a", "cup", "req-b"];
+    let a = f
+        .command()
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let b = f
+        .command()
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut success = 0;
+    for result in [a.wait_with_output().unwrap(), b.wait_with_output().unwrap()] {
+        if result.status.success() {
+            success += 1;
+            assert_eq!(
+                String::from_utf8_lossy(&result.stdout).trim(),
+                r#"{"orders":2}"#
+            );
+        } else {
+            // Store's existing cross-process lock refuses simultaneous open;
+            // this is retryable, not a second transaction.
+            assert!(result.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&result.stderr).contains("writer.lock held"));
+        }
+    }
+    assert!(success >= 1);
+    // Retry from either client after lock release, with the original batch ID.
+    f.ok(&args, r#"{"orders":2}"#);
+    let committed = f.snapshot();
+    assert_eq!(committed.commits, initial.commits + 1);
+    f.ok(&["batch-status", "batch-a"], r#"{"result":"committed"}"#);
+    f.ok(&["orders"], r#"{"orders":2}"#);
+    f.ok(&["stock", "tea"], r#"{"stock":1}"#);
+    f.ok(&["stock", "cup"], r#"{"stock":0}"#);
+    assert_eq!(f.snapshot(), committed);
+}
+
+#[test]
+fn receipt_other_domain_and_version_can_commit_but_cannot_be_replayed_as_old() {
+    {
+        let f = receipt_fixture();
+        f.ok(
+            &[
+                "purchase-other",
+                "batch-other",
+                "tea",
+                "req-a",
+                "cup",
+                "req-b",
+            ],
+            r#"{"orders":2}"#,
+        );
+        let after = f.snapshot();
+        f.ok(
+            &["batch-status-other", "batch-other"],
+            r#"{"result":"committed"}"#,
+        );
+        f.error(&["batch-status", "batch-other"], "batch domain denied");
+        f.error(
+            &["purchase", "batch-other", "tea", "req-a", "cup", "req-b"],
+            "batch domain denied",
+        );
+        f.ok(
+            &[
+                "purchase-other",
+                "batch-other",
+                "tea",
+                "req-a",
+                "cup",
+                "req-b",
+            ],
+            r#"{"orders":2}"#,
+        );
+        assert_eq!(f.snapshot(), after);
+    }
+    {
+        let f = receipt_fixture();
+        f.ok(
+            &["purchase-v2", "batch-a", "tea", "req-a", "cup", "req-b"],
+            r#"{"orders":2}"#,
+        );
+        let after = f.snapshot();
+        f.ok(&["batch-status", "batch-a"], r#"{"result":"committed"}"#);
+        f.error(
+            &["purchase", "batch-a", "tea", "req-a", "cup", "req-b"],
+            "batch replay conflict",
+        );
+        f.ok(
+            &["purchase-v2", "batch-a", "tea", "req-a", "cup", "req-b"],
+            r#"{"orders":2}"#,
+        );
+        assert_eq!(f.snapshot(), after);
+    }
+}
+
+#[test]
+fn concurrent_disagreeing_requests_cannot_rebind_committed_batch() {
+    let f = receipt_fixture();
+    let before = f.snapshot();
+    let a = ["purchase", "batch-a", "tea", "req-a", "cup", "req-b"];
+    let b = ["purchase", "batch-a", "tea", "req-c", "cup", "req-d"];
+    let p = f
+        .command()
+        .args(a)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let q = f
+        .command()
+        .args(b)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let x = p.wait_with_output().unwrap();
+    let y = q.wait_with_output().unwrap();
+    assert_ne!(x.status.success(), y.status.success());
+    let (winner, loser, failure) = if x.status.success() {
+        (a, b, y)
+    } else {
+        (b, a, x)
+    };
+    assert!(failure.stdout.is_empty());
+    let error = String::from_utf8_lossy(&failure.stderr);
+    assert!(
+        error.contains("writer.lock held") || error.contains("batch replay conflict"),
+        "{error}"
+    );
+    let committed = f.snapshot();
+    assert_eq!(committed.commits, before.commits + 1);
+    f.ok(&winner, r#"{"orders":2}"#);
+    f.error(&loser, "batch replay conflict");
+    f.ok(&["batch-status", "batch-a"], r#"{"result":"committed"}"#);
+    assert_eq!(f.snapshot(), committed);
+}

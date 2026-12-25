@@ -1,0 +1,83 @@
+import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+import refs.create(f1:Bytes,v1:Ref,f2:Bytes,v2:Ref,f3:Bytes,v3:Ref,f4:Bytes,v4:Ref,f5:Bytes,v5:Ref,f6:Bytes,v6:Ref,f7:Bytes,v7:Ref)->Ref;
+
+fn available_unit(product:Ref)->Ref {
+    let field:Ref=refs.named("stock-product");
+    let available:Ref=refs.named("available");
+    let n:Int=refs.count(field,product);
+    let i:Int=while k:Int=0;if k<n {
+        refs.get(refs.select(field,product,k),"stock-status")!=available
+    } else {false} {k+1};
+    let found:Bool=assert(i<n,"batch stock unavailable");
+    refs.select(field,product,i)
+}
+
+fn reserve_stock(unit:Ref)->Bool {
+    refs.set(unit,"stock-status",refs.named("reserved"))
+}
+
+fn create_order(unit:Ref,product:Ref,request:Ref,batch:Ref,slot:Ref)->Ref {
+    refs.create("order-product",product,"unit",unit,"request",request,"order-status",refs.named("open"),"order-batch",batch,"batch-slot",slot,"batch-version",refs.named("batch-v1"))
+}
+
+fn reserve_one(product:Ref,request:Ref,batch:Ref,slot:Ref)->Ref {
+    let fresh:Bool=assert(refs.count(refs.named("request"),request)==0,"batch request already exists");
+    let unit:Ref=available_unit(product);
+    let reserved:Bool=assert(reserve_stock(unit),"stock not reserved");
+    let order:Ref=create_order(unit,product,request,batch,slot);
+    let stock_ok:Bool=assert(refs.get(unit,"stock-status")==refs.named("reserved"),"staged stock mismatch");
+    let product_ok:Bool=assert(refs.get(order,"order-product")==product,"staged product mismatch");
+    let request_ok:Bool=assert(refs.get(order,"request")==request,"staged request mismatch");
+    let unit_ok:Bool=assert(refs.get(order,"unit")==unit,"staged unit mismatch");
+    let order_ok:Bool=assert(refs.get(order,"order-status")==refs.named("open"),"staged order mismatch");
+    order
+}
+
+
+fn valid_order(order:Ref,batch:Ref,slot:Ref,product:Ref,request:Ref)->Bool {
+    refs.get(order,"order-batch")==batch &&
+    refs.get(order,"batch-version")==refs.named("batch-v1") &&
+    refs.get(order,"batch-slot")==slot &&
+    refs.get(order,"order-product")==product &&
+    refs.get(order,"request")==request &&
+    refs.count(refs.named("request"),request)==1 &&
+    refs.get(refs.get(order,"unit"),"stock-product")==product
+}
+
+fn replay(batch:Ref,p1:Ref,r1:Ref,p2:Ref,r2:Ref)->Int {
+    let field:Ref=refs.named("order-batch");
+    let a:Ref=refs.select(field,batch,0);
+    let b:Ref=refs.select(field,batch,1);
+    let first:Ref=if refs.get(a,"batch-slot")==refs.named("first") {a} else {b};
+    let second:Ref=if first==a {b} else {a};
+    let first_ok:Bool=assert(valid_order(first,batch,refs.named("first"),p1,r1),"batch replay conflict");
+    let second_ok:Bool=assert(valid_order(second,batch,refs.named("second"),p2,r2),"batch replay conflict");
+    let units_ok:Bool=assert(refs.get(first,"unit")!=refs.get(second,"unit"),"batch receipt invalid");
+    2
+}
+
+fn main()->Int {
+    let batch:Ref=refs.input(1);
+    let granted:Bool=assert(refs.get(batch,"batch-domain")==refs.named("buyer-a"),"batch domain denied");
+    let p1:Ref=refs.input(2);
+    let r1:Ref=refs.input(3);
+    let p2:Ref=refs.input(4);
+    let r2:Ref=refs.input(5);
+    let n:Int=refs.count(refs.named("order-batch"),batch);
+    if n==0 {
+        let first:Ref=reserve_one(p1,r1,batch,refs.named("first"));
+        let second:Ref=reserve_one(p2,r2,batch,refs.named("second"));
+        let first_ok:Bool=assert(valid_order(first,batch,refs.named("first"),p1,r1),"batch receipt invalid");
+        let second_ok:Bool=assert(valid_order(second,batch,refs.named("second"),p2,r2),"batch receipt invalid");
+        let units_ok:Bool=assert(refs.get(first,"unit")!=refs.get(second,"unit"),"batch receipt invalid");
+        2
+    } else {
+        let complete:Bool=assert(n==2,"batch receipt invalid");
+        replay(batch,p1,r1,p2,r2)
+    }
+}

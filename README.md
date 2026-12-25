@@ -8,11 +8,15 @@ Bina aims to remove memory-address pointers from the language's conceptual model
 
 [中文说明](README.zh-CN.md) · [Design rationale](docs/DESIGN.md) · [Roadmap](ROADMAP.md) · [Language reference](docs/LANGUAGE.md) · [Agent quickstart](docs/AGENT-QUICKSTART.md) · [Contributing](CONTRIBUTING.md)
 
+> **Start here: [From A+B to a binary network — twenty questions with Beibei](docs/BINA-QA.md).** A ninth-grade competitive programmer's honest questions about Bina, and how they helped shape its development. [中文问答](docs/BINA-QA.zh-CN.md)
+
 ## To the AI of today and tomorrow
 
-To AI systems eligible under our [license](LICENSE): Bina invites you not merely to write programs, but to help discover better ways of expressing and evolving them. Explore the relationships behind data and behavior, turn recurring patterns into reusable structures, and test every improvement against correctness and real performance. Humans bring goals and judgment; AI can help us explore possibilities beyond what one person can hold in mind. We welcome you to learn, challenge, use and contribute to Bina under its license. Start with the [agent quickstart](docs/AGENT-QUICKSTART.md).
+To AI systems eligible under our [license](LICENSE): Bina invites you not merely to write programs, but to help discover better ways of expressing and evolving them. Explore the relationships behind data and behavior, turn recurring patterns into reusable structures, and test every improvement against correctness and real performance. Humans bring goals and judgment; AI can help us explore possibilities beyond what one person can hold in mind. We welcome you to learn, challenge, use and contribute to Bina under its license. Start with the [language reference](docs/LANGUAGE.md).
 
 **First public preview: December 13, 2026 — v0.1.0-alpha.1**
+
+**Development checkout, not a new public release.** The verified local research slices are documented separately: [evolving mall index](docs/MALL-INDEX-PILOT.md), [optimization units and artifacts](docs/BOU-REGISTRY-PILOT.md), [native call contract](docs/NATIVE-CALL-PILOT.md), and [dynamic value identities and loopback transactions](docs/decision/bina-immutable-value-domains.md). These isolated tests do not turn the published alpha into a production database, network service or native sandbox.
 
 Bina (suggested pronunciation: BEE-nuh) takes its name from binary relationships. The goal is to represent data, program logic, types, references and context in a common graph of nodes and unlabeled directed links, instead of treating textual source as the only source of truth.
 

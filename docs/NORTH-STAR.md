@@ -34,6 +34,16 @@ Evaluate every design, implementation and optimization in this order:
 
 Record nontrivial design decisions in implementation documentation or a decision record: the actual problem, why existing mechanisms are insufficient, at least one simpler feasible alternative, the selection rationale, verification evidence and known limitations. When existing mechanisms suffice, use them. Label unmeasured performance or cost benefits as hypotheses. Routine fixes may reference existing decisions rather than duplicate documentation.
 
+## Architecture evolution: native capabilities and one call contract (development goals)
+
+The relationship network remains authoritative as specialized capabilities grow: transactional relational/document-style data and indexes, full-text search, caches, queues and log pipelines are progressively defined and executed by Bina, not merely external service wrappers. Reuse mature lower-level primitives where justified without giving up Bina's semantics. Default to modular single-process or embedded deployment; require independent survival/authority, a measured resource/scaling benefit, or necessary fault isolation to justify separation. Keep operations requiring atomicity in one transaction domain.
+
+Optimization units (BOU) are stable, versioned network objects; derived `.bopt` artifacts are discardable, verified caches, never authoritative business data. Both runtime and future whole-application native deployments retain the ability to optimize locally while enforcing version/permission boundaries, atomic activation and safe fallback. Compilation is optional at deployment; load-only execution should not require a toolchain.
+
+Bina's native internal call contract is the sole authority for service and method identity, typed signatures, result/error types, versions and scoped grants. Discover permitted methods and invoke compatible versions dynamically. Separate semantic contract, messages and transport; generate external gRPC/Protobuf/REST adapters only for actual interoperability, with no second manually maintained interface language. See the [bilingual architecture decision and acceptance gates](decision/bina-optimization-units.md). These are targets, not claims of availability in the current public preview.
+
+Bina is developed as a free, independently usable language within its applicable license. AI Studio is its first independent commercial IDE, not a requirement or exclusive interface; other compliant IDEs are welcome. See the [repository's license and IDE boundary](../README.md#license).
+
 ## Demand-driven evolution of efficient structures (2026-12-25)
 
 - **One semantics, demand-driven optimization.** The authoritative binary network and stable identities remain primary. Arrays, hash maps, trees, sets, queues, classes and methods can be useful abstractions; contiguous memory, indexes and blocks are replaceable physical layouts, not independent authoritative semantics.

@@ -30,6 +30,19 @@ Open language and tooling; separate closed-source AI Studio. No proprietary acco
 | P6 (optional) | Evaluate Bina compiler components against the supported Rust-hosted toolchain; adopt only when they deliver concrete capability or measured engineering benefits. Preserve existing regressions. |
 
 [Full design and acceptance criteria](docs/PERSISTENCE.md). These are planned capabilities, not claims about the current alpha.
+
+## Planned capability architecture / 能力体系研发目标
+
+The [bilingual architecture decision](docs/decision/bina-optimization-units.md) defines the next development and acceptance gates. These are plans; no implementation beyond the existing public preview is claimed here.
+
+[中英文架构决策](docs/decision/bina-optimization-units.md)规定后续开发及验收边界。以下均为研发目标，不代表当前公开预览新增了相应能力。
+
+- BOU-1: register, query, revise and withdraw durable optimization identities; BOU-2: verify version-linked `.bopt` artifacts across restart with safe fallback; BOU-3: verified, atomic activation of Bina-defined optimizations, measured end-to-end value. / 优化单元登记、查询、修订、撤回；编译产物跨重启验证及安全回退；Bina 定义的优化原子激活与实际收益验收。
+- Native Bina-defined transactional relational/document-style data, indexes, full-text search, caches, queues, and log transport/replay. Build for confirmed needs, and validate the distinct consistency, durability, ordering, permissions and recovery contracts. / 按真实需求逐步支持由 Bina 定义的事务关系型/文档式数据、索引、全文搜索、缓存、队列、日志传输与重放；分别验收一致性、持久性、顺序、权限和恢复。
+- Prefer modular embedding unless independence, isolation or measured scaling benefit justifies process separation; preserve the atomic transaction boundary and measure the deployment cost. / 默认模块化嵌入，仅独立生存、隔离或实测扩缩容收益等理由才拆进程，保留原子事务边界并计入部署成本。
+- **Next service gate:** network-defined typed service/method identity and version, permission-filtered read-only discovery, validated compatible dynamic calls, explicit failures, authorization, restart and fault tests. Keep one semantic authority; external gRPC/Protobuf/REST are optional derived adapters, not the internal protocol. / **服务下一关：** 网络定义的服务、方法、类型、版本和权限发现；授权过滤、版本绑定动态调用、不兼容拒绝及失败/重启测试。只保留一个语义权威，外部 gRPC/Protobuf/REST 按需派生，不作内部协议前提。
+- Both runtime and future native whole-application packaging retain local optimization; load-only execution and compile-enabled deployment are separable targets. / runtime 与未来整包原生发布都保留局部优化；纯加载执行与允许编译的部署可独立选择。
+
 ## Optimization units and artifacts / 优化单元与编译产物
 
 Next design gates: BOU-1 stable network identity/CRUD/dependencies; BOU-2 verified compiled artifact cache across restart; BOU-3 atomic, checked, version-pinned activation without rebuilding the host. The later separate data/host service and authenticated read-only remote interface are demand-driven, not a current feature. See [bilingual decision and acceptance gates](docs/decision/bina-optimization-units.md). / 近期先登记查询增改撤回、跨重启产物验证和失效测试；后续热加载及数据/宿主服务独立生命周期按需推进。 Deployment follows the [three decision gates](docs/decision/bina-optimization-units.md#5-demand-driven-deployment-three-hard-decision-gates--按需部署拆分三条硬判据), with modular embedded execution as the default. / 默认模块化嵌入，依据独立生存、实测资源收益、原子事务三项硬判据决定服务拆分。 Use one public Bina name with capability descriptions, not separate storage/search/cache/queue/log products. / 对外统一 Bina + 能力描述，不为持久化、搜索、缓存、队列、日志流另造品牌。

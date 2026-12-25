@@ -44,7 +44,7 @@ Record nontrivial design decisions in implementation documentation or a decision
 
 ## Identifiable optimization units (development goal, 2026-12-25)
 
-Treat each optimization as a stable, versioned relation-owned Bina Optimization Unit (BOU), with explicit activation, dependency, validation and cost. Treat the proposed .bopt compiled artifact as disposable derived work, reusable across restart only after exact manifest/provenance validation. Keep one authoritative binary semantics and avoid whole-network scans. See [BOU and artifact/service roadmap](decision/bina-optimization-units.md) for the phased gates and future query/remote service boundary; these are development targets, not present capabilities.
+Treat each optimization as a stable, versioned relation-owned Bina Optimization Unit (BOU), with explicit activation, dependency, validation and cost. Treat the proposed .bopt compiled artifact as disposable derived work, reusable across restart only after exact manifest/provenance validation. Keep one authoritative binary semantics and avoid whole-network scans. See [BOU and artifact/service roadmap](decision/bina-optimization-units.md) for the phased gates and future query/remote service boundary; these are development targets, not present capabilities. Apply the [three deployment gates](decision/bina-optimization-units.md#5-demand-driven-deployment-three-hard-decision-gates--按需部署拆分三条硬判据) before creating a separate service: independent survival/authority, measured resource benefit, and preserved atomic transactions.
 
 ## Engineering decision gate
 

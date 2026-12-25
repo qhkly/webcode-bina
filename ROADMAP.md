@@ -32,7 +32,7 @@ Open language and tooling; separate closed-source AI Studio. No proprietary acco
 [Full design and acceptance criteria](docs/PERSISTENCE.md). These are planned capabilities, not claims about the current alpha.
 ## Optimization units and artifacts / 优化单元与编译产物
 
-Next design gates: BOU-1 stable network identity/CRUD/dependencies; BOU-2 verified compiled artifact cache across restart; BOU-3 atomic, checked, version-pinned activation without rebuilding the host. The later separate data/host service and authenticated read-only remote interface are demand-driven, not a current feature. See [bilingual decision and acceptance gates](docs/decision/bina-optimization-units.md). / 近期先登记查询增改撤回、跨重启产物验证和失效测试；后续热加载及数据/宿主服务独立生命周期按需推进。
+Next design gates: BOU-1 stable network identity/CRUD/dependencies; BOU-2 verified compiled artifact cache across restart; BOU-3 atomic, checked, version-pinned activation without rebuilding the host. The later separate data/host service and authenticated read-only remote interface are demand-driven, not a current feature. See [bilingual decision and acceptance gates](docs/decision/bina-optimization-units.md). / 近期先登记查询增改撤回、跨重启产物验证和失效测试；后续热加载及数据/宿主服务独立生命周期按需推进。 Deployment follows the [three decision gates](docs/decision/bina-optimization-units.md#5-demand-driven-deployment-three-hard-decision-gates--按需部署拆分三条硬判据), with modular embedded execution as the default. / 默认模块化嵌入，依据独立生存、实测资源收益、原子事务三项硬判据决定服务拆分。
 
 ## Compiler implementation strategy
 

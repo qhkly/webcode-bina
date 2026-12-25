@@ -5,21 +5,23 @@
 :root{color-scheme:light dark;--accent:#e60000}*{box-sizing:border-box}body{margin:0;font:16px/1.65 system-ui,sans-serif;background:Canvas;color:CanvasText}main{max-width:920px;margin:auto;padding:32px 24px 70px}nav{display:flex;gap:20px;flex-wrap:wrap;align-items:center;border-bottom:1px solid #8885;padding-bottom:20px}nav strong{margin-right:auto}a{color:inherit}h1{font-size:clamp(36px,7vw,64px);line-height:1.1;margin:52px 0 20px}h2{margin-top:42px}p{max-width:760px}.eyebrow{color:var(--accent);font-weight:700}.note{border-left:3px solid var(--accent);padding:8px 16px;background:#8881}pre{overflow:auto;padding:18px;border:1px solid #8886;border-radius:10px;background:#8881;font-size:14px}code{font-family:ui-monospace,monospace}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}.grid article{border:1px solid #8885;border-radius:12px;padding:18px}.grid h3{margin:0}footer{margin-top:50px;border-top:1px solid #8885;padding-top:20px}button{font:inherit;border:1px solid #8886;background:Canvas;color:CanvasText;border-radius:7px;padding:6px 12px;cursor:pointer}
 </style></head>
 <body><main>
-<nav><strong>WebCode Bina</strong><a href="https://github.com/qhkly/webcode-bina">GitHub</a><a href="https://github.com/qhkly/webcode-bina/releases">下载</a><a href="#start">快速开始</a><a href="#graph">二元图</a><a href="#persistence">原生持久化</a><a href="#vision">长期愿景</a><a href="#roadmap">路线图</a><a href="#ecosystem">产品生态</a></nav>
+<nav><strong>WebCode Bina</strong><a href="https://github.com/qhkly/webcode-bina">GitHub</a><a href="https://github.com/qhkly/webcode-bina/releases">下载</a><a href="#start">快速开始</a><a href="#graph">二元图</a><a href="#persistence">原生持久化</a><a href="capabilities/index.html">能力总览</a><a href="capabilities/en/index.html">English</a><a href="#vision">长期愿景</a><a href="#roadmap">路线图</a><a href="#ecosystem">产品生态</a></nav>
 <p class="eyebrow">研究预览 · v0.1.0-alpha.1 · 2026-12-13</p><h1>AI 时代最佳编程语言</h1>
 <p>将传统指针从内存地址引用升级为与存储位置无关的节点引用，以统一的二元网络表达数据、关系和程序，支持原生持久化，既是编程语言，也是可进化的数据库。让 AI 更容易理解、编写和修改程序，降低开发复杂度，加快软件迭代速度。</p>
 <p>这是 Bina 的设计目标，当前仍处于研究预览阶段。</p>
-<p class="note">首次公开研究预览；当前实验仅支持无参数 main、Int / Bool、不可变局部变量、算术、比较和条件表达式。不是稳定版本，不提供尚未实现的下载、包或服务。</p>
+<p class="note">研究预览仍不是稳定版本。公开仓库已有受检程序、函数、局部状态循环、图持久化、解释/原生构建及受控引用验证片段；候选与未来能力均在独立能力页说明，不将尚未发布的实现当作下载或服务。</p>
 <h2 id="concept">一分钟理解 Bina</h2>
 <p>一门自带数据库、面向人类与 AI 的编程语言。</p>
 <div class="grid"><article><h3>像 Node.js：携带源网络运行</h3><p>二元网络就是源代码，由 Bina 运行时加载。获得授权的人或 AI 可以通过 MCP 修改、验证、保存并运行新的程序网络。</p></article><article><h3>像 Rust：编译成原生程序</h3><p>发布二进制而不必携带原始程序网络。不能直接编辑原源网络，但可发布新版二进制并进行兼容的数据迁移。</p></article><article><h3>编程语言与数据库二合一</h3><p>类、属性和关系只定义一次，不必分别维护 ORM 映射和 SQL 表。两种运行方式均以原生数据持久化为目标。</p></article><article><h3>WebCode AI Studio：Bina 的首个 IDE</h3><p>每个工程拥有独立的二元网络。以网页版商城 Demo 验证网络编辑、保存、运行、编译与业务数据恢复的完整闭环。</p></article></div>
 <p class="note">以上是目标架构的类比，不代表兼容 Node.js 或 Rust；当前研究预览仅实现部分能力。</p>
+<section id="capabilities" aria-labelledby="capabilities-title"><h2 id="capabilities-title">Bina 能力总览</h2><p>同一个二元关系网络下，各项能力逐步长出。每页单独说明实际问题、二元表达、公开可运行示例、候选证据与研发边界。</p><div class="grid"><article><h3><a href="capabilities/persistence.html">Bina 持久化</a></h3><p><strong>公开代码可运行</strong> · 程序、数据与身份，不因进程退出而消失。</p></article><article><h3><a href="capabilities/transactions.html">Bina 事务</a></h3><p><strong>公开代码可运行</strong> · 一项业务全部成功，或完全不提交。</p></article><article><h3><a href="capabilities/query.html">Bina 查询</a></h3><p><strong>公开代码可运行</strong> · 在授权关系中查询对象与字段，按需发展文档式访问。</p></article><article><h3><a href="capabilities/cache.html">Bina 缓存</a></h3><p><strong>公开代码可运行</strong> · 可复用派生结果，不让缓存成为真相。</p></article><article><h3><a href="capabilities/search.html">Bina 搜索</a></h3><p><strong>公开代码可运行</strong> · 从关系进行精确关键词与前缀/子串查询，按需发展全文索引。</p></article><article><h3><a href="capabilities/queues.html">Bina 消息队列</a></h3><p><strong>公开代码可运行</strong> · 把消息、顺序、交付和确认组织为关系。</p></article><article><h3><a href="capabilities/logs.html">Bina 日志流</a></h3><p><strong>公开代码可运行</strong> · 让业务事件按顺序持久记录，并可由独立读取者重放。</p></article><article><h3><a href="capabilities/calls.html">Bina 内部服务调用</a></h3><p><strong>公开代码可运行</strong> · 同一网络定义服务、方法、类型、版本与权限。</p></article><article><h3><a href="capabilities/optimization.html">Bina 优化单元</a></h3><p><strong>公开代码可运行</strong> · 让高效结构随网络规律生长、独立验证及撤回。</p></article></div><p><a href="capabilities/index.html">全部中文能力说明 →</a> · <a href="capabilities/en/index.html">English capabilities →</a></p><p class="note"><strong>状态说明：</strong>公开代码可运行 ≠ 稳定产品；本地候选已验 ≠ 已发布；研发目标 ≠ 已实现。本次为研发源码预览，主要为 Mac 本机验收。Linux 较早交叉编译通过但未验本次运行，Windows 未验；未发布新的二进制包。实际能力以相应页面说明及公开代码为准。</p></section>
+<section aria-labelledby="learn-title"><h2 id="learn-title">一起理解与发展 Bina</h2><p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.zh-CN.md">从 A+B 到二元网络：贝贝与 Bina 的二十问</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/docs/BINA-QA.md">English Q&amp;A</a></p><p><a href="https://github.com/qhkly/webcode-bina/blob/main/README.zh-CN.md#致现在与未来的-ai">致现在与未来的 AI</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/README.md#to-the-ai-of-today-and-tomorrow">To the AI of today and tomorrow</a></p><p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/LICENSE-RATIONALE.md">中英文许可说明与致 Claude</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/LICENSE">当前许可证</a></p></section>
 <h2 id="start">真实可运行的快速开始</h2>
 <pre id="example"><code>fn main() -&gt; Int {
     if 2 * 3 == 6 { 42 } else { 0 }
 }</code></pre>
 <button type="button" id="copy">复制示例</button><span id="status" role="status"></span>
-<p>在WebCode Bina 开源仓库根目录，安装 Rust 工具链后执行：</p>
+<p>在 WebCode Bina 公开源码仓库根目录，安装 Rust 工具链后执行：</p>
 <pre><code>cargo build -p binary-grammar-exp --bin bina
 target/debug/bina check examples/binary-programming/condition.bina
 target/debug/bina run examples/binary-programming/condition.bina
@@ -38,7 +40,7 @@ target/debug/bina build demo-store demo
 <h2 id="persistence">原生持久化：编程语言即数据平台</h2>
 <p>Bina 的目标是让类、属性、实例、关系和业务逻辑统一存在于二元网络，不再需要传统 ORM 或独立维护关系表。程序变化时，数据通过兼容性检查、版本化迁移及事务保护共同演化。</p>
 <div class="grid"><article><h3>一个引擎，两种存储部署</h3><p>嵌入式持久化，也可将同一存储引擎作为 Docker 数据库服务运行。</p></article><article><h3>两种程序发布</h3><p>运行时加载程序网络，或编译成独立原生二进制；两者均保留数据持久化能力。</p></article><article><h3>真实业务验收</h3><p>订单 → 完整商城，验证索引、事务、并发、迁移、恢复和性能。Rust 可长期承担通用底层实现，自举按实际收益选择。</p></article></div>
-<p class="note">以上为研发目标。当前 alpha 仅验证了程序图持久化及执行/编译，尚未提供完整对象数据库、Docker 服务或生产事务保证。</p>
+<p class="note">以上为研发目标。当前源码包含程序图、受控引用、事务、商城及有界数据能力的本机验收样板；不是完整对象数据库、Docker 服务或生产事务保证。</p>
 <p><a href="https://github.com/qhkly/webcode-bina/blob/main/docs/PERSISTENCE.md">完整原生持久化设计</a> · <a href="https://github.com/qhkly/webcode-bina/blob/main/ROADMAP.md">GitHub 路线图</a></p>
 <section id="vision" aria-labelledby="vision-title">
 <h2 id="vision-title">长期愿景：让软件持续生长</h2>

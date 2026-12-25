@@ -434,21 +434,33 @@ impl ReferenceEffects<'_,'_>{
     fn invoke_key(&mut self,import:&Import,args:&[Val])->R<Val>{
         let v=self.values.as_mut().ok_or("ungranted key capability")?;
         v.charge()?;
-        let node=match(import.name.as_str(),args){
+        let (key,intern)=match(import.name.as_str(),args){
             ("input",[Val::Int(index)])=>return Ok(Val::Bytes(v.input(*index)?)),
-            ("exists",[Val::Bytes(bytes)])=>return Ok(Val::Bool(v.lookup(v.key(bytes)?).is_some())),
-            ("lookup",[Val::Bytes(bytes)])=>v.lookup(v.key(bytes)?).ok_or("unknown key")?,
-            ("intern",[Val::Bytes(bytes)])=>{
-                let key=v.key(bytes)?;
-                let existed=v.lookup(key).is_some();
-                if !existed && self.builder.peek_next_id().checked_add(5).is_none(){
-                    return Err("node identity exhausted".into());
-                }
-                let node=v.intern(&mut self.builder,key)?;
-                if !existed {stage_plain_fact(&mut self.builder,node,v.instance_of,v.kind());}
-                node
+            ("bytes",[Val::Ref(node)])=>{
+                if !self.ids.contains_key(node){return Err("value reference not visible".into());}
+                return Ok(Val::Bytes(v.bytes_for(*node)?));
             },
+            ("exists",[Val::Bytes(bytes)])=>return Ok(Val::Bool(v.lookup(v.key(bytes)?).is_some())),
+            ("lookup",[Val::Bytes(bytes)])=>(v.key(bytes)?,false),
+            ("intern",[Val::Bytes(bytes)])=>(v.key(bytes)?,true),
+            ("slice_exists",[Val::Int(start),Val::Int(end)])=>{
+                let key=v.slice_key(*start,*end)?;
+                return Ok(Val::Bool(v.lookup(key).is_some()));
+            },
+            ("slice_lookup",[Val::Int(start),Val::Int(end)])=>(v.slice_key(*start,*end)?,false),
+            ("slice_intern",[Val::Int(start),Val::Int(end)])=>(v.slice_key(*start,*end)?,true),
             _=>return Err("invalid key invocation".into()),
+        };
+        let node=if intern{
+            let existed=v.lookup(key).is_some();
+            if !existed && self.builder.peek_next_id().checked_add(5).is_none(){
+                return Err("node identity exhausted".into());
+            }
+            let node=v.intern(&mut self.builder,key)?;
+            if !existed {stage_plain_fact(&mut self.builder,node,v.instance_of,v.kind());}
+            node
+        }else{
+            v.lookup(key).ok_or("unknown key")?
         };
         if !self.ids.contains_key(&node){
             if self.handles.len()>=MAX_HANDLES {return Err("reference handle budget".into());}

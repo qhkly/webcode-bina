@@ -70,8 +70,10 @@ struct ArtifactBinding{
 struct ArtifactIdentity{receipt_anchor:NodeId,key:String,dependency_hash:Vec<u8>}
 #[derive(Debug)]
 struct ValueDomainDecl{kind:String,scope:String,encoding:ValueEncoding}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum ValueUseMode{Exact,Slice,Read}
 #[derive(Debug)]
-struct ValueUseDecl{domain:String,quota:usize,fields:BTreeSet<String>}
+struct ValueUseDecl{domain:String,quota:usize,fields:BTreeSet<String>,mode:ValueUseMode}
 fn value_members(root:&str)->String{format!("bval-members-{root}")}
 #[derive(Debug)]
 pub struct App {
@@ -194,13 +196,14 @@ impl App {
                     },
                     ["value-domain",root,kind,scope] => put(&mut app.value_domains,name(root)?,ValueDomainDecl{kind:name(kind)?,scope:name(scope)?,encoding:ValueEncoding::Key128}),
                     ["text-domain",root,kind,scope] => put(&mut app.value_domains,name(root)?,ValueDomainDecl{kind:name(kind)?,scope:name(scope)?,encoding:ValueEncoding::Text15}),
-                    ["value-use",operation,domain,quota,targets] => {
+                    [mode @ ("value-use"|"slice-use"),operation,domain,quota,targets] => {
                         let quota=quota.parse::<usize>().map_err(|_|"invalid value quota")?;
                         let listed=list(targets)?;
                         let fields=listed.iter().cloned().collect::<BTreeSet<_>>();
                         if fields.len()!=listed.len()||quota>4{return Err("invalid value quota or duplicate field".into());}
-                        put(&mut app.value_uses,name(operation)?,ValueUseDecl{domain:name(domain)?,quota,fields})
+                        put(&mut app.value_uses,name(operation)?,ValueUseDecl{domain:name(domain)?,quota,fields,mode:if *mode=="slice-use"{ValueUseMode::Slice}else{ValueUseMode::Exact}})
                     },
+                    ["value-read",operation,domain] => put(&mut app.value_uses,name(operation)?,ValueUseDecl{domain:name(domain)?,quota:0,fields:BTreeSet::new(),mode:ValueUseMode::Read}),
                     ["class", label, rest @ ..] => {
                         put(&mut app.classes, name(label)?, fields(rest, ':')?)
                     }
@@ -376,7 +379,12 @@ impl App {
             let op=self.operations.get(operation).ok_or("unknown value operation")?;
             let domain=self.value_domains.get(&u.domain).ok_or("unknown value domain")?;
             let dynamic=op.args.iter().filter(|c|value_kinds.contains(c.as_str())).collect::<Vec<_>>();
-            if dynamic.is_empty()||dynamic.len()>4||dynamic.iter().any(|c|c.as_str()!=domain.kind)||
+            let valid_mode=match u.mode{
+                ValueUseMode::Exact=>!dynamic.is_empty()&&dynamic.len()<=4,
+                ValueUseMode::Slice=>dynamic.len()==1&&domain.encoding==ValueEncoding::Text15,
+                ValueUseMode::Read=>dynamic.is_empty()&&domain.encoding==ValueEncoding::Text15&&u.quota==0,
+            };
+            if !valid_mode||dynamic.iter().any(|c|c.as_str()!=domain.kind)||
                 op.writes+op.create_limit+u.quota>MAX_APP_EFFECTS {
                 return Err("invalid value input or root effect budget".into());
             }
@@ -578,9 +586,16 @@ impl App {
         let use_values=self.value_uses.get(operation);
         let domain=use_values.map(|v|&self.value_domains[&v.domain]);
         let mut key_inputs=Vec::new();
+        let mut slice_input=None;
         for (arg, class) in args.iter().zip(&op.args) {
             if domain.is_some_and(|d|d.kind==*class){
-                key_inputs.push(domain.ok_or("missing value domain")?.encoding.parse_input(arg)?);
+                let encoding=domain.ok_or("missing value domain")?.encoding;
+                if use_values.is_some_and(|u|u.mode==ValueUseMode::Slice){
+                    if slice_input.is_some(){return Err("only one slice input is permitted".into());}
+                    slice_input=Some(encoding.parse_slice_input(arg)?);
+                }else{
+                    key_inputs.push(encoding.parse_input(arg)?);
+                }
                 continue;
             }
             if self.objects.get(arg).map(|o| &o.class) != Some(class) {
@@ -631,7 +646,7 @@ impl App {
         let revision = store.commits();
         let value = if let Some(u)=use_values {
             let binding=ValueBinding{grant:self.resolve_value_grant(store,u)?,encoding:domain.ok_or("missing value domain")?.encoding,
-                inputs:key_inputs,fields:u.fields.iter().map(|f|Self::id(store,f)).collect::<R<_>>()?};
+                inputs:key_inputs,slice_input,readback:u.mode==ValueUseMode::Read,fields:u.fields.iter().map(|f|Self::id(store,f)).collect::<R<_>>()?};
             let create=op.create.as_ref().map(|root| -> R<CreateGrant>{Ok(CreateGrant{root:Self::id(store,root)?,class:Self::id(store,&self.collections[root].class)?})}).transpose()?;
             let result=run_typed_collection_with_values(&program,store,revision,vocabulary,&extra,&scopes,create,op.create_limit,
                 16384,4096,op.writes,None,None,Some(binding)).map_err(|message|format!("app {operation}: {message}"))?;

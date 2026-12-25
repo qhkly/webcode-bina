@@ -21,6 +21,8 @@ const MAX_MEMBERS: usize = 256;
 const MAX_NEW: usize = 4;
 const MAX_INPUTS: usize = 4;
 const MAX_CALLS: usize = 64;
+const MAX_SLICE_BYTES: usize = 256;
+const MAX_SLICE_RANGES: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Key128([u8; 16]);
@@ -60,17 +62,12 @@ impl ValueEncoding {
     pub(crate) fn parse_input(self, raw: &str) -> R<Key128> {
         match self {
             Self::Key128 => Key128::parse(raw),
-            Self::Text15 => {
-                let hex = raw.strip_prefix("text:").ok_or("text input needs text: followed by lowercase UTF-8 hex")?;
-                if hex.is_empty() || hex.len() > 30 || hex.len() % 2 != 0
-                    || !hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                {
-                    return Err("text input must have 1..15 UTF-8 bytes in lowercase hex".into());
-                }
-                let bytes = Bytes::from_hex(hex)?;
-                self.encode(bytes.as_slice())
-            }
+            Self::Text15 => self.encode(parse_text_wire(raw,15)?.as_slice()),
         }
+    }
+    pub(crate) fn parse_slice_input(self, raw: &str) -> R<Bytes> {
+        if self != Self::Text15 {return Err("slice input requires text domain".into());}
+        parse_text_wire(raw,MAX_SLICE_BYTES)
     }
     fn encode(self, raw: &[u8]) -> R<Key128> {
         match self {
@@ -102,6 +99,19 @@ impl ValueEncoding {
             }
         }
     }
+}
+
+fn parse_text_wire(raw: &str, max: usize) -> R<Bytes> {
+    let hex = raw.strip_prefix("text:").ok_or("text input needs text: followed by lowercase UTF-8 hex")?;
+    if hex.is_empty() || hex.len() > max*2 || hex.len()%2 != 0
+        || !hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err(format!("text input must have 1..{max} UTF-8 bytes in lowercase hex"));
+    }
+    let bytes=Bytes::from_hex(hex)?;
+    if bytes.as_slice().contains(&0) || std::str::from_utf8(bytes.as_slice()).is_err(){
+        return Err("text value must be valid non-NUL UTF-8 bytes".into());
+    }
+    Ok(bytes)
 }
 
 /// Trusted bootstrap only. The chain order defines every position and value,
@@ -313,24 +323,39 @@ pub(crate) struct ValueBinding {
     pub(crate) grant: ValueGrant,
     pub(crate) encoding: ValueEncoding,
     pub(crate) inputs: Vec<Key128>,
+    pub(crate) slice_input: Option<Bytes>,
+    pub(crate) readback: bool,
     pub(crate) fields: BTreeSet<NodeId>,
 }
 pub(crate) struct PreparedValues {
     overlay: ValueOverlay,
     encoding: ValueEncoding,
     inputs: Vec<Key128>,
+    slice_input: Option<Bytes>,
+    ranges: BTreeSet<(usize,usize)>,
+    readback: bool,
     pub(crate) fields: BTreeSet<NodeId>,
     pub(crate) instance_of: NodeId,
     calls: usize,
 }
 impl PreparedValues {
     pub(crate) fn prepare(store: &Store, binding: ValueBinding, instance_of: NodeId) -> R<Self> {
-        if binding.inputs.is_empty()
+        let is_slice=binding.slice_input.is_some();
+        if (is_slice || binding.readback) && (!binding.inputs.is_empty() || binding.encoding!=ValueEncoding::Text15)
+            || is_slice && binding.readback
+            || binding.readback && binding.grant.quota!=0
+            || !is_slice && !binding.readback && binding.inputs.is_empty()
             || binding.inputs.len() > MAX_INPUTS
             || (binding.grant.quota == 0 && !binding.fields.is_empty())
             || (binding.grant.quota > 0 && binding.fields.is_empty())
         {
             return Err("invalid typed value binding".into());
+        }
+        if let Some(input)=&binding.slice_input {
+            let raw=input.as_slice();
+            if raw.is_empty() || raw.len()>MAX_SLICE_BYTES || raw.contains(&0) || std::str::from_utf8(raw).is_err(){
+                return Err("invalid bounded slice input".into());
+            }
         }
         let overlay = ValueOverlay::prepare(store, binding.grant)?;
         for key in overlay.view.values.keys().chain(binding.inputs.iter()) {
@@ -340,6 +365,9 @@ impl PreparedValues {
             overlay,
             encoding: binding.encoding,
             inputs: binding.inputs,
+            slice_input: binding.slice_input,
+            ranges: BTreeSet::new(),
+            readback: binding.readback,
             fields: binding.fields,
             instance_of,
             calls: MAX_CALLS,
@@ -355,20 +383,40 @@ impl PreparedValues {
         3 + ATOMS + (NIBBLES + 3) * self.overlay.view.values.len()
     }
     pub(crate) fn existing_inputs(&self) -> Vec<NodeId> {
-        self.inputs
-            .iter()
-            .filter_map(|k| self.overlay.lookup(*k))
-            .collect()
+        // Validation only: these domain identities are not automatically added
+        // to the guest's reference handle table. Each slice lookup or read
+        // still requires its own range or visible-reference authorization.
+        if self.readback {
+            return self.overlay.view.values.values().copied().collect();
+        }
+        if let Some(raw)=&self.slice_input {
+            return self.overlay.view.values.iter().filter_map(|(key,node)|{
+                let chunk=self.encoding.decode(key).ok()?;
+                raw.as_slice().windows(chunk.len()).any(|window|window==chunk).then_some(*node)
+            }).collect();
+        }
+        self.inputs.iter().filter_map(|k|self.overlay.lookup(*k)).collect()
     }
     pub(crate) fn supports(&self, i: &Import) -> bool {
-        i.alias == "keys"
-            && match (i.name.as_str(), i.parameters.as_slice(), i.returns) {
-                ("input", [Ty::Int], Ty::Bytes)
-                | ("exists", [Ty::Bytes], Ty::Bool)
-                | ("lookup", [Ty::Bytes], Ty::Ref) => true,
-                ("intern", [Ty::Bytes], Ty::Ref) => self.quota() > 0,
-                _ => false,
-            }
+        if i.alias!="keys" {return false;}
+        if self.readback {
+            return matches!((i.name.as_str(),i.parameters.as_slice(),i.returns),("bytes",[Ty::Ref],Ty::Bytes));
+        }
+        if self.slice_input.is_some(){
+            return match (i.name.as_str(),i.parameters.as_slice(),i.returns){
+                ("input",[Ty::Int],Ty::Bytes)|("slice_exists",[Ty::Int,Ty::Int],Ty::Bool)
+                |("slice_lookup",[Ty::Int,Ty::Int],Ty::Ref)=>true,
+                ("slice_intern",[Ty::Int,Ty::Int],Ty::Ref)=>self.quota()>0,
+                _=>false,
+            };
+        }
+        match (i.name.as_str(), i.parameters.as_slice(), i.returns) {
+            ("input", [Ty::Int], Ty::Bytes)
+            | ("exists", [Ty::Bytes], Ty::Bool)
+            | ("lookup", [Ty::Bytes], Ty::Ref) => true,
+            ("intern", [Ty::Bytes], Ty::Ref) => self.quota() > 0,
+            _ => false,
+        }
     }
     pub(crate) fn charge(&mut self) -> R<()> {
         self.calls = self.calls.checked_sub(1).ok_or("key call budget")?;
@@ -379,6 +427,9 @@ impl PreparedValues {
             .ok()
             .and_then(|i| i.checked_sub(1))
             .ok_or("invalid key input index")?;
+        if let Some(raw)=&self.slice_input{
+            return if i==0 {Ok(raw.clone())} else {Err("invalid slice input index".into())};
+        }
         Bytes::new(self.encoding.decode(self.inputs.get(i).ok_or("invalid key input index")?)?)
     }
     pub(crate) fn key(&self, b: &Bytes) -> R<Key128> {
@@ -387,6 +438,24 @@ impl PreparedValues {
             return Err("key not granted as an input".into());
         }
         Ok(key)
+    }
+    pub(crate) fn slice_key(&mut self,start:i64,end:i64)->R<Key128>{
+        let raw=self.slice_input.as_ref().ok_or("ungranted slice input")?;
+        let start=usize::try_from(start).map_err(|_|"invalid slice range")?;
+        let end=usize::try_from(end).map_err(|_|"invalid slice range")?;
+        let bytes=raw.as_slice().get(start..end).ok_or("invalid slice range")?;
+        let key=self.encoding.encode(bytes)?;
+        if !self.ranges.contains(&(start,end)) && self.ranges.len()>=MAX_SLICE_RANGES{
+            return Err("slice range budget".into());
+        }
+        self.ranges.insert((start,end));
+        Ok(key)
+    }
+    pub(crate) fn bytes_for(&self,node:NodeId)->R<Bytes>{
+        if !self.readback {return Err("ungranted value readback".into());}
+        let key=self.overlay.view.values.iter().find_map(|(key,id)|(*id==node).then_some(key))
+            .ok_or("value not in granted domain")?;
+        Bytes::new(self.encoding.decode(key)?)
     }
     pub(crate) fn lookup(&self, key: Key128) -> Option<NodeId> {
         self.overlay.lookup(key)
@@ -704,7 +773,7 @@ fn main()->Int {
         // A structurally valid legacy key layout but invalid canonical text.
         run_value_program(&prog(WRITE), &mut s, write, &[bad]).unwrap();
         let before=snapshot(&s);
-        let binding=ValueBinding{grant:read,encoding:e,inputs:vec![good],fields:BTreeSet::new()};
+        let binding=ValueBinding{grant:read,encoding:e,inputs:vec![good],slice_input:None,readback:false,fields:BTreeSet::new()};
         let error=PreparedValues::prepare(&s,binding,read.kind).err().unwrap();
         assert!(error.contains("noncanonical stored text padding"),"{error}");
         assert_eq!(snapshot(&s),before);

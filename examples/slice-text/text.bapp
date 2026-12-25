@@ -1,0 +1,23 @@
+bapp 1
+class TextChunk
+class TextScope
+class DocAnchor
+class Extent
+class Document doc-anchor:DocAnchor doc-extent:Extent part-one:TextChunk part-two:TextChunk part-three:TextChunk part-four:TextChunk
+objects TextScope public-scope private-scope
+objects DocAnchor first second third
+objects Extent one two three four
+collection public-docs Document
+collection private-docs Document
+text-domain public-chunks TextChunk public-scope
+text-domain private-chunks TextChunk private-scope
+op add add.bina TextChunk,DocAnchor one,two,three,four public-docs:r public-docs 0 result=1:created,0:already-present,2:conflict
+slice-use add public-chunks 4 part-one,part-two,part-three,part-four
+op private-add add.bina TextChunk,DocAnchor one,two,three,four private-docs:r private-docs 0 result=1:created,0:already-present,2:conflict
+slice-use private-add private-chunks 4 part-one,part-two,part-three,part-four
+op input-length input-length.bina TextChunk - public-docs:r - 0 length
+slice-use input-length public-chunks 0 -
+op read read.bina DocAnchor one,two,three,four public-docs:r - 0 checksum
+value-read read public-chunks
+op private-read read.bina DocAnchor one,two,three,four private-docs:r - 0 checksum
+value-read private-read private-chunks

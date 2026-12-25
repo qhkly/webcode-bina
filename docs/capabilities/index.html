@@ -8,7 +8,7 @@
 <p class="eyebrow">证据快照 · 2026-12-25</p>
 <h1>Bina 能力总览</h1>
 <p class="lede">Bina 不是多个独立产品。数据、行为、存储布局和服务契约都围绕同一个二元关系语义组织。每项能力单独说明实际问题、实现方式、可运行证据及边界。</p>
-<div class="note"><strong>状态说明</strong><p>“公开代码可运行”指 GitHub main 已有的可运行片段，不代表稳定产品。“本地候选已验”指未公开候选验证，不是可下载功能。“研发目标”没有已验收的完整实现。本次为研发中的源码预览，主要在 Mac 本机验收；Linux 较早构建只验证交叉编译，未运行本次候选，Windows 未验。公开源码≠产品发行包，页面没有生产服务入口。</p>
+<div class="note"><strong>状态说明</strong><p>“公开代码可运行”指 GitHub main 已有的可运行片段，不代表稳定产品。“本地候选已验”指未公开候选验证，不是可下载功能。“研发目标”没有已验收的完整实现。本次为研发中的源码预览，主要在 Mac 本机验收；Linux 与 Windows 的完整运行验收尚未通过（Linux 自举算术测试栈溢出、Windows 测试临时目录冲突）；<a href="https://github.com/qhkly/webcode-bina/pull/7">查看 CI</a>。公开源码≠产品发行包，页面没有生产服务入口。</p>
 </div>
 <div class="grid"><article><span class="badge public">公开代码可运行</span><h2 style="margin:0 0 8px;font-size:1.23rem"><a href="persistence.html">Bina 持久化</a></h2>
 <p>程序、数据与身份，不因进程退出而消失。</p>

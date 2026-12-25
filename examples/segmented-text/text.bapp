@@ -1,0 +1,27 @@
+bapp 1
+class TextChunk
+class TextScope
+class ExtentValue
+class Extent extent-code:ExtentValue
+class TextRecord text-extent:Extent part-one:TextChunk part-two:TextChunk part-three:TextChunk part-four:TextChunk
+objects TextScope public-scope private-scope
+objects ExtentValue first-only second-end third-end fourth-end
+object Extent one extent-code=first-only
+object Extent two extent-code=second-end
+object Extent three extent-code=third-end
+object Extent four extent-code=fourth-end
+collection extents Extent one two three four
+collection public-text TextRecord
+collection private-text TextRecord
+text-domain public-chunks TextChunk public-scope
+text-domain private-chunks TextChunk private-scope
+op add add.bina Extent,TextChunk,TextChunk,TextChunk,TextChunk first-only,second-end,third-end,fourth-end extents:r,public-text:r public-text 0 result=1:created,0:already-present
+value-use add public-chunks 4 part-one,part-two,part-three,part-four
+op find find.bina Extent,TextChunk,TextChunk,TextChunk,TextChunk first-only,second-end,third-end,fourth-end extents:r,public-text:r - 0 length
+value-use find public-chunks 0 -
+op private-add add.bina Extent,TextChunk,TextChunk,TextChunk,TextChunk first-only,second-end,third-end,fourth-end extents:r,private-text:r private-text 0 result=1:created,0:already-present
+value-use private-add private-chunks 4 part-one,part-two,part-three,part-four
+op private-find find.bina Extent,TextChunk,TextChunk,TextChunk,TextChunk first-only,second-end,third-end,fourth-end extents:r,private-text:r - 0 length
+value-use private-find private-chunks 0 -
+op prefix-count prefix-count.bina TextChunk - public-text:r - 0 count
+value-use prefix-count public-chunks 0 -

@@ -184,3 +184,7 @@ startup. Ordinary HTTP remained read-only even on the command declaration,
 and managed publication prevented pilot startup. Durable graph nodes,
 edges, allocator and revisions were compared on reopening, and the audit
 contained neither credentials nor private business arguments.
+
+Final candidate regression after command pilot `72927b5`: Rust workspace
+exit 0 (**338 passed, 0 failed, 8 ignored**); Node agent cold-bundle
+check exit 0, 1/1. No public network listener or production deployment.

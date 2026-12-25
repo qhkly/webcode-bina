@@ -161,7 +161,7 @@ fn check_located(source: &str, file: Option<&str>) -> Result<Program, SourceDiag
                     names,
                 })
             });
-            Ok(Program(program, context))
+            Ok(Program(program, context, None))
         }
         Err(message) => {
             let by_node = source_map();

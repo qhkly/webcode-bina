@@ -11,6 +11,7 @@ mod direct;
 pub(crate) use direct::compile_source_with_dispatch;
 pub use direct::{compile_source_direct, compile_source_direct_with_host, MAX_SOURCE_BYTES};
 mod ir;
+mod native_shadow;
 mod lower;
 mod surface;
 mod stream;
@@ -24,7 +25,7 @@ type R<T> = Result<T, String>;
 
 /// Opaque checked program: only the validator can construct it.
 #[derive(Clone)]
-pub struct Program(ir::Executable, Option<std::sync::Arc<diagnostic::HostSource>>);
+pub struct Program(ir::Executable, Option<std::sync::Arc<diagnostic::HostSource>>, Option<std::sync::Arc<std::sync::Mutex<native_shadow::NativeShadow>>>);
 impl Program {
     pub fn ty(&self) -> Ty {
         self.0.ty()
@@ -37,7 +38,19 @@ impl Program {
     }
     pub(crate) fn contains_assertion(&self)->bool { self.0.contains_assertion() }
     /// Execute with explicitly granted host imports. Ordinary run() remains pure.
+    pub(crate) fn enable_native_shadow(&mut self,remaining:std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        self.2=native_shadow::NativeShadow::from_executable(&self.0,remaining).map(|s|std::sync::Arc::new(std::sync::Mutex::new(s)));
+    }
     pub fn run_with_host(&self, capabilities: &mut dyn HostImports) -> R<Val> {
+        if let Some(shadow)=&self.2 {
+            if let Ok(mut shadow)=shadow.lock() {
+                if shadow.pending(){
+                    let (result,fault)=self.0.run_with_host_fault_shadow(capabilities,Some(&mut shadow));
+                    shadow.finish(result.is_ok());
+                    return if let Some(source)=&self.1{result.map_err(|message|source.format_runtime(&message,fault.as_ref()))}else{result};
+                }
+            }
+        }
         if let Some(source) = &self.1 {
             let (result, fault) = self.0.run_with_host_fault(capabilities);
             result.map_err(|message| source.format_runtime(&message, fault.as_ref()))
@@ -282,13 +295,13 @@ pub fn check_source_with_bina_types_strict(
     let world = parse_graph(&graph)?;
     let mut lower = lower::Lower::new(&world)?;
     lower.use_type_policy(types)?;
-    let program = Program(lower.program()?, None);
+    let program = Program(lower.program()?, None, None);
     report.bina_result_types = lower.result_types;
     Ok((program, report, lower.type_checks))
 }
 
 pub fn check_world(world: &World) -> R<Program> {
-    Ok(Program(lower::Lower::new(world)?.program()?, None))
+    Ok(Program(lower::Lower::new(world)?.program()?, None, None))
 }
 pub fn check_source(source: &str) -> R<Program> {
     check_world(&parse_graph(&source_to_graph(source)?)?)
@@ -1097,7 +1110,7 @@ fn link_impl(
     let mut functions = BTreeMap::new();
     let mut main = None;
     let mut exports = BTreeMap::new();
-    for (instance, Program(mut p, _)) in programs {
+    for (instance, Program(mut p, _, _)) in programs {
         if leaves.contains(&instance){continue;}
         let mut map = ids.remove(&instance).ok_or("missing instance mapping")?;
         let local = map.clone();
@@ -1125,7 +1138,7 @@ fn link_impl(
         functions,
         exports,
         imports: native_imports,
-    }, None))
+    }, None, None))
 }
 
 /// Construct a closed checked unit containing only the functions reachable
@@ -1401,11 +1414,11 @@ pub(crate) fn arm64_emission_frame<'a>(
                 (compiled::decode(package)?,start)
             };
             let returns: Vec<_>=program.functions.values().map(|f| compiled::ty(f.body.ty())).collect();
-            let (_,_,count)=arm64_export_profile(&Program(program, None),name,true)?;
+            let (_,_,count)=arm64_export_profile(&Program(program, None, None),name,true)?;
             (count,native_body_windows(package,start,count+1,&|window|scan(window,2,&[]))?,returns)
         }else{
             let (program,ranges)=compiled::decode_with_body_ranges(package)?;
-            let (_,_,count)=arm64_export_profile(&Program(program, None),name,true)?;
+            let (_,_,count)=arm64_export_profile(&Program(program, None, None),name,true)?;
             (count,ranges,Vec::new())
         };
         let main = ranges.last().ok_or("missing ARM64 root body")?.clone();
@@ -1461,7 +1474,7 @@ pub(crate) fn arm64_emission_frame<'a>(
 pub(crate) fn emit_arm64_export_dispatch(package:&[u8],name:&str,general:bool,compiler_arena:bool,invoke:&mut dyn FnMut(&str,&[Val])->R<Val>)->R<Vec<u8>> {
     let (profile, windows, input) = if package.len() > 65_534 {
         let (program, ranges) = compiled::decode_with_body_ranges(package)?;
-        let profile = arm64_export_profile(&Program(program, None), name, general)?;
+        let profile = arm64_export_profile(&Program(program, None, None), name, general)?;
         let main = ranges.last().ok_or("missing ARM64 root body")?.clone();
         let header_end = ranges[0].start;
         let mut root = package[..header_end].to_vec();
@@ -1550,7 +1563,7 @@ pub(crate) fn emit_arm64_export_dispatch(package:&[u8],name:&str,general:bool,co
 }
 
 pub fn load_compiled_package(bytes: &[u8]) -> R<Program> {
-    Ok(Program(compiled::decode(bytes)?, None))
+    Ok(Program(compiled::decode(bytes)?, None, None))
 }
 
 #[cfg(test)]

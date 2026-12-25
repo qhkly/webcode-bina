@@ -72,8 +72,12 @@ fn cli() -> R<()> {
         return Ok(());
     }
     if a[0] == "app-session" {
-        let [_, declaration, dir] = a.as_slice() else {return Err("usage: bina app-session <declaration.bapp> <store-dir>".into());};
-        binary_grammar_exp::app::run_session(Path::new(declaration),Path::new(dir),std::io::stdin().lock(),std::io::stdout().lock())?;
+        let (declaration,dir,shadow)=match a.as_slice(){
+            [_,declaration,dir]=>(declaration,dir,false),
+            [_,declaration,dir,flag]if flag=="--native-shadow"=>(declaration,dir,true),
+            _=>return Err("usage: bina app-session <declaration.bapp> <store-dir> [--native-shadow]".into()),
+        };
+        binary_grammar_exp::app::run_session_with_native_shadow(Path::new(declaration),Path::new(dir),std::io::stdin().lock(),std::io::stdout().lock(),shadow)?;
         return Ok(());
     }
     if a[0] == "app" {

@@ -522,7 +522,10 @@ pub fn run_cli(declaration: &Path, dir: &Path, operation: &str, args: &[String])
 
 /// One exclusive store session with bounded commands. Source changes discard
 /// derived memory before any new operation; persistent graph is authoritative.
-pub fn run_session(declaration: &Path, dir: &Path, input: impl std::io::Read, mut output: impl std::io::Write) -> R<()> {
+pub fn run_session(declaration:&Path,dir:&Path,input:impl std::io::Read,output:impl std::io::Write)->R<()>{
+    run_session_with_native_shadow(declaration,dir,input,output,false)
+}
+pub fn run_session_with_native_shadow(declaration: &Path, dir: &Path, input: impl std::io::Read, mut output: impl std::io::Write,native_shadow:bool) -> R<()> {
     use std::io::{BufRead, BufReader};
     let app=App::parse(&read_bounded(declaration,MAX_DECLARATION)?)?;
     let root=declaration.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or_else(||Path::new(".")).canonicalize().map_err(|e|e.to_string())?;
@@ -543,6 +546,7 @@ pub fn run_session(declaration: &Path, dir: &Path, input: impl std::io::Read, mu
     let mut programs:BTreeMap<String,compiler::Program>=BTreeMap::new();
     let mut store=Store::open(dir).map_err(|e|e.to_string())?;
     let mut memory=SessionBanks::default();
+    let shadow_budget=std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(8));
     let mut authority=AuthorityCache::default();
     let mut source=BufReader::new(input.take(131_073));
     let mut total=0usize;
@@ -568,7 +572,8 @@ pub fn run_session(declaration: &Path, dir: &Path, input: impl std::io::Read, mu
             if !programs.contains_key(operation){
                 let op=app.operations.get(operation).ok_or("unknown app operation")?;
                 let text=sources.get(operation).ok_or("missing app source")?;
-                let p=checked_app_program(text,&root.join(&op.source).to_string_lossy())?;
+                let mut p=checked_app_program(text,&root.join(&op.source).to_string_lossy())?;
+                if native_shadow{p.enable_native_shadow(shadow_budget.clone());}
                 programs.insert(operation.to_owned(),p);
             }
             app.execute_inner(&mut store,&root,operation,args,Some(&mut memory),programs.get(operation),Some(&mut authority))

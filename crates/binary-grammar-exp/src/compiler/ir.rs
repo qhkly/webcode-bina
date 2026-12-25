@@ -514,6 +514,9 @@ impl Expr {
                     if !value_has_type(&result, import.returns) {
                         return Err("host result type mismatch".into());
                     }
+                    if let Some(shadow)=host.as_mut().and_then(|h|h.shadow.as_mut()) {
+                        if import.alias=="cache"&&import.name=="read"{shadow.read(&values,&result);}
+                    }
                     return Ok(result);
                 }
                 let f = functions.get(id).ok_or("missing checked function")?;
@@ -526,6 +529,9 @@ impl Expr {
                     return Err("call budget exceeded".into());
                 }
                 *fuel -= 1;
+                if let Some(shadow)=host.as_mut().and_then(|h|h.shadow.as_mut()) {
+                    shadow.enter(*id,f.params.iter().filter_map(|(p,_)|callee.get(p).cloned()));
+                }
                 if let Some(observer) = debug {
                     // Capture the caller after argument evaluation (which may
                     // have entered nested calls), before suspending it.
@@ -541,6 +547,7 @@ impl Expr {
                 let result = f
                     .body
                     .eval(&mut callee, functions, depth + 1, fuel, debug, profile, host);
+                if let Some(shadow)=host.as_mut().and_then(|h|h.shadow.as_mut()) {shadow.leave(*id,&result);}
                 if let Some(stats) = profile {
                     stats.suspended_bindings -= env.len();
                 }
@@ -816,6 +823,7 @@ pub trait HostImports {
 struct HostContext<'a> {
     imports: &'a BTreeMap<NodeId, Import>,
     capabilities: &'a mut dyn HostImports,
+    shadow: Option<&'a mut super::native_shadow::NativeShadow>,
 }
 fn value_has_type(value: &Val, ty: Ty) -> bool {
     matches!((value, ty), (Val::Int(_), Ty::Int) | (Val::Bool(_), Ty::Bool) | (Val::Bytes(_), Ty::Bytes) | (Val::Ref(_), Ty::Ref))
@@ -859,10 +867,10 @@ impl Executable {
         )
     }
     pub fn run_with_host(&self, capabilities: &mut dyn HostImports) -> R<Val> {
-        self.run_with_host_observer(capabilities, &mut None)
+        self.run_with_host_observer(capabilities, &mut None, None)
     }
     fn run_with_host_observer(
-        &self, capabilities: &mut dyn HostImports, debug: &mut Option<DebugContext<'_>>,
+        &self, capabilities: &mut dyn HostImports, debug: &mut Option<DebugContext<'_>>,shadow:Option<&mut super::native_shadow::NativeShadow>,
     ) -> R<Val> {
         for import in self.imports.values() {
             if !capabilities.supports(import) {
@@ -873,7 +881,7 @@ impl Executable {
         self.main.eval(
             &mut BTreeMap::new(), &self.functions, 0, &mut fuel,
             debug, &mut None,
-            &mut Some(HostContext { imports: &self.imports, capabilities }),
+            &mut Some(HostContext { imports: &self.imports, capabilities, shadow }),
         )
     }
     /// Same checked host invocation; only the first fault and stack are kept.
@@ -881,12 +889,17 @@ impl Executable {
     pub(super) fn run_with_host_fault(
         &self, capabilities: &mut dyn HostImports,
     ) -> (R<Val>, Option<DebugFault>) {
+        self.run_with_host_fault_shadow(capabilities,None)
+    }
+    pub(super) fn run_with_host_fault_shadow(
+        &self,capabilities:&mut dyn HostImports,shadow:Option<&mut super::native_shadow::NativeShadow>,
+    )->(R<Val>,Option<DebugFault>){
         let mut debug = Some(DebugContext {
             hook: None,
             frames: vec![DebugFrame { function: None, bindings: BTreeMap::new() }],
             sequence: 0, entry: true, fault: None, hook_failed: false,
         });
-        let result = self.run_with_host_observer(capabilities, &mut debug);
+        let result = self.run_with_host_observer(capabilities, &mut debug,shadow);
         (result, debug.and_then(|d| d.fault))
     }
     pub fn profile_run(&self) -> (R<Val>, ExecutionStats) {
@@ -978,7 +991,7 @@ impl Executable {
                 return Err(format!("ungranted host import {}.{}",import.alias,import.name));
             }
         }
-        self.call_export_inner(name,args,&mut Some(HostContext{imports:&self.imports,capabilities}))
+        self.call_export_inner(name,args,&mut Some(HostContext{imports:&self.imports,capabilities,shadow:None}))
     }
     fn call_export_inner(&self,name:&str,args:&[Val],host:&mut Option<HostContext<'_>>)->R<Val>{
         let id = self.exports.get(name).ok_or("function is not exported")?;

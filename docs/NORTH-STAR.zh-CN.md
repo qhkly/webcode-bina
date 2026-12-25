@@ -46,7 +46,7 @@
 
 每种优化作为权威二元网络里的稳定、可版本化的 Bina 优化单元（BOU），显式管理启停、依赖、验证和成本。暂定 .bopt 编译产物是可丢弃、可重建的派生物，严格验证 manifest 与可信来源后才跨重启复用。坚持唯一的权威二元语义，不反复扫描整张网络。详见 [BOU 及产物/服务路线图](decision/bina-optimization-units.md)，内含分阶段验收及后续查询和远程服务边界；这些都是研发目标，不是现有能力。独立服务部署遵循该决策中的[三条拆分硬判据](decision/bina-optimization-units.md#5-demand-driven-deployment-three-hard-decision-gates--按需部署拆分三条硬判据)：独立生存/权限隔离、实测资源收益、原子事务边界。
 
-**Bina 原生定义各类专长是硬要求：**事务数据、全文检索、缓存、队列、日志等应由 Bina 自己的二元语义和可扩展结构定义并实际执行，而不是只包一层外部数据库接口。可复用成熟底层，按需逐项实现，实证各自功能、权限、恢复和提效。嵌入或独立进程均保持用户层契约；不同能力并不承诺相同保证。详见[专长能力硬要求](decision/bina-optimization-units.md#4-later-service-and-query-architecture--后续服务与查询方向)。
+**Bina 原生定义各类专长是硬要求：**事务数据、全文检索、缓存、队列、日志等应由 Bina 自己的二元语义和可扩展结构定义并实际执行，而不是只包一层外部数据库接口。可复用成熟底层，按需逐项实现，实证各自功能、权限、恢复和提效。嵌入或独立进程均保持用户层契约；不同能力并不承诺相同保证。 **统一对外名称：**Bina + 能力描述（Bina 持久化、事务、查询、缓存、搜索、消息队列、日志流；按需增加文档、关系式等能力），不为各专长另造品牌。Store 等内部技术名称无需重构。详见[专长能力硬要求](decision/bina-optimization-units.md#4-later-service-and-query-architecture--后续服务与查询方向)。
 
 同一 Bina 能力契约，按部署适配：嵌入采用标准 Rust 库接口或本地调用；独立部署先支持一种标准远程接口（如 gRPC），其他协议按需扩展。跨网络序列化稳定身份，显式授权、超时与失败，不传进程内指针或临时句柄，不重写业务逻辑，也不把远程与本地事务假装等价。详见[接口原则](decision/bina-optimization-units.md#4-later-service-and-query-architecture--后续服务与查询方向)。
 

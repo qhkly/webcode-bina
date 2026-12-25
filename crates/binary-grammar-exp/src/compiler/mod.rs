@@ -38,8 +38,8 @@ impl Program {
     }
     pub(crate) fn contains_assertion(&self)->bool { self.0.contains_assertion() }
     /// Execute with explicitly granted host imports. Ordinary run() remains pure.
-    pub(crate) fn enable_native_shadow(&mut self,remaining:std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-        self.2=native_shadow::NativeShadow::from_executable(&self.0,remaining).map(|s|std::sync::Arc::new(std::sync::Mutex::new(s)));
+    pub(crate) fn enable_native_shadow(&mut self,remaining:std::sync::Arc<std::sync::atomic::AtomicUsize>,hot:bool) {
+        self.2=native_shadow::NativeShadow::from_executable(&self.0,remaining,hot).map(|s|std::sync::Arc::new(std::sync::Mutex::new(s)));
     }
     pub fn run_with_host(&self, capabilities: &mut dyn HostImports) -> R<Val> {
         if let Some(shadow)=&self.2 {

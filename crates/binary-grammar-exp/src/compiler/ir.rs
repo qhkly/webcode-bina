@@ -529,9 +529,11 @@ impl Expr {
                     return Err("call budget exceeded".into());
                 }
                 *fuel -= 1;
-                if let Some(shadow)=host.as_mut().and_then(|h|h.shadow.as_mut()) {
-                    shadow.enter(*id,f.params.iter().filter_map(|(p,_)|callee.get(p).cloned()));
-                }
+                if let Some(h)=host.as_mut(){if let Some(shadow)=h.shadow.as_mut(){
+                    let values=f.params.iter().filter_map(|(p,_)|callee.get(p).cloned()).collect::<Vec<_>>();
+                    if let Some(value)=shadow.try_native(*id,&values,fuel,h.capabilities){return Ok(Val::Int(value));}
+                    shadow.enter(*id,values.into_iter(),*fuel,h.capabilities.native_cache_view());
+                }}
                 if let Some(observer) = debug {
                     // Capture the caller after argument evaluation (which may
                     // have entered nested calls), before suspending it.
@@ -547,7 +549,7 @@ impl Expr {
                 let result = f
                     .body
                     .eval(&mut callee, functions, depth + 1, fuel, debug, profile, host);
-                if let Some(shadow)=host.as_mut().and_then(|h|h.shadow.as_mut()) {shadow.leave(*id,&result);}
+                if let Some(shadow)=host.as_mut().and_then(|h|h.shadow.as_mut()) {shadow.leave(*id,&result,*fuel);}
                 if let Some(stats) = profile {
                     stats.suspended_bindings -= env.len();
                 }
@@ -814,6 +816,9 @@ pub struct Import {
 pub trait HostImports {
     fn supports(&self, import: &Import) -> bool;
     fn invoke(&mut self, import: &Import, args: &[Val]) -> R<Val>;
+    /// Optional read-only, stable, scoped cache image; no generic graph grant.
+    fn native_cache_view(&self)->Option<(u64,&[i64])>{None}
+    fn native_cache_charge(&mut self,_count:usize)->bool{false}
     /// Trusted local hosts may opt in to protected Vec traversal. Hosts
     /// that do not implement the guard fail closed; no new import exists.
     fn begin_vec_iteration(&mut self, _value:&Val)->R<()> { Err("host lacks protected Vec traversal".into()) }

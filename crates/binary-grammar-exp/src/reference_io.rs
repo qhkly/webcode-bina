@@ -88,11 +88,18 @@ fn visible_names(store: &Store, handles: &[NodeId]) -> R<BTreeMap<String, BTreeS
 
 /// Volatile memory owned by one trusted, exclusive-store session. Bina chooses
 /// layout and update rules. Host only provides bounds and commit staging.
-#[derive(Default)]
 pub(crate) struct SessionMemory {
     cells: Option<Box<[i64]>>,
+    generation:u64,
     tokens: Vec<NodeId>,
     ids: BTreeMap<NodeId, i64>,
+}
+fn next_cache_generation()->u64{
+    static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_update(std::sync::atomic::Ordering::Relaxed,std::sync::atomic::Ordering::Relaxed,|n|n.checked_add(1)).unwrap_or(0)
+}
+impl Default for SessionMemory{
+    fn default()->Self{Self{cells:None,generation:next_cache_generation(),tokens:Vec::new(),ids:BTreeMap::new()}}
 }
 impl SessionMemory {
     pub(crate) fn clear(&mut self) { *self = Self::default(); }
@@ -130,6 +137,7 @@ impl<'a> MemoryTxn<'a> {
     }
     fn commit(mut self){
         if self.invalidated {self.base.clear();return;}
+        if self.allocated.is_some()||!self.writes.is_empty()||!self.tokens.is_empty(){self.base.generation=next_cache_generation();}
         if let Some(cells)=self.allocated.take(){self.base.cells=Some(cells);}
         if let Some(cells)=self.base.cells.as_mut(){
             for (i,v) in self.writes {cells[i]=v;}
@@ -151,6 +159,7 @@ struct ReferenceEffects<'a,'m> {
     slots: BTreeMap<(NodeId, NodeId), Slot>,
     calls: usize,
     writes: usize,
+    native_read_only:bool,
     slot_ids: BTreeSet<NodeId>,
     scratch: Option<Box<[i64]>>,
     memory: Option<MemoryTxn<'m>>,
@@ -408,6 +417,17 @@ fn stage_plain_fact(
 }
 
 impl HostImports for ReferenceEffects<'_,'_> {
+    fn native_cache_view(&self)->Option<(u64,&[i64])>{
+        if !self.native_read_only{return None;}
+        let m=self.memory.as_ref()?;
+        if m.invalidated||m.allocated.is_some()||!m.writes.is_empty()||!m.tokens.is_empty()||m.base.generation==0{return None;}
+        Some((m.base.generation,m.base.cells.as_deref()?))
+    }
+    fn native_cache_charge(&mut self,count:usize)->bool{
+        if self.native_cache_view().is_none(){return false;}
+        if let Some(left)=self.calls.checked_sub(count){self.calls=left;true}else{false}
+    }
+
     fn supports(&self, import: &Import) -> bool {
         if import.alias == "cache" {
             return self.memory.is_some() && matches!((import.name.as_str(), import.parameters.as_slice(), import.returns),
@@ -850,6 +870,7 @@ pub(crate) fn run_prepared_with_session(
     } else {
         BTreeMap::new()
     };
+    let native_read_only=max_writes==0&&constructor.is_none();
     let mut effects = ReferenceEffects {
         policy,
         handles: handles.to_vec(),
@@ -862,6 +883,7 @@ pub(crate) fn run_prepared_with_session(
         slots,
         calls: max_calls,
         writes: max_writes,
+        native_read_only,
         slot_ids,
         scratch: None,
         memory: session.map(MemoryTxn::new),
@@ -1081,6 +1103,21 @@ mod encoding_tests {
 #[cfg(test)]
 mod memory_transaction_tests {
     use super::*;
+    #[test]
+    fn native_cache_generation_changes_only_on_publish_or_clear() {
+        let mut base=SessionMemory::default();let initial=base.generation;
+        assert_ne!(initial,SessionMemory::default().generation);
+        {let mut txn=MemoryTxn::new(&mut base);txn.allocated=Some(vec![0;1].into_boxed_slice());txn.writes.insert(0,7);}
+        assert_eq!(base.generation,initial);
+        {let mut txn=MemoryTxn::new(&mut base);txn.allocated=Some(vec![0;1].into_boxed_slice());txn.commit();}
+        let allocated=base.generation;assert_ne!(allocated,initial);
+        MemoryTxn::new(&mut base).commit();assert_eq!(base.generation,allocated);
+        {let mut txn=MemoryTxn::new(&mut base);txn.writes.insert(0,3);}
+        assert_eq!(base.generation,allocated);
+        {let mut txn=MemoryTxn::new(&mut base);txn.writes.insert(0,3);txn.commit();}
+        let updated=base.generation;assert_ne!(updated,allocated);
+        base.clear();assert_ne!(base.generation,updated);
+    }
     #[test]
     fn dropped_transaction_does_not_publish_cells_or_tokens() {
         let mut base=SessionMemory::default();

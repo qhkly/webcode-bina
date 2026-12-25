@@ -268,3 +268,49 @@ Fixed host SHA `aef05979265eb05ef511892a3117b51c70bf66ae55d849eea2dd659164f6b1cd
 Shadow compiler ~174/202ms and isolated child launch/replay ~350/352ms in this run. The 13-step regression showed four matches with compile 141–149ms and child 351–381ms. There is deliberately **no runtime speed gain** from this stage: it does not replace interpretation, verify all possible cache contents, or prove live native callbacks. It verifies actual checked source evolution and one concrete real trace before moving to trusted native loading. The next product path is a reviewed restricted host ABI for scoped scalar memory access, artifact identity/validation and controlled long-lived execution, keeping authority/transactions and interpreted fallback intact. Do not interpolate unrestricted graph text or load arbitrary untrusted native objects. Avoid another VM unless justified: reuse existing ABI2 emitter/linker with isolated or verified module loading, then measure end-to-end warm queries and writes against existing scan/interpreted paths. The added diagnostic is optional and does not claim the earlier isolated native HashMap benchmark's performance for mall operations.
 
 Targeted results: mall_index first 7/7 including real source switch; added rollback/concurrency shadow test separately 1/1; static shadow eligibility 1/1; reference_io 6/6, typed_reference_io 30/30, app_concurrency 2 passed/1 ignored. Full workspace regression started independently.
+
+### Long-lived native hot execution: actual read path, optional and bounded
+
+`bina app-session <declaration.bapp> <store-dir> --native-hot` is separate from the one-shot `--native-shadow`. This is a real opt-in execution path, not shadow replay: after verification, the numeric result produced by the compiled long-lived child is used by the interpreter's caller, with exact fuel and host-read accounting. The default remains the interpreted resident index (and original scan where selected). The guest's pure Int/Bool/cache-read function is selected from checked IR (largest eligible function), emitted by existing ABI2 compiler, and compiled into a privately generated executable using the local Rust toolchain. No arbitrary third-party artifact, guest pointer, graph handle, or writer is accepted. This is a producer-trusted local child, not an OS sandbox for arbitrary machine code; native security depends on the structural whitelist, generated ABI and local compiler trust. There is no new production Rust hash implementation, no alternate VM, and no host rebuild when an operation source changes.
+
+Only an operation with **zero graph write budget, no create grant and all read-only scopes** can enable this diagnostic execution path. The effects layer independently checks its initial no-write/no-create grant before exposing any snapshot. Reserve remains on the existing authoritative transactional interpretation. The current authorized bank's stable committed integer cells (max 65,536) and globally fresh generation are sent to the child only when needed. No staged allocation, invalidation, writes or new tokens can be used natively. Commit publishes a new generation on cell/token change; rollback and read-only commit do not; clear allocates a new one. The private child imports only bounded cache-cell reads, and retains the snapshot, not the graph. On matching generation the ordinary query sends just scalar arguments and current fuel. A source bundle change destroys checked programs, old workers, authority and derived memory, so the next undefined source is independently checked/compiled.
+
+Every previously unseen parameter tuple in a generation is first interpreted and compared to native output, native read count and exact fuel consumption. Up to 64 tuples are kept as **verification evidence**, not as the returned result: each direct invocation still calls the native worker and verifies its produced value and budgets against that evidence. A newly committed generation requires fresh interpreted comparison and snapshot load. Every 16 direct invocations also executes real interpreted cross-check. A stale generation, unverified tuple or staged change uses the interpreter. Any child failure, timeout, protocol discrepancy, result/budget mismatch or unavailable host charge disables native for that program and falls back before consuming additional logical fuel or reference-read budget. Per-session compilation attempts capped at eight; snapshots capped at 1.5MB ASCII / 65,536 cells, arguments at eight, 4,096 child commands; compiler timeout 5s, snapshot 1.5s, evaluation 250ms. Child is killed/reaped and private directory removed when replaced or dropped. No sensitive values in diagnostic log.
+
+Actual same-session 13-operation integration follows the original scan, runs repeated lookups (20 per stock operation), changes both Bina definitions while live, checks native execution summaries of 37 and 56 direct calls and six+ interpreted verifications, then verifies correct restart and missing-compiler fallback. Shadow and hot each have direct rollback/concurrent contention tests: reserve fails after staging real inventory/order changes, the restart still has 2 tea / 0 orders, then four competing clients create exactly one cup order. Unit tests prove generation changes only on commit/clear, fail closed on stale version or unseen args, consume native result on a verified tuple, and force both a mismatch and a killed worker: interpreter fallback leaves fuel/read budget unchanged. Targeted actual results: mall_index 10/10; reference_io 6/6; typed_reference_io 30/30; app_concurrency 2 passed / 1 ignored; new protocol/version and generation unit tests passed.
+
+#### Real end-to-end acceleration measurement
+
+Run:
+```sh
+python3 tools/mall-native-hot-bench.py
+python3 tools/mall-native-hot-bench.py --total
+```
+
+Real data generated into persisted graph, unchanged scope/property budgets. 100 units/10 products in one domain; 1,000 units/100 products across ten domains, with the active domain containing 100 units/10 products (not a 1,000-unit single-domain measurement). Each of three independent rotated sessions runs original stock scan or Bina resident stock, six distinct product aggregate in one Bina call (or total stock by traversing all 201 hash slots), 50 warm calls, real reservation, and another 50 calls. All output checked. Scan batch uses direct scoped projection/iteration; scan total uses direct refs.count, an optimized existing primitive. Native mode uses actual compiled return, not supplied interpreter result. Debug host, concurrent regression activity noted; no claim of precise deployment SLO.
+
+Six-product aggregate, fixed host SHA `f45f669209bf4ebfd5eec6d74293f2cf054c057cd0088763d7ced89bc00ebec9`:
+
+|units|mode|single warm ms|batch warm ms (three-run median range)|batch after-write warm ms|
+|---:|---|---:|---:|---:|
+|100|scan|0.6157|1.3352 (1.2967–1.3617)|1.3108|
+|100|resident|0.6704|0.6926 (0.6853–0.7699)|0.7016|
+|100|native hot|0.6921|0.6806 (0.6608–0.7109)|0.8128|
+|1000 partitioned|scan|0.6091|1.3265 (1.2706–1.5763)|1.2898|
+|1000 partitioned|resident|0.6860|0.6923 (0.6907–0.7110)|0.7200|
+|1000 partitioned|native hot|0.7747|0.6856 (0.6553–1.0162)|0.6794|
+
+Native single-query medians did not improve. Six-product aggregation has an obvious gain from resident Bina layout vs scan, but native-over-resident median difference is only ~1–2% and overlaps observed run variability; post-write direction varies. Native first warm stock activation ~547/643ms and first native batch compile+execute ~717/617ms, far more than expected recurring savings. Do not promote these workloads automatically.
+
+Total stock query, fixed host SHA `972bf833a30086efc858bfdd25947da7de165e08ce83d31f88f557fca4ab6268`:
+
+|units|mode|total warm ms (three-run range)|total after-write warm ms|
+|---:|---|---:|---:|
+|100|scan direct count|0.5099 (0.5073–0.5104)|0.5189|
+|100|resident traversal|1.1843 (1.1682–1.1853)|1.1947|
+|100|native hot traversal|0.7231 (0.7231–0.7273)|0.7389|
+|1000 partitioned|scan direct count|0.5157 (0.5097–0.5201)|0.5339|
+|1000 partitioned|resident traversal|1.2049 (1.2021–1.2301)|1.2358|
+|1000 partitioned|native hot traversal|0.7518 (0.7317–0.7623)|0.7746|
+
+Actual native traversal reduces the heavier Bina-defined traversal by 39%/37.6% relative to interpretation, including post-update revalidation and continued reads, proving a workload can amortize IPC. Yet the direct existing count primitive remains faster because it directly answers this exact query. Choose the simplest proven path for the actual operation: current small stock lookup scan or resident; six-product batch resident; total direct count. Do not enable native by default merely because native guest microbenchmarks beat Rust, and do not invent complexity to force such a result. The child activation costs ~500ms; the ~0.46ms steady traversal reduction would require roughly 1,100 stable calls to recover cold compilation compared against resident traversal, and cannot beat the faster direct-count baseline. The next performance milestone, only if needed, is a reviewed **in-process trusted ABI2 read-only module** or a generalized bulk primitive to remove IPC; preserve checked guest ownership, artifact validation, safe failure/overflow handling and scoped memory rather than loading unrestricted machine code.

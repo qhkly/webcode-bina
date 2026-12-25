@@ -302,8 +302,15 @@ fn native_shadow_actual_mall_matches_scan_across_live_source_switch_and_fallback
 
 #[test]
 fn native_shadow_keeps_failed_reservation_rollback_and_concurrent_store_exclusion() {
+    native_read_mode_keeps_rollback_and_exclusion("--native-shadow");
+}
+#[test]
+fn native_hot_keeps_failed_reservation_rollback_and_concurrent_store_exclusion(){
+    native_read_mode_keeps_rollback_and_exclusion("--native-hot");
+}
+fn native_read_mode_keeps_rollback_and_exclusion(flag:&str) {
     use std::{io::Write,process::Stdio};
-    let root=std::env::temp_dir().join(format!("bina-mall-shadow-rollback-{}",std::process::id()));
+    let root=std::env::temp_dir().join(format!("bina-mall-rollback-{}-{flag}",std::process::id()));
     let _=std::fs::remove_dir_all(&root);std::fs::create_dir_all(&root).unwrap();
     let examples=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/order-system");
     for file in ["mall-session.bapp","reference-mall-stock-session.bina","reference-mall-reserve-session.bina","reference-mall-orders.bina"]{
@@ -313,14 +320,19 @@ fn native_shadow_keeps_failed_reservation_rollback_and_concurrent_store_exclusio
     let reserve=root.join("reference-mall-reserve-session.bina");let original=std::fs::read_to_string(&reserve).unwrap();
     let failing=original.replace("let decrease:Bool=cache.write(at+2,count-1);","let decrease:Bool=cache.write(at+2,count-1);let failed:Bool=assert(false,\"rollback shadow\");");
     assert_ne!(original,failing);std::fs::write(&reserve,&failing).unwrap();
-    let spawn=||Command::new(env!("CARGO_BIN_EXE_bina")).arg("app-session").arg(&app).arg(&store).arg("--native-shadow")
+    let spawn=||Command::new(env!("CARGO_BIN_EXE_bina")).arg("app-session").arg(&app).arg(&store).arg(flag)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let mut child=spawn();
-    child.stdin.take().unwrap().write_all(b"init\nstock tea\nreserve tea req-a\nquit\n").unwrap();
+    child.stdin.take().unwrap().write_all(b"init\nstock tea\nstock tea\nstock tea\nreserve tea req-a\nquit\n").unwrap();
     let result=child.wait_with_output().unwrap();assert!(!result.status.success());
     let diagnostic=String::from_utf8(result.stderr).unwrap();
     assert!(diagnostic.contains("rollback shadow"),"{diagnostic}");
-    assert_eq!(diagnostic.matches("BINA_NATIVE_SHADOW matched").count(),1,"{diagnostic}");
+    if flag=="--native-shadow"{
+        assert_eq!(diagnostic.matches("BINA_NATIVE_SHADOW matched").count(),1,"{diagnostic}");
+    }else{
+        assert_eq!(diagnostic.matches("BINA_NATIVE_HOT verified").count(),1,"{diagnostic}");
+        assert!(diagnostic.contains("summary used=1 verified=1"),"{diagnostic}");
+    }
     std::fs::write(&reserve,&original).unwrap();
     let mut child=spawn();
     child.stdin.take().unwrap().write_all(b"stock tea\norders\nquit\n").unwrap();
@@ -346,5 +358,65 @@ fn native_shadow_keeps_failed_reservation_rollback_and_concurrent_store_exclusio
     child.stdin.take().unwrap().write_all(b"stock cup\nstock tea\norders\nquit\n").unwrap();
     let result=child.wait_with_output().unwrap();assert!(result.status.success());
     assert_eq!(String::from_utf8(result.stdout).unwrap().lines().collect::<Vec<_>>(),vec![r#"{"stock":0}"#,r#"{"stock":2}"#,r#"{"orders":1}"#]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn native_hot_uses_verified_live_results_and_revalidates_after_write_and_source_change() {
+    use std::{io::{BufRead,BufReader,Write},process::Stdio};
+    let root=std::env::temp_dir().join(format!("bina-mall-native-hot-{}",std::process::id()));
+    let _=std::fs::remove_dir_all(&root);std::fs::create_dir_all(&root).unwrap();
+    let examples=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/order-system");
+    for file in ["mall-session.bapp","reference-mall-stock-session.bina","reference-mall-reserve-session.bina","reference-mall-orders.bina"]{
+        std::fs::copy(examples.join(file),root.join(file)).unwrap();
+    }
+    let app=root.join("mall-session.bapp");let store=root.join("store");
+    let scan=root.join("scan");let a=examples.join("mall.bapp");run(&a,&scan,&["init"]);
+    let mut child=Command::new(env!("CARGO_BIN_EXE_bina")).arg("app-session").arg(&app).arg(&store).arg("--native-hot")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut input=child.stdin.take().unwrap();let mut output=BufReader::new(child.stdout.take().unwrap());
+    let mut invoke=|command:&str,expected:&str|{
+        writeln!(input,"{command}").unwrap();input.flush().unwrap();
+        let mut line=String::new();output.read_line(&mut line).unwrap();assert_eq!(line.trim(),expected.trim(),"{command}");
+    };
+    invoke("init",r#"{"result":"initialized"}"#);
+    let operations:&[&[&str]]=&[
+        &["stock","tea"], &["stock","cup"], &["reserve","tea","req-a"],
+        &["reserve","tea","req-a"], &["reserve","cup","req-a"],
+        &["stock","tea"], &["reserve","tea","req-b"],
+        &["reserve","tea","req-d"], &["reserve","cup","req-c"],
+        &["reserve","cup","req-d"], &["orders"], &["stock","cup"], &["stock","tea"],
+    ];
+    for (i,op) in operations.iter().enumerate(){
+        if i==5{
+            for name in ["reference-mall-stock-session.bina","reference-mall-reserve-session.bina"]{
+                let path=root.join(name);let old=std::fs::read_to_string(&path).unwrap();
+                let new=old.replace("key%cap","((key*2654435761)%2147483647)%cap");assert_ne!(old,new);std::fs::write(path,new).unwrap();
+            }
+        }
+        let expected=run(&a,&scan,op);invoke(&op.join(" "),&expected);
+        if op[0]=="stock"{for _ in 0..20{invoke(&op.join(" "),&expected);}}
+    }
+    drop(invoke);writeln!(input,"quit").unwrap();drop(input);
+    let result=child.wait_with_output().unwrap();
+    assert!(result.status.success(),"{}",String::from_utf8_lossy(&result.stderr));
+    let diagnostic=String::from_utf8(result.stderr).unwrap();
+    assert_eq!(diagnostic.matches("BINA_NATIVE_HOT compile_ms=").count(),2,"{diagnostic}");
+    let summaries:Vec<_>=diagnostic.lines().filter(|x|x.contains("BINA_NATIVE_HOT summary")).collect();
+    assert_eq!(summaries.len(),2,"{diagnostic}");
+    for summary in summaries{assert!(!summary.contains("used=0"),"{diagnostic}");}
+    assert!(diagnostic.matches("BINA_NATIVE_HOT verified").count()>=6,"{diagnostic}");
+    assert!(!diagnostic.contains("fallback"),"{diagnostic}");
+    eprintln!("{diagnostic}");
+    // First warm lookup in a fresh process requires revalidation; missing
+    // compiler must still leave actual reads and persisted graph untouched.
+    let mut child=Command::new(env!("CARGO_BIN_EXE_bina")).arg("app-session").arg(&app).arg(&store).arg("--native-hot").env("PATH","")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"stock tea\nstock tea\nstock cup\norders\nquit\n").unwrap();
+    let result=child.wait_with_output().unwrap();assert!(result.status.success());
+    assert_eq!(String::from_utf8(result.stdout).unwrap().lines().collect::<Vec<_>>(),
+        vec![r#"{"stock":0}"#,r#"{"stock":0}"#,r#"{"stock":0}"#,r#"{"orders":3}"#]);
+    let diagnostic=String::from_utf8(result.stderr).unwrap();
+    assert!(diagnostic.contains("BINA_NATIVE_HOT fallback reason=spawn"),"{diagnostic}");
     std::fs::remove_dir_all(root).unwrap();
 }

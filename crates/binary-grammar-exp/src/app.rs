@@ -525,7 +525,10 @@ pub fn run_cli(declaration: &Path, dir: &Path, operation: &str, args: &[String])
 pub fn run_session(declaration:&Path,dir:&Path,input:impl std::io::Read,output:impl std::io::Write)->R<()>{
     run_session_with_native_shadow(declaration,dir,input,output,false)
 }
-pub fn run_session_with_native_shadow(declaration: &Path, dir: &Path, input: impl std::io::Read, mut output: impl std::io::Write,native_shadow:bool) -> R<()> {
+pub fn run_session_with_native_shadow(declaration:&Path,dir:&Path,input:impl std::io::Read,output:impl std::io::Write,native_shadow:bool)->R<()>{
+    run_session_with_native_mode(declaration,dir,input,output,native_shadow,false)
+}
+pub fn run_session_with_native_mode(declaration: &Path, dir: &Path, input: impl std::io::Read, mut output: impl std::io::Write,native_shadow:bool,native_hot:bool) -> R<()> {
     use std::io::{BufRead, BufReader};
     let app=App::parse(&read_bounded(declaration,MAX_DECLARATION)?)?;
     let root=declaration.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or_else(||Path::new(".")).canonicalize().map_err(|e|e.to_string())?;
@@ -573,7 +576,7 @@ pub fn run_session_with_native_shadow(declaration: &Path, dir: &Path, input: imp
                 let op=app.operations.get(operation).ok_or("unknown app operation")?;
                 let text=sources.get(operation).ok_or("missing app source")?;
                 let mut p=checked_app_program(text,&root.join(&op.source).to_string_lossy())?;
-                if native_shadow{p.enable_native_shadow(shadow_budget.clone());}
+                if native_shadow|| (native_hot&&op.writes==0&&op.create.is_none()&&op.scopes.iter().all(|(_,w)|!*w)){p.enable_native_shadow(shadow_budget.clone(),native_hot);}
                 programs.insert(operation.to_owned(),p);
             }
             app.execute_inner(&mut store,&root,operation,args,Some(&mut memory),programs.get(operation),Some(&mut authority))

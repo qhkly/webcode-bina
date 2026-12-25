@@ -97,6 +97,7 @@ struct ReferenceEffects<'a> {
     calls: usize,
     writes: usize,
     slot_ids: BTreeSet<NodeId>,
+    scratch: Option<Box<[i64]>>,
 }
 
 impl ReferenceEffects<'_> {
@@ -351,6 +352,12 @@ fn stage_plain_fact(
 
 impl HostImports for ReferenceEffects<'_> {
     fn supports(&self, import: &Import) -> bool {
+        if import.alias == "scratch" {
+            return matches!((import.name.as_str(), import.parameters.as_slice(), import.returns),
+                ("alloc", [Ty::Int], Ty::Bool) |
+                ("read", [Ty::Int], Ty::Int) |
+                ("write", [Ty::Int, Ty::Int], Ty::Bool));
+        }
         if import.alias != "refs" {
             return false;
         }
@@ -359,7 +366,8 @@ impl HostImports for ReferenceEffects<'_> {
             import.parameters.as_slice(),
             import.returns,
         ) {
-            ("input", [Ty::Int], Ty::Ref) | ("named", [Ty::Bytes], Ty::Ref) => true,
+            ("input", [Ty::Int], Ty::Ref) | ("named", [Ty::Bytes], Ty::Ref)
+            | ("ordinal", [Ty::Ref], Ty::Int) => true,
             ("create", [Ty::Bytes], Ty::Int | Ty::Ref) => self.constructor.is_some(),
             ("create", parameters, Ty::Ref) => self.constructor.as_ref().is_some_and(|plan| {
                 parameters.len() == plan.fields.len() * 2
@@ -385,6 +393,40 @@ impl HostImports for ReferenceEffects<'_> {
             return Err("ungranted reference capability".into());
         }
         self.calls = self.calls.checked_sub(1).ok_or("reference call budget")?;
+        // Bounded, invocation-local contiguous cells; no container algorithm
+        // or physical graph identity is exposed. Allocation is charged per cell.
+        if import.alias == "scratch" {
+            let index = |n: i64| usize::try_from(n).map_err(|_| "invalid scratch index".to_string());
+            return match (import.name.as_str(), args) {
+                ("alloc", [Val::Int(n)]) => {
+                    let n = index(*n)?;
+                    if self.scratch.is_some() || n > 65_536 {
+                        return Err("scratch allocation limit".into());
+                    }
+                    self.calls = self.calls.checked_sub(n).ok_or("reference call budget")?;
+                    self.scratch = Some(vec![0; n].into_boxed_slice());
+                    Ok(Val::Bool(true))
+                }
+                ("read", [Val::Int(i)]) => {
+                    let v = self.scratch.as_ref().and_then(|a| a.get(index(*i).ok()?))
+                        .ok_or("scratch index outside allocation")?;
+                    Ok(Val::Int(*v))
+                }
+                ("write", [Val::Int(i), Val::Int(v)]) => {
+                    let cell = self.scratch.as_mut().and_then(|a| a.get_mut(index(*i).ok()?))
+                        .ok_or("scratch index outside allocation")?;
+                    *cell = *v;
+                    Ok(Val::Bool(true))
+                }
+                _ => Err("invalid scratch operation".into()),
+            };
+        }
+        // An ordinal is only an invocation-local capability table position,
+        // not a durable NodeId. Re-entry still uses checked refs.input.
+        if import.name == "ordinal" {
+            let [Val::Ref(n)] = args else { return Err("invalid reference ordinal".into()); };
+            return Ok(Val::Int(self.reference_index(*n)?));
+        }
         if import.name == "input" {
             let [Val::Int(index)] = args else {
                 return Err("invalid input selector".into());
@@ -671,6 +713,7 @@ pub(crate) fn run_prepared_with_constructor(
         calls: max_calls,
         writes: max_writes,
         slot_ids,
+        scratch: None,
     };
     let value = program.run_with_host(&mut effects)?;
     // Creation operations live in the private builder. A temporary object

@@ -196,3 +196,38 @@ fn durable_order_and_old_value_lifetime_after_restart() -> Result<(), String> {
     assert!(store.builder().peek_next_id() > new.0);
     Ok(())
 }
+
+#[test]
+fn scoped_scratch_is_generic_bounded_and_invocation_local() -> Result<(), String> {
+    let mut store = Store::in_memory();
+    let handles = fixture(&mut store);
+    let grants = [SlotGrant {
+        owner: handles[0], slot: handles[1], writable: true, targets: &handles[2..4],
+    }];
+    let revision = store.commits();
+    let before = store.export_checkpoint().unwrap();
+    let imports = "import refs.input(i:Int)->Ref; import refs.ordinal(r:Ref)->Int; import scratch.alloc(n:Int)->Bool; import scratch.read(i:Int)->Int; import scratch.write(i:Int,v:Int)->Bool;";
+    let p = compiler::check_source(&format!("{imports} fn main()->Bool {{ let a:Bool=scratch.alloc(2); let r:Ref=refs.input(3); let w:Bool=scratch.write(1,refs.ordinal(r)); a && w && scratch.read(0)==0 && refs.input(scratch.read(1))==r }}"))?;
+    let compiled=compiler::load_compiled_package(&compiler::compile_package(&p)?)?;
+    for program in [&p,&compiled] {
+        let (value,commit)=run_references(program,&mut store,revision,&handles,&grants,32,0)?;
+        assert_eq!(value,Val::Bool(true));
+        assert!(commit.is_none());
+    }
+    for body in [
+        "scratch.read(0)",
+        "let a:Bool=scratch.alloc(2); scratch.read(2)",
+        "let a:Bool=scratch.alloc(2); scratch.read(-1)",
+        "let a:Bool=scratch.alloc(2); scratch.write(2,7)",
+        "let a:Bool=scratch.alloc(2); scratch.alloc(1)",
+        "scratch.alloc(65537)",
+        "scratch.alloc(100)",
+        "let a:Bool=scratch.alloc(1); let w:Bool=scratch.write(0,999); refs.ordinal(refs.input(scratch.read(0)))",
+    ] {
+        let ty=if body.starts_with("scratch.alloc") || body.ends_with("scratch.alloc(1)") || body.ends_with("scratch.write(2,7)") {"Bool"} else {"Int"};
+        let p=compiler::check_source(&format!("{imports} fn main()->{ty} {{{body}}}"))?;
+        assert!(run_references(&p,&mut store,revision,&handles,&grants,32,0).is_err(),"{body}");
+        assert_eq!(store.export_checkpoint().unwrap(),before);
+    }
+    Ok(())
+}

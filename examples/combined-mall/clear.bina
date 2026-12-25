@@ -1,0 +1,2 @@
+import cache.invalidate()->Bool;
+fn main()->Int {let dropped:Bool=cache.invalidate();1}

@@ -1,0 +1,30 @@
+import keys.input(index:Int)->Bytes;
+import keys.exists(value:Bytes)->Bool;
+import keys.lookup(value:Bytes)->Ref;
+import keys.intern(value:Bytes)->Ref;
+import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.create(f1:Bytes,v1:Ref,f2:Bytes,v2:Ref)->Ref;
+fn matching(field:Ref,term:Ref,product:Ref,i:Int,n:Int)->Bool {
+    if i==n {false} else {
+        refs.get(refs.select(field,term,i),"tagged-product")==product || matching(field,term,product,i+1,n)
+    }
+}
+fn main()->Int {
+    let term:Bytes=keys.input(1);
+    let product:Ref=refs.input(1);
+    let field:Ref=refs.named("word");
+    let found:Bool=if keys.exists(term) {
+        let identity:Ref=keys.lookup(term);
+        matching(field,identity,product,0,refs.count(field,identity))
+    } else {false};
+    if found {0} else {
+        let identity:Ref=keys.intern(term);
+        let tag:Ref=refs.create("word",identity,"tagged-product",product);
+        let valid:Bool=assert(refs.get(tag,"word")==identity && refs.get(tag,"tagged-product")==product,"tag not staged");
+        1
+    }
+}

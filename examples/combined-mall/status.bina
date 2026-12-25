@@ -1,0 +1,29 @@
+import refs.named(name:Bytes)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import keys.input(index:Int)->Bytes;
+import keys.exists(value:Bytes)->Bool;
+import keys.lookup(value:Bytes)->Ref;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+fn ordinal(cursor:Ref)->Int {
+    let code:Ref=refs.get(cursor,"cursor-code");
+    if code==refs.named("zero-code") {0} else {
+        if code==refs.named("one-code") {1} else {
+            if code==refs.named("two-code") {2} else {
+                if code==refs.named("three-code") {3} else {
+                    let valid:Bool=assert(code==refs.named("four-code"),"invalid cursor");
+                    4
+                }
+            }
+        }
+    }
+}
+fn main()->Int {
+    let key:Bytes=keys.input(1);
+    if keys.exists(key) {
+        let identity:Ref=keys.lookup(key);
+        let field:Ref=refs.named("event-request");
+        let valid:Bool=assert(refs.count(field,identity)==1,"invalid log receipt");
+        ordinal(refs.get(refs.select(field,identity,0),"event-sequence"))
+    } else {0}
+}

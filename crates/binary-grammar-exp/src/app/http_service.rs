@@ -13,10 +13,19 @@ const DEADLINE: Duration = Duration::from_secs(2);
 const TOKEN_LIFETIME: Duration = Duration::from_secs(900);
 struct Rejection(u16, &'static str);
 type HttpResult<T> = Result<T, Rejection>;
-struct Request {
-    status: bool,
-    operation: String,
-    args: Vec<String>,
+enum Request {
+    Status,
+    Describe,
+    Query {
+        operation: String,
+        args: Vec<String>,
+    },
+    Call {
+        service: String,
+        operation: String,
+        version: String,
+        args: Vec<String>,
+    },
 }
 fn invalid() -> Rejection {
     Rejection(400, "invalid_request")
@@ -51,7 +60,7 @@ fn parse(s: &mut TcpStream, host: &str, token: &[u8], started: Instant) -> HttpR
         }
         read_more(s, start, &mut raw, MAX_HEADER)?;
     };
-    let (status, length) = {
+    let (route, length) = {
         let mut headers = [httparse::EMPTY_HEADER; 32];
         let mut r = httparse::Request::new(&mut headers);
         if !matches!(r.parse(&raw[..end]),Ok(httparse::Status::Complete(n))if n==end)
@@ -59,11 +68,14 @@ fn parse(s: &mut TcpStream, host: &str, token: &[u8], started: Instant) -> HttpR
         {
             return Err(invalid());
         }
-        let status = match (r.method, r.path) {
-            (Some("GET"), Some("/v1/status")) => true,
-            (Some("POST"), Some("/v1/query")) => false,
+        let route = match (r.method, r.path) {
+            (Some("GET"), Some("/v1/status")) => 0,
+            (Some("POST"), Some("/v1/query")) => 1,
+            (Some("GET"), Some("/v1/interface")) => 2,
+            (Some("POST"), Some("/v1/call")) => 3,
             _ => return Err(Rejection(404, "not_found")),
         };
+        let status = route % 2 == 0;
         let mut auth = None;
         let mut hostname = None;
         let mut length = None;
@@ -115,7 +127,7 @@ fn parse(s: &mut TcpStream, host: &str, token: &[u8], started: Instant) -> HttpR
         if !status && content_type != Some(b"application/x-www-form-urlencoded".as_slice()) {
             return Err(Rejection(415, "unsupported_media_type"));
         }
-        (status, length)
+        (route, length)
     };
     let expected = end + length;
     if raw.len() > expected {
@@ -124,29 +136,44 @@ fn parse(s: &mut TcpStream, host: &str, token: &[u8], started: Instant) -> HttpR
     while raw.len() < expected {
         read_more(s, start, &mut raw, expected)?;
     }
-    if status {
-        return Ok(Request {
-            status,
-            operation: "status".into(),
-            args: vec![],
-        });
+    if route == 0 {
+        return Ok(Request::Status);
+    }
+    if route == 2 {
+        return Ok(Request::Describe);
     }
     let mut op = None;
+    let mut service = None;
+    let mut version = None;
     let mut args = Vec::new();
     for (key, value) in form_urlencoded::parse(&raw[end..]) {
         let value = super::name(&value).map_err(|_| invalid())?;
         match key.as_ref() {
             "operation" if op.is_none() => op = Some(value),
             "arg" if args.len() < 64 => args.push(value),
+            "service" if route == 3 && service.is_none() => service = Some(value),
+            "version"
+                if route == 3
+                    && version.is_none()
+                    && value.len() == 64
+                    && value.bytes().all(|c| c.is_ascii_hexdigit()) =>
+            {
+                version = Some(value)
+            }
             _ => return Err(invalid()),
         }
     }
-    let operation = op.filter(|s| s != "status").ok_or(invalid())?;
-    Ok(Request {
-        status,
-        operation,
-        args,
-    })
+    let operation = op.filter(|v| v != "status").ok_or(invalid())?;
+    if route == 1 {
+        Ok(Request::Query { operation, args })
+    } else {
+        Ok(Request::Call {
+            service: service.ok_or(invalid())?,
+            operation,
+            version: version.ok_or(invalid())?,
+            args,
+        })
+    }
 }
 fn send(s: &mut TcpStream, status: u16, body: &str) {
     let phrase = match status {
@@ -156,6 +183,7 @@ fn send(s: &mut TcpStream, status: u16, body: &str) {
         403 => "Forbidden",
         404 => "Not Found",
         408 => "Request Timeout",
+        409 => "Conflict",
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
         _ => "Internal Server Error",
@@ -205,8 +233,33 @@ pub fn serve(declaration: &Path, store: &Path, port: u16, operations: &[String])
                 reject(&mut s, e);
             }
             Ok(q) => {
-                debug_assert_eq!(q.status, q.operation == "status");
-                let (op, result) = service.invoke(&q.operation, &q.args)?;
+                let (op, result) = match q {
+                    Request::Status => service.invoke("status", &[])?,
+                    Request::Describe => {
+                        if service.has_interface() {
+                            ("interface", Ok(service.describe()?))
+                        } else {
+                            audit("configured-token", "denied", "not_found");
+                            reject(&mut s, Rejection(404, "no_native_interface"));
+                            continue;
+                        }
+                    }
+                    Request::Query { operation, args } => {
+                        if service.has_interface() {
+                            audit("configured-token", "version", "required");
+                            reject(&mut s, Rejection(409, "version_required"));
+                            continue;
+                        } else {
+                            service.invoke(&operation, &args)?
+                        }
+                    }
+                    Request::Call {
+                        service: identity,
+                        operation,
+                        version,
+                        args,
+                    } => service.invoke_versioned(&identity, &operation, &version, &args)?,
+                };
                 match result {
                     Ok(body) if body.len() <= MAX_BODY => {
                         audit("configured-token", op, "ok");
@@ -222,6 +275,8 @@ pub fn serve(declaration: &Path, store: &Path, port: u16, operations: &[String])
                             &mut s,
                             if op == "denied" {
                                 Rejection(403, "operation_not_authorized")
+                            } else if op == "version" {
+                                Rejection(409, "version_mismatch")
                             } else {
                                 Rejection(400, "query_rejected")
                             },

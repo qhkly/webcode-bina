@@ -80,6 +80,8 @@ Remote operation should first expose bounded read-only discovery, status and que
 
 **按需实现和验收。** 先在真实应用证明由网络派生接口发现、验证版本绑定动态调用：旧兼容调用不受影响，新增能力可发现，不兼容版本拒绝，按权限过滤发现，重启身份一致、读端不改图。先复用已经验证的可靠本机调用/消息机制和可读结构化编码；紧凑二进制编码、批处理或压缩凭实测收益推进，不预先规定必须自造某种编码。外部 gRPC/Protobuf、HTTP/REST 等仅在互通需要时派生或动态适配，不主导 Bina 的权威契约，不要求人工重复写模式。独立部署需验证真实故障隔离与数据完整性，不能假装分布式事务等同本地调用。这是开发目标，不是宣称当前 alpha 已完成原生协议、全部外部适配或生产远程传输。
 
+Implementation evidence is tracked in the [native call graph pilot](../NATIVE-CALL-PILOT.md), explicitly separate from the complete development target. / 首个网络接口试验证据另见[原生调用试验](../NATIVE-CALL-PILOT.md)，不等于全部开发目标已经完成。
+
 ## 5. Demand-driven deployment: three hard decision gates / 按需部署拆分：三条硬判据
 
 **Default: a modular single process or embedded engine.** Separate source modules and semantic ownership first; a module interface is not automatically a network service. Preserve the same Bina relationship/query semantics whichever deployment is chosen. Evaluate the proposed boundary against these three gates:

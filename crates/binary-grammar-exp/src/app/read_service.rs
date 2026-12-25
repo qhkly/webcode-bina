@@ -32,6 +32,11 @@ impl ReadService {
         let store = Store::open(dir).map_err(|e| e.to_string())?;
         App::id(&store, &app.fingerprint)
             .map_err(|_| "store is not bound to this app declaration")?;
+        if app.interface.is_some() {
+            for method in &allowed {
+                app.checked_public_method(&store, method)?;
+            }
+        }
         Ok(Self {
             app,
             store,
@@ -41,6 +46,42 @@ impl ReadService {
     }
     pub(super) fn len(&self) -> usize {
         self.allowed.len()
+    }
+    pub(super) fn has_interface(&self) -> bool {
+        self.app.interface.is_some()
+    }
+    pub(super) fn describe(&self) -> R<String> {
+        let service = self.app.interface.as_deref().ok_or("no native interface")?;
+        let methods = self
+            .allowed
+            .iter()
+            .map(|name| self.app.checked_public_method(&self.store, name))
+            .collect::<R<Vec<_>>>()?;
+        let view = super::interface::view_version(service, &methods);
+        Ok(format!(
+            "{{\"service\":\"{service}\",\"view_version\":\"{view}\",\"methods\":[{}]}}",
+            methods
+                .iter()
+                .map(|m| m.json())
+                .collect::<Vec<_>>()
+                .join(",")
+        ))
+    }
+    pub(super) fn invoke_versioned(
+        &mut self,
+        service: &str,
+        operation: &str,
+        version: &str,
+        args: &[String],
+    ) -> R<(&str, R<String>)> {
+        if self.app.interface.as_deref() != Some(service) || !self.allowed.contains(operation) {
+            return Ok(("denied", Err("operation not authorized".into())));
+        }
+        let method = self.app.checked_public_method(&self.store, operation)?;
+        if method.version != version {
+            return Ok(("version", Err("version mismatch".into())));
+        }
+        self.invoke(operation, args)
     }
     pub(super) fn invoke(&mut self, op: &str, args: &[String]) -> R<(&str, R<String>)> {
         if op == "status" && args.is_empty() {

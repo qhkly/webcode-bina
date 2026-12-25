@@ -5,6 +5,7 @@
 pub mod local_service;
 pub mod http_service;
 mod read_service;
+mod interface;
 use crate::reference_io::SessionMemory;
 use crate::typed_reference_io::{run_typed_collection_impl,AuthorityCache};
 use crate::{
@@ -66,6 +67,8 @@ struct ArtifactIdentity{receipt_anchor:NodeId,key:String,dependency_hash:Vec<u8>
 #[derive(Debug)]
 pub struct App {
     fingerprint: String,
+    interface:Option<String>,
+    interface_versions:BTreeMap<String,String>,
     classes: BTreeMap<String, Fields>,
     objects: BTreeMap<String, Object>,
     collections: BTreeMap<String, Collection>,
@@ -81,7 +84,7 @@ fn name(s: &str) -> R<String> {
     {
         return Err(format!("invalid declaration name {s}"));
     }
-    if ["bapp-v1-","bopt-receipt-","bopt-payload-","bopt-compiler-"].iter().any(|prefix|binary_symbol::normalize(s).starts_with(prefix)) {
+    if ["bapp-v1-","bopt-receipt-","bopt-payload-","bopt-compiler-","biface-"].iter().any(|prefix|binary_symbol::normalize(s).starts_with(prefix)) {
         return Err("reserved application or artifact namespace".into());
     }
     Ok(s.into())
@@ -146,6 +149,8 @@ impl App {
         }
         let mut app = Self {
             fingerprint: format!("bapp-v1-{:x}", Sha256::digest(text.as_bytes())),
+            interface:None,
+            interface_versions:BTreeMap::new(),
             classes: BTreeMap::new(),
             objects: BTreeMap::new(),
             collections: BTreeMap::new(),
@@ -163,6 +168,8 @@ impl App {
             let tokens: Vec<_> = line.split_whitespace().collect();
             let parsed = (|| -> R<()> {
                 match tokens.as_slice() {
+                    ["interface",label] => {if app.interface.is_some(){return Err("duplicate interface identity".into());}app.interface=Some(name(label)?);Ok(())},
+                    ["interface-version",operation,version] => put(&mut app.interface_versions,name(operation)?,name(version)?),
                     ["class", label, rest @ ..] => {
                         put(&mut app.classes, name(label)?, fields(rest, ':')?)
                     }
@@ -331,6 +338,8 @@ impl App {
                 return Err("invalid read-only artifact binding".into());
             }
         }
+        if !self.interface_versions.is_empty()&&(self.interface.is_none()||self.interface_versions.keys().any(|name|!self.operations.contains_key(name))){return Err("interface version requires declared interface and operation".into());}
+        self.interface_methods()?;
         if self.operations.is_empty() {
             return Err("app has no operations".into());
         }
@@ -378,6 +387,7 @@ impl App {
                 world.graph.connect(r, m).map_err(|e| e.to_string())?;
             }
         }
+        self.install_interface(&mut world)?;
         // The graph facts and membership edges share one installation commit.
         persist::install(store, &world).map_err(|e| e.to_string())
     }

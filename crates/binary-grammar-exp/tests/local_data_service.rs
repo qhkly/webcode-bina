@@ -226,6 +226,9 @@ fn ephemeral_token() -> String {
     bytes.iter().map(|x| format!("{x:02x}")).collect()
 }
 fn http_start(f: &Fixture, token: &str) -> (Worker, String) {
+    http_start_ops(f, token, &["stock"])
+}
+fn http_start_ops(f: &Fixture, token: &str, operations: &[&str]) -> (Worker, String) {
     let log = f.root.join("http-audit");
     let previous = fs::read_to_string(&log).unwrap_or_default().len();
     let err = fs::OpenOptions::new()
@@ -238,7 +241,8 @@ fn http_start(f: &Fixture, token: &str) -> (Worker, String) {
             .arg("app-serve-http-local")
             .arg(&f.app)
             .arg(&f.store)
-            .args(["0", "stock"])
+            .arg("0")
+            .args(operations)
             .env("BINA_QUERY_TOKEN", token)
             .stdout(Stdio::null())
             .stderr(err)
@@ -431,4 +435,239 @@ fn http_requires_token_and_read_only_allowlist() {
         cmd(Some(&ephemeral_token()), "reserve"),
         "read-only operations",
     );
+}
+
+fn interface_fixture(add_orders: bool, incompatible: bool) -> Fixture {
+    let mut f = Fixture::new();
+    let base = f.app.parent().unwrap().to_owned();
+    let raw = fs::read_to_string(&f.app).unwrap();
+    let mut declaration = raw
+        .lines()
+        .filter(|line| add_orders || !line.starts_with("op orders "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if incompatible {
+        declaration = declaration.replace(
+            "stock:r,orders:r - 0 stock",
+            "stock:r,orders:r - 0 available",
+        );
+        declaration.push_str("\ninterface-version stock 2");
+    }
+    declaration.push_str("\ninterface mall-public\n");
+    f.app = f.root.join("mall-interface.bapp");
+    fs::write(&f.app, declaration).unwrap();
+    for name in [
+        "reference-mall-stock.bina",
+        "reference-mall-orders.bina",
+        "reference-mall-reserve.bina",
+    ] {
+        fs::copy(base.join(name), f.root.join(name)).unwrap();
+    }
+    ok(f.cli(&["init"]));
+    ok(f.cli(&["reserve", "tea", "req-a"]));
+    f
+}
+fn describe(addr: &str, token: &str) -> (u16, String) {
+    http_raw(
+        addr,
+        &format!(
+            "GET /v1/interface HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\n\r\n"
+        ),
+    )
+}
+fn method_version(desc: &str, method: &str) -> String {
+    let prefix = format!("\"method\":\"{method}\",\"version\":\"");
+    let version = desc
+        .split_once(&prefix)
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    assert_eq!(version.len(), 64);
+    version.to_owned()
+}
+fn call(
+    addr: &str,
+    token: &str,
+    service: &str,
+    method: &str,
+    version: &str,
+    args: &str,
+) -> (u16, String) {
+    let body = format!("service={service}&operation={method}&version={version}{args}");
+    http_raw(
+        addr,
+        &format!(
+            "POST /v1/call HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ),
+    )
+}
+#[test]
+fn public_interface_dynamic_versions_and_graph_authority() {
+    let old = interface_fixture(false, false);
+    let token = ephemeral_token();
+    let (w, addr) = http_start(&old, &token);
+    let status = http(&addr, Some(&token), None).1;
+    let (code, desc) = describe(&addr, &token);
+    assert_eq!(code, 200);
+    assert!(
+        desc.contains("\"service\":\"mall-public\"")
+            && desc.contains("\"type\":\"Product\"")
+            && desc.contains("\"kind\":\"Int\",\"field\":\"stock\"")
+    );
+    assert!(
+        !desc.contains("reserve")
+            && !desc.contains("orders")
+            && !desc.contains("reference-mall")
+            && !desc.contains("req-a")
+            && !desc.contains("biface-")
+    );
+    let version = method_version(&desc, "stock");
+    assert_eq!(
+        call(&addr, &token, "mall-public", "stock", &version, "&arg=tea"),
+        (200, r#"{"stock":1}"#.into())
+    );
+    assert_eq!(
+        http(&addr, Some(&token), Some("operation=stock&arg=tea")).0,
+        409
+    );
+    assert_eq!(
+        call(
+            &addr,
+            &token,
+            "mall-public",
+            "reserve",
+            &version,
+            "&arg=tea&arg=req-b"
+        )
+        .0,
+        403
+    );
+    assert_eq!(
+        call(
+            &addr,
+            &token,
+            "wrong-service",
+            "stock",
+            &version,
+            "&arg=tea"
+        )
+        .0,
+        403
+    );
+    assert_eq!(
+        call(
+            &addr,
+            &token,
+            "mall-public",
+            "stock",
+            &version,
+            "&arg=req-a"
+        )
+        .0,
+        400
+    );
+    assert_eq!(
+        http_raw(
+            &addr,
+            &format!("GET /v1/interface HTTP/1.1\r\nHost: {addr}\r\n\r\n")
+        )
+        .0,
+        401
+    );
+    assert_eq!(http(&addr, Some(&token), None).1, status);
+    drop(w);
+    let (w, addr) = http_start(&old, &token);
+    assert_eq!(describe(&addr, &token).1, desc);
+    assert_eq!(http(&addr, Some(&token), None).1, status);
+    drop(w);
+    // A separate graph initialized from a truly additive Bina declaration has
+    // the same service/method identity, same stock signature, and new orders.
+    let added = interface_fixture(true, false);
+    let (w, addr) = http_start_ops(&added, &token, &["stock", "orders"]);
+    let new_status = http(&addr, Some(&token), None).1;
+    let (_, new_desc) = describe(&addr, &token);
+    assert_ne!(new_desc, desc);
+    assert_eq!(method_version(&new_desc, "stock"), version);
+    assert_eq!(
+        call(&addr, &token, "mall-public", "stock", &version, "&arg=tea"),
+        (200, r#"{"stock":1}"#.into())
+    );
+    let orders = method_version(&new_desc, "orders");
+    assert_eq!(
+        call(&addr, &token, "mall-public", "orders", &orders, ""),
+        (200, r#"{"orders":1}"#.into())
+    );
+    assert!(!new_desc.contains("reserve"));
+    drop(w);
+    // Revoking an already discovered method overrides its existing version.
+    let (w, addr) = http_start(&added, &token);
+    assert_eq!(describe(&addr, &token).1, desc);
+    assert_eq!(
+        call(&addr, &token, "mall-public", "orders", &orders, "").0,
+        403
+    );
+    assert_eq!(http(&addr, Some(&token), None).1, new_status);
+    drop(w);
+    let changed = interface_fixture(true, true);
+    let (w, addr) = http_start_ops(&changed, &token, &["stock", "orders"]);
+    let (_, changed_desc) = describe(&addr, &token);
+    let new_version = method_version(&changed_desc, "stock");
+    assert_ne!(new_version, version);
+    assert_eq!(method_version(&changed_desc, "orders"), orders);
+    assert_eq!(
+        call(&addr, &token, "mall-public", "stock", &version, "&arg=tea"),
+        (409, r#"{"error":"version_mismatch"}"#.into())
+    );
+    assert_eq!(
+        call(
+            &addr,
+            &token,
+            "mall-public",
+            "stock",
+            &new_version,
+            "&arg=tea"
+        ),
+        (200, r#"{"available":1}"#.into())
+    );
+    assert!(changed_desc.contains("\"revision\":\"2\""));
+    drop(w);
+    // This is not a declaration hot migration. Old Store stays bound and refuses
+    // incompatible declaration regardless of the stable public service identity.
+    let wrong = Command::new(env!("CARGO_BIN_EXE_bina"))
+        .arg("app-serve-http-local")
+        .arg(&changed.app)
+        .arg(&old.store)
+        .args(["0", "stock"])
+        .env("BINA_QUERY_TOKEN", &token)
+        .output()
+        .unwrap();
+    reject(wrong, "not bound");
+    let mut store = binary_storage::Store::open(&old.store).unwrap();
+    let signature = store
+        .symbols()
+        .resolve(&format!("biface-signature-{version}"))
+        .unwrap();
+    let param = store
+        .symbols()
+        .resolve(&format!("biface-param-{version}-0"))
+        .unwrap();
+    assert!(store.graph().exists(signature, param));
+    let product = store.symbols().resolve("Product").unwrap();
+    assert!(store.graph().exists(param, product));
+    let mut delta = store.builder();
+    delta.disconnect(param, product);
+    store.commit(&delta.build()).unwrap();
+    drop(store);
+    let corrupt = Command::new(env!("CARGO_BIN_EXE_bina"))
+        .arg("app-serve-http-local")
+        .arg(&old.app)
+        .arg(&old.store)
+        .args(["0", "stock"])
+        .env("BINA_QUERY_TOKEN", &token)
+        .output()
+        .unwrap();
+    reject(corrupt, "interface graph shape mismatch");
 }

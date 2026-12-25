@@ -1,0 +1,22 @@
+bapp 1
+# A bounded exact-vocabulary search pilot; not a text ingestion/tokenizer.
+class Keyword
+class ListingState
+class Catalog
+class Listing catalog-owner:Catalog primary-word:Keyword secondary-word:Keyword visibility:ListingState
+objects Catalog catalog-root
+objects Keyword tea cup organic gift herbal
+objects ListingState visible hidden
+object Listing tea-leaf catalog-owner=catalog-root primary-word=tea secondary-word=organic visibility=visible
+object Listing tea-set catalog-owner=catalog-root primary-word=tea secondary-word=gift visibility=visible
+object Listing cup-set catalog-owner=catalog-root primary-word=cup secondary-word=gift visibility=visible
+object Listing herbal-tea catalog-owner=catalog-root primary-word=herbal secondary-word=tea visibility=visible
+object Listing herbal-gift catalog-owner=catalog-root primary-word=herbal secondary-word=gift visibility=hidden
+object Listing cup-organic catalog-owner=catalog-root primary-word=cup secondary-word=organic visibility=visible
+object Listing staff-only catalog-owner=catalog-root primary-word=tea secondary-word=gift visibility=visible
+collection restricted Listing staff-only
+collection listings Listing tea-leaf tea-set cup-set herbal-tea herbal-gift cup-organic
+op search search.bina Keyword visible,tea-leaf,tea-set,cup-set,herbal-tea,herbal-gift,cup-organic listings:r - 0 matches
+op scan scan.bina Keyword catalog-root,visible,tea-leaf,tea-set,cup-set,herbal-tea,herbal-gift,cup-organic listings:r - 0 matches
+op retag retag.bina Listing,Keyword - listings:w - 1 result=1:updated,0:unchanged
+op visibility visibility.bina Listing,ListingState - listings:w - 1 result=1:updated,0:unchanged

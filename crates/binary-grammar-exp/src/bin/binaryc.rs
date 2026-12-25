@@ -71,6 +71,16 @@ fn cli() -> R<()> {
         println!("{}",binary_grammar_exp::collections::run_source(&source,&a[1])?);
         return Ok(());
     }
+    #[cfg(any(target_os="macos",target_os="linux"))]
+    if a[0] == "app-serve-local" {
+        let [_, declaration,dir,socket,operations @ ..]=a.as_slice() else{return Err("usage: bina app-serve-local <declaration> <store> <private-socket> <readonly-operation>...".into());};
+        return binary_grammar_exp::app::local_service::serve(Path::new(declaration),Path::new(dir),Path::new(socket),operations);
+    }
+    #[cfg(any(target_os="macos",target_os="linux"))]
+    if a[0] == "app-query-local" {
+        let [_,socket,words @ ..]=a.as_slice() else{return Err("usage: bina app-query-local <private-socket> <operation> [inputs]".into());};
+        println!("{}",binary_grammar_exp::app::local_service::query(Path::new(socket),words)?);return Ok(());
+    }
     if a[0] == "app-session" {
         let (declaration,dir,shadow,hot,cache,compile)=match a.as_slice(){
             [_,declaration,dir]=>(declaration,dir,false,false,false,false),

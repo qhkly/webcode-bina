@@ -2,12 +2,62 @@ use binary_grammar_exp::compiler;
 use std::{fs,io::Write,path::PathBuf,process::{Command,Output,Stdio}};
 struct Temp(PathBuf);
 impl Temp {
-    fn new()->Self{
-        let p=std::env::temp_dir().join(format!("bina-algorithms-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        fs::create_dir(&p).unwrap();Self(p)
+    fn new() -> Self {
+        let stem = format!(
+            "bina-algorithms-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        );
+        Self::new_in(&std::env::temp_dir(), &stem)
+    }
+
+    fn new_in(parent: &std::path::Path, stem: &str) -> Self {
+        // Wall-clock precision can give parallel callers the same stem.
+        // Atomic create reserves an exclusive directory; never reuse or remove
+        // someone else's directory, even if the previous test crashed.
+        for attempt in 0..128 {
+            let path = parent.join(format!("{stem}-{attempt}"));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("create temporary test directory {}: {error}", path.display()),
+            }
+        }
+        panic!("temporary test directory collision budget exhausted for {stem}");
     }
 }
-impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn concurrent_temp_directories_reserve_unique_paths_even_on_same_clock_tick() {
+    let parent = Temp::new();
+    let stale = parent.0.join("same-tick-0");
+    fs::create_dir(&stale).unwrap();
+    fs::write(stale.join("keep"), b"not ours").unwrap();
+    let barrier = std::sync::Barrier::new(8);
+    let dirs = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8).map(|_| {
+            let root = &parent.0;
+            let barrier = &barrier;
+            scope.spawn(move || {
+                barrier.wait();
+                Temp::new_in(root, "same-tick")
+            })
+        }).collect();
+        handles.into_iter().map(|handle| handle.join().unwrap()).collect::<Vec<_>>()
+    });
+    let unique: std::collections::BTreeSet<_> = dirs.iter().map(|d| d.0.clone()).collect();
+    assert_eq!(unique.len(), 8);
+    assert!(unique.iter().all(|p| p.is_dir() && p != &stale));
+    drop(dirs);
+    assert!(unique.iter().all(|p| !p.exists()));
+    assert_eq!(fs::read(stale.join("keep")).unwrap(), b"not ours");
+}
+
 fn cli(a:&[&str])->Output{Command::new(env!("CARGO_BIN_EXE_bina")).args(a).output().unwrap()}
 fn ok(out:Output,expected:&str){
     assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));

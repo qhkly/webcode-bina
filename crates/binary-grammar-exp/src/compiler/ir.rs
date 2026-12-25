@@ -491,70 +491,7 @@ impl Expr {
         match self {
             Self::Located(..) => unreachable!("locations handled by eval"),
             Self::Call(id, _, args) => {
-                if !functions.contains_key(id) {
-                    let import = host.as_ref().and_then(|h| h.imports.get(id)).cloned()
-                        .ok_or("missing checked function or host grant")?;
-                    if depth >= MAX_DEPTH || *fuel == 0 {
-                        return Err("call budget exceeded".into());
-                    }
-                    *fuel -= 1;
-                    if args.len() != import.parameters.len() {
-                        return Err("host argument count mismatch".into());
-                    }
-                    let mut values = Vec::with_capacity(args.len());
-                    for (arg, ty) in args.iter().zip(&import.parameters) {
-                        let value = arg.eval(env, functions, depth, fuel, debug, profile, host)?;
-                        if !value_has_type(&value, *ty) {
-                            return Err("host argument type mismatch".into());
-                        }
-                        values.push(value);
-                    }
-                    let result = host.as_mut().ok_or("host grant absent")?
-                        .capabilities.invoke(&import, &values)?;
-                    if !value_has_type(&result, import.returns) {
-                        return Err("host result type mismatch".into());
-                    }
-                    if let Some(shadow)=host.as_mut().and_then(|h|h.shadow.as_mut()) {
-                        if import.alias=="cache"&&import.name=="read"{shadow.read(&values,&result);}
-                    }
-                    return Ok(result);
-                }
-                let f = functions.get(id).ok_or("missing checked function")?;
-                let mut callee = BTreeMap::new();
-                for ((param, _), arg) in f.params.iter().zip(args) {
-                    let val = arg.eval(env, functions, depth, fuel, debug, profile, host)?;
-                    callee.insert(*param, val);
-                }
-                if depth >= MAX_DEPTH || *fuel == 0 {
-                    return Err("call budget exceeded".into());
-                }
-                *fuel -= 1;
-                if let Some(h)=host.as_mut(){if h.shadow.is_some(){
-                    if let Some(value)=native_before_call(h,*id,f,&callee,fuel){return Ok(Val::Int(value));}
-                }}
-                if let Some(observer) = debug {
-                    // Capture the caller after argument evaluation (which may
-                    // have entered nested calls), before suspending it.
-                    if observer.hook.is_some() {
-                        observer.frames.last_mut().ok_or("missing caller frame")?.bindings.clone_from(env);
-                    }
-                    observer.enter(*id);
-                }
-                if let Some(stats) = profile {
-                    stats.calls += 1;
-                    stats.suspended_bindings += env.len();
-                }
-                let result = f
-                    .body
-                    .eval(&mut callee, functions, depth + 1, fuel, debug, profile, host);
-                if let Some(shadow)=host.as_mut().and_then(|h|h.shadow.as_mut()) {shadow.leave(*id,&result,*fuel);}
-                if let Some(stats) = profile {
-                    stats.suspended_bindings -= env.len();
-                }
-                if let Some(observer) = debug {
-                    observer.leave();
-                }
-                result
+                eval_call(id, args, env, functions, depth, fuel, debug, profile, host)
             }
             Self::Ref(id, _) => env
                 .get(id)
@@ -626,70 +563,7 @@ impl Expr {
                     _ => {}
                 }
                 let b = b.eval(env, functions, depth, fuel, debug, profile, host)?;
-                if matches!(op, Op::Assert) {
-                    let (Val::Bool(condition), Val::Bytes(message)) = (a,b) else {
-                        return Err("invalid assertion operand types".into());
-                    };
-                    return super::assertion::bina_check_assert(condition,message.as_slice()).map(Val::Bool);
-                }
-                if matches!(op, Op::Eq | Op::Ne) {
-                    return Ok(Val::Bool(if matches!(op, Op::Eq) {
-                        a == b
-                    } else {
-                        a != b
-                    }));
-                }
-                if matches!(op, Op::ByteConcat | Op::BytePush) {
-                    let Val::Bytes(left) = a else {
-                        return Err("expected Bytes".into());
-                    };
-                    let right = match (op, b) {
-                        (Op::ByteConcat, Val::Bytes(bytes)) => bytes,
-                        (Op::BytePush, Val::Int(n)) => {
-                            Bytes::new(&[u8::try_from(n).map_err(|_| "byte value out of range")?])?
-                        }
-                        _ => return Err("invalid byte construction operands".into()),
-                    };
-                    let len = left.as_slice().len() + right.as_slice().len();
-                    if len > Bytes::MAX_LEN {
-                        return Err("byte array limit exceeded".into());
-                    }
-                    let mut data = Vec::with_capacity(len);
-                    data.extend_from_slice(left.as_slice());
-                    data.extend_from_slice(right.as_slice());
-                    return Ok(Val::Bytes(Bytes(data.into())));
-                }
-                if matches!(op, Op::ByteAt) {
-                    let (Val::Bytes(bytes), Val::Int(index)) = (a, b) else {
-                        return Err("expected Bytes and Int".into());
-                    };
-                    let index = usize::try_from(index).map_err(|_| "byte index out of bounds")?;
-                    return bytes
-                        .as_slice()
-                        .get(index)
-                        .map(|b| Val::Int(*b as i64))
-                        .ok_or("byte index out of bounds".into());
-                }
-                let (Val::Int(a), Val::Int(b)) = (a, b) else {
-                    return Err("expected Int".into());
-                };
-                if matches!(op,Op::Div | Op::Rem) && b==0 {return Err("integer division by zero".into());}
-                if matches!(op, Op::Shl | Op::Shr) && !(0..64).contains(&b) {return Err("invalid shift count".into());}
-                let n = match op {
-                    Op::BitAnd => Some(a & b), Op::BitOr => Some(a | b), Op::BitXor => Some(a ^ b),
-                    Op::Shl => Some(a.wrapping_shl(b as u32)), Op::Shr => Some(a.wrapping_shr(b as u32)),
-                    Op::Div => a.checked_div(b),
-                    Op::Rem => a.checked_rem(b),
-                    Op::Add => a.checked_add(b),
-                    Op::Sub => a.checked_sub(b),
-                    Op::Mul => a.checked_mul(b),
-                    Op::Lt => return Ok(Val::Bool(a < b)),
-                    Op::Le => return Ok(Val::Bool(a <= b)),
-                    Op::Gt => return Ok(Val::Bool(a > b)),
-                    Op::Ge => return Ok(Val::Bool(a >= b)),
-                    _ => return Err("invalid binary operation".into()),
-                };
-                n.map(Val::Int).ok_or("integer overflow".into())
+                apply_binary(op, a, b)
             }
         }
     }
@@ -836,6 +710,171 @@ fn native_before_call(h:&mut HostContext<'_>,id:NodeId,f:&Function,callee:&BTree
     let values=f.params.iter().filter_map(|(p,_)|callee.get(p).cloned()).collect::<Vec<_>>();
     if let Some(value)=shadow.try_native(id,&values,fuel,h.capabilities){return Some(value);}
     shadow.enter(id,values.into_iter(),*fuel,h.capabilities.native_cache_view());None
+}
+
+// Only actual calls need call-specific environments and host temporaries.
+#[inline(never)]
+fn eval_call(
+    id: &NodeId,
+    args: &[Expr],
+    env: &mut BTreeMap<NodeId, Val>,
+    functions: &BTreeMap<NodeId, Function>,
+    depth: usize,
+    fuel: &mut usize,
+    debug: &mut Option<DebugContext<'_>>,
+    profile: &mut Option<ExecutionStats>,
+    host: &mut Option<HostContext<'_>>,
+) -> R<Val> {
+    if !functions.contains_key(id) {
+        return eval_host_call(id, args, env, functions, depth, fuel, debug, profile, host);
+    }
+    let f = functions.get(id).ok_or("missing checked function")?;
+    let mut callee = BTreeMap::new();
+    for ((param, _), arg) in f.params.iter().zip(args) {
+        let val = arg.eval(env, functions, depth, fuel, debug, profile, host)?;
+        callee.insert(*param, val);
+    }
+    if depth >= MAX_DEPTH || *fuel == 0 {
+        return Err("call budget exceeded".into());
+    }
+    *fuel -= 1;
+    if let Some(h)=host.as_mut(){if h.shadow.is_some(){
+        if let Some(value)=native_before_call(h,*id,f,&callee,fuel){return Ok(Val::Int(value));}
+    }}
+    if let Some(observer) = debug {
+        // Capture the caller after argument evaluation (which may
+        // have entered nested calls), before suspending it.
+        if observer.hook.is_some() {
+            observer.frames.last_mut().ok_or("missing caller frame")?.bindings.clone_from(env);
+        }
+        observer.enter(*id);
+    }
+    if let Some(stats) = profile {
+        stats.calls += 1;
+        stats.suspended_bindings += env.len();
+    }
+    let result = f
+        .body
+        .eval(&mut callee, functions, depth + 1, fuel, debug, profile, host);
+    if let Some(shadow)=host.as_mut().and_then(|h|h.shadow.as_mut()) {shadow.leave(*id,&result,*fuel);}
+    if let Some(stats) = profile {
+        stats.suspended_bindings -= env.len();
+    }
+    if let Some(observer) = debug {
+        observer.leave();
+    }
+    result
+}
+
+#[inline(never)]
+fn eval_host_call(
+    id: &NodeId,
+    args: &[Expr],
+    env: &mut BTreeMap<NodeId, Val>,
+    functions: &BTreeMap<NodeId, Function>,
+    depth: usize,
+    fuel: &mut usize,
+    debug: &mut Option<DebugContext<'_>>,
+    profile: &mut Option<ExecutionStats>,
+    host: &mut Option<HostContext<'_>>,
+) -> R<Val> {
+    let import = host.as_ref().and_then(|h| h.imports.get(id)).cloned()
+        .ok_or("missing checked function or host grant")?;
+    if depth >= MAX_DEPTH || *fuel == 0 {
+        return Err("call budget exceeded".into());
+    }
+    *fuel -= 1;
+    if args.len() != import.parameters.len() {
+        return Err("host argument count mismatch".into());
+    }
+    let mut values = Vec::with_capacity(args.len());
+    for (arg, ty) in args.iter().zip(&import.parameters) {
+        let value = arg.eval(env, functions, depth, fuel, debug, profile, host)?;
+        if !value_has_type(&value, *ty) {
+            return Err("host argument type mismatch".into());
+        }
+        values.push(value);
+    }
+    let result = host.as_mut().ok_or("host grant absent")?
+        .capabilities.invoke(&import, &values)?;
+    if !value_has_type(&result, import.returns) {
+        return Err("host result type mismatch".into());
+    }
+    if let Some(shadow)=host.as_mut().and_then(|h|h.shadow.as_mut()) {
+        if import.alias=="cache"&&import.name=="read"{shadow.read(&values,&result);}
+    }
+    return Ok(result);
+}
+
+// Binary operands have already been evaluated in order (including short-circuit
+// handling). Keep their non-recursive arithmetic and byte-operation temporaries
+// out of every recursive interpreter stack frame, particularly in debug builds.
+#[inline(never)]
+fn apply_binary(op: &Op, a: Val, b: Val) -> R<Val> {
+    if matches!(op, Op::Assert) {
+        let (Val::Bool(condition), Val::Bytes(message)) = (a,b) else {
+            return Err("invalid assertion operand types".into());
+        };
+        return super::assertion::bina_check_assert(condition,message.as_slice()).map(Val::Bool);
+    }
+    if matches!(op, Op::Eq | Op::Ne) {
+        return Ok(Val::Bool(if matches!(op, Op::Eq) {
+            a == b
+        } else {
+            a != b
+        }));
+    }
+    if matches!(op, Op::ByteConcat | Op::BytePush) {
+        let Val::Bytes(left) = a else {
+            return Err("expected Bytes".into());
+        };
+        let right = match (op, b) {
+            (Op::ByteConcat, Val::Bytes(bytes)) => bytes,
+            (Op::BytePush, Val::Int(n)) => {
+                Bytes::new(&[u8::try_from(n).map_err(|_| "byte value out of range")?])?
+            }
+            _ => return Err("invalid byte construction operands".into()),
+        };
+        let len = left.as_slice().len() + right.as_slice().len();
+        if len > Bytes::MAX_LEN {
+            return Err("byte array limit exceeded".into());
+        }
+        let mut data = Vec::with_capacity(len);
+        data.extend_from_slice(left.as_slice());
+        data.extend_from_slice(right.as_slice());
+        return Ok(Val::Bytes(Bytes(data.into())));
+    }
+    if matches!(op, Op::ByteAt) {
+        let (Val::Bytes(bytes), Val::Int(index)) = (a, b) else {
+            return Err("expected Bytes and Int".into());
+        };
+        let index = usize::try_from(index).map_err(|_| "byte index out of bounds")?;
+        return bytes
+            .as_slice()
+            .get(index)
+            .map(|b| Val::Int(*b as i64))
+            .ok_or("byte index out of bounds".into());
+    }
+    let (Val::Int(a), Val::Int(b)) = (a, b) else {
+        return Err("expected Int".into());
+    };
+    if matches!(op,Op::Div | Op::Rem) && b==0 {return Err("integer division by zero".into());}
+    if matches!(op, Op::Shl | Op::Shr) && !(0..64).contains(&b) {return Err("invalid shift count".into());}
+    let n = match op {
+        Op::BitAnd => Some(a & b), Op::BitOr => Some(a | b), Op::BitXor => Some(a ^ b),
+        Op::Shl => Some(a.wrapping_shl(b as u32)), Op::Shr => Some(a.wrapping_shr(b as u32)),
+        Op::Div => a.checked_div(b),
+        Op::Rem => a.checked_rem(b),
+        Op::Add => a.checked_add(b),
+        Op::Sub => a.checked_sub(b),
+        Op::Mul => a.checked_mul(b),
+        Op::Lt => return Ok(Val::Bool(a < b)),
+        Op::Le => return Ok(Val::Bool(a <= b)),
+        Op::Gt => return Ok(Val::Bool(a > b)),
+        Op::Ge => return Ok(Val::Bool(a >= b)),
+        _ => return Err("invalid binary operation".into()),
+    };
+    n.map(Val::Int).ok_or("integer overflow".into())
 }
 
 fn value_has_type(value: &Val, ty: Ty) -> bool {

@@ -81,6 +81,11 @@ fn cli() -> R<()> {
         let [_,socket,words @ ..]=a.as_slice() else{return Err("usage: bina app-query-local <private-socket> <operation> [inputs]".into());};
         println!("{}",binary_grammar_exp::app::local_service::query(Path::new(socket),words)?);return Ok(());
     }
+    if a[0] == "app-serve-http-local" {
+        let [_,declaration,dir,port,operations @ ..]=a.as_slice() else{return Err("usage: bina app-serve-http-local <declaration> <store> <loopback-port> <readonly-operation>...".into());};
+        let port=port.parse::<u16>().map_err(|_|"invalid loopback port")?;
+        return binary_grammar_exp::app::http_service::serve(Path::new(declaration),Path::new(dir),port,operations);
+    }
     if a[0] == "app-session" {
         let (declaration,dir,shadow,hot,cache,compile)=match a.as_slice(){
             [_,declaration,dir]=>(declaration,dir,false,false,false,false),

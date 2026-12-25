@@ -56,7 +56,7 @@ The persistent data service and application/optimization execution host should h
 
 **能力硬要求：由 Bina 定义专长，而不是只接外部服务。** 服务是否拆分只是部署选择，不是目的。事务数据、Lucene 式全文检索、缓存、队列和日志管道等，要按需逐步成为由同一个 Bina 二元网络定义、实际执行的能力；其可扩展结构、操作与可观察语义由 Bina 掌握。允许复用成熟存储、内存、分词、索引及消息等底层实现，但仅套一层外部数据库或做接口转译不算达到该目标。每种专长应从真实业务需求出发，用实际应用验收其特性（例如事务回滚、分词/倒排查询、缓存失效、队列交付、日志重放）、权限、恢复和端到端实测提效。嵌入式调用与跨进程粗粒度调用必须保持同样的用户层契约；不预先承诺全部数据库/协议兼容、所有负载都提速，也不强行让不同能力拥有相同一致性和持久性保证。
 
-The first [independent local data-process pilot](../LOCAL-DATA-SERVICE-PILOT.md) exercises the same Bina query and Store through an authenticated Unix socket, without exposing network or remote writes. / 首个独立本地数据进程试验已复用原 Bina 查询与 Store，未开放网络或远程写入。
+The first [independent local data-process pilot](../LOCAL-DATA-SERVICE-PILOT.md) exercises the same Bina query and Store through an authenticated Unix socket and a separately selected loopback-only HTTP/1.1 adapter, without exposing external networks or remote writes. / 首个独立本地数据进程试验已复用原 Bina 查询与 Store，支持本机 IPC 和仅回环地址的标准 HTTP，未开放外网或远程写入。
 
 Remote operation should first expose bounded read-only discovery, status and queries through a standard authenticated, authorized and audited interface. Permission checks are scoped to the exact network/unit and operation; remote writes need explicit grants and normal transaction/rollback semantics. No raw process-memory access, arbitrary native executable upload or unrestricted mutation exposed as management APIs. gRPC is a possible later transport, not a requirement for BOU semantics. AI Studio should visualize the same network identities, dependencies, version/activation and cost/verification evidence, not maintain a parallel model. Only add a service or protocol when a real use case and tests justify it.
 

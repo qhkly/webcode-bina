@@ -9,6 +9,9 @@ default-run = "bina"
 [dependencies]
 sha2 = "0.10.9"
 semver = "1.0"
+httparse = "1.10.1"
+form_urlencoded = "1.2.2"
+subtle = "2.6"
 binary-core = { path = "../binary-core" }
 binary-pattern = { path = "../binary-pattern" }
 binary-storage = { path = "../binary-storage" }

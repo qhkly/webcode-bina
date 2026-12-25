@@ -3,6 +3,8 @@
 //! configuration, not a second ORM or an authorization service.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod local_service;
+pub mod http_service;
+mod read_service;
 use crate::reference_io::SessionMemory;
 use crate::typed_reference_io::{run_typed_collection_impl,AuthorityCache};
 use crate::{

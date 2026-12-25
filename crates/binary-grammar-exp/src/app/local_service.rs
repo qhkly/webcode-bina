@@ -98,9 +98,6 @@ impl Drop for SocketGuard<'_> {
         let _ = fs::remove_file(self.0);
     }
 }
-fn readonly(op: &Operation) -> bool {
-    op.create.is_none() && op.writes == 0 && op.scopes.iter().all(|(_, w)| !*w)
-}
 fn audit(identity: Option<u32>, operation: &str, outcome: &str) {
     eprintln!(
         "BINA_DATA_ACCESS unix_uid={} operation={} outcome={}",
@@ -115,33 +112,13 @@ fn audit(identity: Option<u32>, operation: &str, outcome: &str) {
 /// narrows existing per-operation typed collection grants, not expands them.
 /// One bounded request per connection, sequentially serialized on the Store.
 pub fn serve(declaration: &Path, dir: &Path, socket: &Path, operations: &[String]) -> R<()> {
-    let app = App::parse(&read_bounded(declaration, MAX_DECLARATION)?)?;
-    if operations.is_empty() || operations.len() > 64 {
-        return Err("read operation allowlist required (1..64)".into());
-    }
-    let mut allowed = BTreeSet::new();
-    for name in operations {
-        if name == "status"
-            || name == "init"
-            || name == "quit"
-            || !app.operations.get(name).is_some_and(readonly)
-            || !allowed.insert(name.as_str())
-        {
-            return Err("allowlist must contain unique read-only operations".into());
-        }
-    }
-    let root = declaration
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut store = Store::open(dir).map_err(|e| e.to_string())?;
-    App::id(&store, &app.fingerprint).map_err(|_| "store is not bound to this app declaration")?;
+    let mut service = super::read_service::ReadService::open(declaration, dir, operations)?;
     let listener = bind(socket)?;
     let _guard = SocketGuard(socket);
     eprintln!(
         "BINA_DATA_READY unix_uid={} read_operations={}",
         uid(),
-        allowed.len()
+        service.len()
     );
     for stream in listener.incoming() {
         let mut s = stream.map_err(|_| "socket accept failed")?;
@@ -157,24 +134,8 @@ pub fn serve(declaration: &Path, dir: &Path, socket: &Path, operations: &[String
                 Ok(line) => {
                     let words: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
                     match words.split_first() {
-                        Some((op, args)) if op == "status" && args.is_empty() => (
-                            "status",
-                            Ok(format!(
-                                "{{\"status\":\"ready\",\"revision\":{}}}",
-                                store.commits()
-                            )),
-                        ),
-                        Some((op, args)) if allowed.contains(op.as_str()) => {
-                            let before = store.commits();
-                            let result = app
-                                .execute(&mut store, root, op, args)
-                                .map_err(|_| "query rejected".into());
-                            if before != store.commits() {
-                                return Err("read-only invariant violated".into());
-                            }
-                            (*allowed.get(op.as_str()).unwrap(), result)
-                        }
-                        _ => ("denied", Err("operation not authorized".into())),
+                        Some((op, args)) => service.invoke(op, args)?,
+                        None => ("denied", Err("operation not authorized".into())),
                     }
                 }
             }

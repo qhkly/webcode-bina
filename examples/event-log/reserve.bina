@@ -1,0 +1,49 @@
+import keys.input(index:Int)->Bytes;
+import keys.exists(value:Bytes)->Bool;
+import keys.lookup(value:Bytes)->Ref;
+import keys.intern(value:Bytes)->Ref;
+import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+import refs.create(f1:Bytes,v1:Ref,f2:Bytes,v2:Ref,f3:Bytes,v3:Ref,f4:Bytes,v4:Ref,f5:Bytes,v5:Ref)->Ref;
+fn sequence(i:Int)->Ref {
+    if i==1 {refs.named("one")} else {
+        if i==2 {refs.named("two")} else {
+            if i==3 {refs.named("three")} else {refs.named("four")}
+        }
+    }
+}
+fn reserve_new(key:Bytes,product:Ref)->Int {
+    let scope:Ref=refs.input(2);
+    let n:Int=refs.count(refs.named("event-scope"),scope);
+    if n>=4 {4} else {
+        let field:Ref=refs.named("stock-product");
+        let available:Ref=refs.named("available");
+        let total:Int=refs.count(field,product);
+        let i:Int=while k:Int=0;if k<total {refs.get(refs.select(field,product,k),"stock-status")!=available} else {false} {k+1};
+        if i==total {0} else {
+            let unit:Ref=refs.select(field,product,i);
+            let position:Ref=sequence(n+1);
+            let valid:Bool=assert(refs.count(refs.named("event-sequence"),position)==0,"duplicate log sequence");
+            let request:Ref=keys.intern(key);
+            let changed:Bool=refs.set(unit,"stock-status",refs.named("reserved"));
+            let event:Ref=refs.create("event-scope",scope,"event-sequence",position,"event-product",product,"event-unit",unit,"event-request",request);
+            let checked:Bool=assert(refs.get(event,"event-request")==request && refs.get(event,"event-unit")==unit && refs.get(unit,"stock-status")==refs.named("reserved"),"reservation event incomplete");
+            1
+        }
+    }
+}
+fn main()->Int {
+    let key:Bytes=keys.input(1);
+    let product:Ref=refs.input(1);
+    if keys.exists(key) {
+        let identity:Ref=keys.lookup(key);
+        let field:Ref=refs.named("event-request");
+        let valid:Bool=assert(refs.count(field,identity)==1,"invalid log receipt");
+        let previous:Ref=refs.select(field,identity,0);
+        if refs.get(previous,"event-product")==product {2} else {3}
+    } else {reserve_new(key,product)}
+}

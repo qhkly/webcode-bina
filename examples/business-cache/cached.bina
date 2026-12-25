@@ -1,0 +1,62 @@
+import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref;
+fn price_value(price:Ref)->Int {
+    if price==refs.named("ten") {10} else {
+        if price==refs.named("twenty") {20} else {
+            if price==refs.named("thirty") {30} else {
+                let valid:Bool=assert(price==refs.named("forty"),"unknown price");
+                40
+            }
+        }
+    }
+}
+fn stock_count(field:Ref,product:Ref,i:Int,n:Int)->Int {
+    if i==n {0} else {
+        let unit:Ref=refs.select(field,product,i);
+        (if refs.get(unit,"stock-status")==refs.named("available") {1} else {0})+stock_count(field,product,i+1,n)
+    }
+}
+fn value_of(product:Ref)->Int {
+    let field:Ref=refs.named("stock-product");
+    stock_count(field,product,0,refs.count(field,product))*price_value(refs.get(product,"unit-price"))
+}
+fn total(field:Ref,catalog:Ref,i:Int,n:Int)->Int {
+    if i==n {0} else {value_of(refs.select(field,catalog,i))+total(field,catalog,i+1,n)}
+}
+fn compute(header:Ref)->Int {
+    let catalog:Ref=refs.get(header,"header-catalog");
+    let field:Ref=refs.named("owner-catalog");
+    total(field,catalog,0,refs.count(field,catalog))
+}
+import cache.size()->Int;
+import cache.alloc(n:Int)->Bool;
+import cache.read(i:Int)->Int;
+import cache.write(i:Int,value:Int)->Bool;
+import cache.token(value:Ref)->Int;
+import cache.resolve(token:Int)->Ref;
+import cache.invalidate()->Bool;
+fn main()->Int {
+    let header:Ref=refs.input(1);
+    let epoch:Ref=refs.get(header,"current-epoch");
+    let size:Int=cache.size();
+    if size<0 {
+        let value:Int=compute(header);
+        let allocated:Bool=cache.alloc(4);
+        let magic:Bool=cache.write(0,4242);
+        let version:Bool=cache.write(1,cache.token(epoch));
+        let saved:Bool=cache.write(2,value);
+        let hits:Bool=cache.write(3,0);
+        value
+    } else {
+        if size==4 && cache.read(0)==4242 && cache.resolve(cache.read(1))==epoch {
+            let hit:Bool=cache.write(3,cache.read(3)+1);
+            cache.read(2)
+        } else {
+            let dropped:Bool=cache.invalidate();
+            compute(header)
+        }
+    }
+}

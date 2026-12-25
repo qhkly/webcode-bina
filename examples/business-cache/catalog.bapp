@@ -1,0 +1,47 @@
+bapp 1
+class Catalog
+class Price
+class StockState
+class Epoch epoch-next:Epoch
+class Header header-catalog:Catalog current-epoch:Epoch
+class Product owner-catalog:Catalog unit-price:Price
+class StockUnit stock-product:Product stock-status:StockState
+objects Catalog public-catalog private-catalog
+objects Price ten twenty thirty forty
+objects StockState available reserved
+object Epoch e0 epoch-next=e1
+object Epoch e1 epoch-next=e2
+object Epoch e2 epoch-next=e3
+object Epoch e3 epoch-next=e4
+object Epoch e4 epoch-next=e4
+collection epochs Epoch e0 e1 e2 e3 e4
+object Header public-header header-catalog=public-catalog current-epoch=e0
+object Header private-header header-catalog=private-catalog current-epoch=e0
+collection public-headers Header public-header
+collection private-headers Header private-header
+object Product public-tea owner-catalog=public-catalog unit-price=ten
+object Product public-cup owner-catalog=public-catalog unit-price=twenty
+object Product private-tea owner-catalog=private-catalog unit-price=thirty
+collection public-products Product public-tea public-cup
+collection private-products Product private-tea
+object StockUnit tea-one stock-product=public-tea stock-status=available
+object StockUnit tea-two stock-product=public-tea stock-status=available
+object StockUnit cup-one stock-product=public-cup stock-status=available
+object StockUnit cup-two stock-product=public-cup stock-status=available
+object StockUnit cup-three stock-product=public-cup stock-status=available
+object StockUnit staff-tea stock-product=private-tea stock-status=available
+collection public-stock StockUnit tea-one tea-two cup-one cup-two cup-three
+collection private-stock StockUnit staff-tea
+op cached-total cached.bina - public-header,ten,twenty,thirty,forty,available public-headers:r,public-products:r,public-stock:r,epochs:r - 0 total
+op scan-total scan.bina - public-header,ten,twenty,thirty,forty,available public-headers:r,public-products:r,public-stock:r,epochs:r - 0 total
+op hits hits.bina - - public-headers:r,public-products:r,public-stock:r,epochs:r - 0 hits
+op clear clear.bina - - public-headers:r,public-products:r,public-stock:r,epochs:r - 0 result=1:cleared
+op update-price price.bina Product,Price public-header public-headers:w,public-products:w,public-stock:r,epochs:r - 2 result=1:updated,0:unchanged
+op update-stock stock.bina StockUnit,StockState public-header public-headers:w,public-products:r,public-stock:w,epochs:r - 2 result=1:updated,0:unchanged
+op private-cached-total cached.bina - private-header,ten,twenty,thirty,forty,available private-headers:r,private-products:r,private-stock:r,epochs:r - 0 total
+op private-scan-total scan.bina - private-header,ten,twenty,thirty,forty,available private-headers:r,private-products:r,private-stock:r,epochs:r - 0 total
+op private-hits hits.bina - - private-headers:r,private-products:r,private-stock:r,epochs:r - 0 hits
+op private-clear clear.bina - - private-headers:r,private-products:r,private-stock:r,epochs:r - 0 result=1:cleared
+op private-update-price price.bina Product,Price private-header private-headers:w,private-products:w,private-stock:r,epochs:r - 2 result=1:updated,0:unchanged
+op version version.bina - public-header,e0,e1,e2,e3,e4 public-headers:r,public-products:r,public-stock:r,epochs:r - 0 version
+op private-version version.bina - private-header,e0,e1,e2,e3,e4 private-headers:r,private-products:r,private-stock:r,epochs:r - 0 version

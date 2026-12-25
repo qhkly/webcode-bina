@@ -16,8 +16,8 @@ if(!existsSync(state)){
     mkdirSync(state,{mode:0o700});
     const init=spawnSync(cli,['app',app,store,'init'],{encoding:'utf8',timeout:10000,maxBuffer:65536});
     if(init.status!==0)throw Error('Cannot initialize isolated demo Store');
-    writeFileSync(marker,'combined-mall-web/v1\n',{mode:0o600,flag:'wx'});
-}else if(lstatSync(state).isSymbolicLink()||realpathSync(state)!==state||!existsSync(marker)||lstatSync(marker).isSymbolicLink()||readFileSync(marker,'utf8')!=='combined-mall-web/v1\n'||!existsSync(store)||lstatSync(store).isSymbolicLink())throw Error('Refusing an unrecognized state directory');
+    writeFileSync(marker,'combined-mall-web/v2\n',{mode:0o600,flag:'wx'});
+}else if(lstatSync(state).isSymbolicLink()||realpathSync(state)!==state||!existsSync(marker)||lstatSync(marker).isSymbolicLink()||readFileSync(marker,'utf8')!=='combined-mall-web/v2\n'||!existsSync(store)||lstatSync(store).isSymbolicLink())throw Error('Refusing an unrecognized state directory');
 const child=spawn(cli,['app-session',app,store],{stdio:['pipe','pipe','pipe']});
 const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]();
 let childFailed=false,jobDeadline=Infinity;

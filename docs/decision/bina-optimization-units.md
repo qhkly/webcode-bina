@@ -34,6 +34,10 @@ On load or restart, verify manifest and payload against the exact active definit
 
 加载/重启时按准确生效的定义、依赖、权限、目标及编译器/运行时 ABI 验证 manifest 和产物。缺失、损坏、过期、不兼容或权限撤销时安全回退，必要时重编。构建不能在验证通过前改变生效版本；完整产物原子发布；启停/替换有清晰版本边界，执行中的调用绑定旧版本完成或安全失败。不为每种新 Bina 结构重编 Rust 宿主。保留执行隔离和有界、受检的内存/宿主调用；进程内原生加载是后续需审查的安全边界，不意味着允许任意机器码。
 
+**Both deployment forms preserve local optimization.** In a runtime deployment, an eligible .bopt may be loaded on demand. In a native whole-application package, an optimization may be included at build/link time or distributed as one of several independently versioned .bopt components for localized updates. Neither representation removes compatibility, exact authorization, semantic equivalence or safe fallback requirements. A .bopt represents one derived optimization, not the authoritative source network and not the whole application. These are targets; the pilot does not establish native whole-application packaging or independent artifact hot swapping yet.
+
+**两种发布模式都保留局部优化。** runtime 模式可按需加载合格的 .bopt；整包原生模式既可在构建/链接时编入优化，也可携带多个独立版本的 .bopt 进行局部更新。两种方式都必须满足兼容、准确授权、原逻辑语义等价与安全回退。单个 .bopt 是一个派生优化，不是权威源网络，也不是整个应用。这是研发目标；当前试验不代表整包原生发布或独立产物热替换已支持。
+
 ## 3. Phased acceptance, not features by decree / 分阶段验收，不预造全套功能
 
 | Gate | Development goal and evidence / 研发目标与验收 |

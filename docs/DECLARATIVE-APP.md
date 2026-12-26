@@ -184,7 +184,7 @@ deterministic torn-tail case. It is not a targeted interruption of a commit
 syscall, exhaustive power-loss testing, network-filesystem or distributed
 locking, or a throughput benchmark. No runtime changes were required.
 
-### Experimental additive schema evolution (candidate, unverified)
+### Experimental additive schema evolution (locally validated candidate)
 
 For a plain local app without constructors, published interfaces, value
 domains or optimization artifacts, `bina app-evolve old.bapp new.bapp STORE`
@@ -199,4 +199,9 @@ retargets the current fingerprint alias on the same application identity.
 A repeated exact transition is a no-op; an old declaration cannot be used as
 the current one. No optional-field semantics, general schema migration,
 permission subsystem, distributed migration, or source-code signing is added.
-This candidate has not yet passed compilation or CLI acceptance.
+Mac ARM64 local acceptance on the isolated 9ac040a candidate: both
+`app_evolution` CLI tests passed, including original node identity/relations,
+explicit defaults, old binding rejection, idempotence, damaged-device rule,
+reopen and simulated torn-WAL recovery. Related existing language/service
+tests: 49 passed (one explicit child-process helper ignored); storage tests:
+15 passed. No failures. This is not full cross-platform validation or a release.

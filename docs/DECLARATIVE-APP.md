@@ -183,3 +183,20 @@ This verifies local process contention, lock release on death, and one
 deterministic torn-tail case. It is not a targeted interruption of a commit
 syscall, exhaustive power-loss testing, network-filesystem or distributed
 locking, or a throughput benchmark. No runtime changes were required.
+
+### Experimental additive schema evolution (candidate, unverified)
+
+For a plain local app without constructors, published interfaces, value
+domains or optimization artifacts, `bina app-evolve old.bapp new.bapp STORE`
+is an explicit operator-requested transition, not ordinary app startup.
+Existing class fields, seed identities, collection membership, operation input
+types, scopes and write budgets must remain compatible. New required fields
+need a typed explicit `default Class field object` declaration; omitted
+seed values are filled from that declaration (not guessed). New classes and
+objects are limited to fieldless value types. Existing data is not rebuilt.
+A single WAL change set appends the new definition/default relations and
+retargets the current fingerprint alias on the same application identity.
+A repeated exact transition is a no-op; an old declaration cannot be used as
+the current one. No optional-field semantics, general schema migration,
+permission subsystem, distributed migration, or source-code signing is added.
+This candidate has not yet passed compilation or CLI acceptance.

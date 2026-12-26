@@ -112,6 +112,13 @@ fn cli() -> R<()> {
         binary_grammar_exp::app::run_session_with_native_cache(Path::new(declaration),Path::new(dir),std::io::stdin().lock(),std::io::stdout().lock(),shadow,hot,cache,compile)?;
         return Ok(());
     }
+    if a[0] == "app-evolve" {
+        let [_, old, new, dir] = a.as_slice() else {
+            return Err("usage: bina app-evolve <old.bapp> <new.bapp> <store-dir>".into());
+        };
+        println!("{}", binary_grammar_exp::app::evolve_cli(Path::new(old), Path::new(new), Path::new(dir))?);
+        return Ok(());
+    }
     if a[0] == "app" {
         let [_, declaration, dir, operation, args @ ..] = a.as_slice() else {
             return Err("usage: bina app <declaration.bapp> <store-dir> <operation> [inputs]".into());

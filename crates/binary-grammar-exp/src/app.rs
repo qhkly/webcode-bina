@@ -5,6 +5,8 @@
 pub mod local_service;
 pub mod http_service;
 mod read_service;
+mod evolution;
+pub use evolution::evolve_cli;
 mod interface;
 pub mod publication;
 use crate::reference_io::SessionMemory;
@@ -90,6 +92,7 @@ pub struct App {
     collections: BTreeMap<String, Collection>,
     operations: BTreeMap<String, Operation>,
     artifacts:BTreeMap<String,ArtifactBinding>,
+    defaults: BTreeMap<(String, String), String>,
 }
 fn name(s: &str) -> R<String> {
     if s.is_empty()
@@ -100,7 +103,7 @@ fn name(s: &str) -> R<String> {
     {
         return Err(format!("invalid declaration name {s}"));
     }
-    if ["bapp-v1-","bopt-receipt-","bopt-payload-","bopt-compiler-","biface-"].iter().any(|prefix|binary_symbol::normalize(s).starts_with(prefix)) {
+    if ["bapp-v1-","bapp-app-identity","bapp-evo-","bopt-receipt-","bopt-payload-","bopt-compiler-","biface-"].iter().any(|prefix|binary_symbol::normalize(s).starts_with(prefix)) {
         return Err("reserved application or artifact namespace".into());
     }
     Ok(s.into())
@@ -175,6 +178,7 @@ impl App {
             collections: BTreeMap::new(),
             operations: BTreeMap::new(),
             artifacts:BTreeMap::new(),
+            defaults:BTreeMap::new(),
         };
         let mut lines = text
             .lines()
@@ -187,6 +191,7 @@ impl App {
             let tokens: Vec<_> = line.split_whitespace().collect();
             let parsed = (|| -> R<()> {
                 match tokens.as_slice() {
+                    ["default",class,field,value] => put(&mut app.defaults,(name(class)?,name(field)?),name(value)?),
                     ["interface",label] => {if app.interface.is_some(){return Err("duplicate interface identity".into());}app.interface=Some(name(label)?);Ok(())},
                     ["interface-version",operation,version] => put(&mut app.interface_versions,name(operation)?,name(version)?),
                     ["interface-command",operation,digest] => {
@@ -305,6 +310,14 @@ impl App {
             })();
             parsed.map_err(|e| format!("app line {}: {e}", index + 1))?;
         }
+        // Explicit defaults fill omitted seed relations; no default is inferred.
+        for object in app.objects.values_mut() {
+            for ((class, field), value) in &app.defaults {
+                if &object.class == class {
+                    object.values.entry(field.clone()).or_insert_with(|| value.clone());
+                }
+            }
+        }
         app.validate()?;
         Ok(app)
     }
@@ -339,6 +352,13 @@ impl App {
                 if self.objects.get(target).map(|x| &x.class) != fields.get(field) {
                     return Err(format!("wrong field value type on {label}.{field}"));
                 }
+            }
+        }
+        for ((class, field), value) in &self.defaults {
+            let ty = self.classes.get(class).and_then(|fields| fields.get(field))
+                .ok_or("default must designate a declared field")?;
+            if self.objects.get(value).map(|obj| &obj.class) != Some(ty) {
+                return Err("default has wrong field value type".into());
             }
         }
         let mut members = BTreeSet::new();

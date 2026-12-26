@@ -142,6 +142,19 @@ fn check_vocabulary_for(store: &Store, allow_default_empty: bool) -> StoreResult
 /// World). A store edge that the world no longer has is structural divergence and is refused instead of
 /// silently overwritten. An unchanged world commits nothing (`Ok(None)`).
 pub fn sync(store: &mut Store, world: &World) -> StoreResult<Option<binary_storage::CommitInfo>> {
+    sync_with_symbol_ops(store, world, Vec::new())
+}
+
+/// Apply graph additions and the application's checked symbol transition in
+/// one commit. Callers must validate binding before supplying metadata edits.
+pub(crate) fn sync_with_symbol_ops(
+    store: &mut Store,
+    world: &World,
+    symbol_ops: Vec<Op>,
+) -> StoreResult<Option<binary_storage::CommitInfo>> {
+    if symbol_ops.iter().any(|op| !matches!(op, Op::BindSymbol(..) | Op::UnbindSymbol(..))) {
+        return Err(StoreError::Invalid("expected symbol metadata only".into()));
+    }
     check_vocabulary(store)?;
     let world_links: BTreeSet<(NodeId, NodeId)> = world.graph.links().collect();
     for (a, b) in store.graph().links() {
@@ -173,6 +186,7 @@ pub fn sync(store: &mut Store, world: &World) -> StoreResult<Option<binary_stora
             changes.push(Op::BindSymbol(label, node));
         }
     }
+    for op in symbol_ops { changes.push(op); }
     if changes.is_empty() {
         return Ok(None);
     }

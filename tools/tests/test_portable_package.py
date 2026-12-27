@@ -28,14 +28,19 @@ class PortablePackageTests(unittest.TestCase):
         arm_elf = bytearray(elf)
         struct.pack_into("<H", arm_elf, 18, 183)
         packager.verify_binary(arm_elf, "aarch64-unknown-linux-gnu")
+        intel_macho = bytearray(macho)
+        struct.pack_into("<I", intel_macho, 4, 0x01000007)
+        packager.verify_binary(intel_macho, "x86_64-apple-darwin")
         fixtures = {
             "x86_64-unknown-linux-gnu": elf,
             "aarch64-unknown-linux-gnu": arm_elf,
             "aarch64-apple-darwin": macho,
+            "x86_64-apple-darwin": intel_macho,
             "x86_64-pc-windows-msvc": pe,
         }
         self.assertEqual(set(packager.TARGETS), set(fixtures))
         self.assertEqual(packager.TARGETS["aarch64-unknown-linux-gnu"], ("Linux", {"aarch64", "arm64"}, ".tar.gz"))
+        self.assertEqual(packager.TARGETS["x86_64-apple-darwin"], ("Darwin", {"x86_64", "amd64"}, ".tar.gz"))
         for target, data in fixtures.items():
             packager.verify_binary(data, target)
             with self.assertRaises(ValueError):

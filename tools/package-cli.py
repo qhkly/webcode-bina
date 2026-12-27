@@ -22,6 +22,7 @@ TARGETS = {
     "x86_64-unknown-linux-gnu": ("Linux", {"x86_64", "amd64"}, ".tar.gz"),
     "aarch64-unknown-linux-gnu": ("Linux", {"aarch64", "arm64"}, ".tar.gz"),
     "aarch64-apple-darwin": ("Darwin", {"arm64", "aarch64"}, ".tar.gz"),
+    "x86_64-apple-darwin": ("Darwin", {"x86_64", "amd64"}, ".tar.gz"),
     "x86_64-pc-windows-msvc": ("Windows", {"amd64", "x86_64"}, ".zip"),
 }
 DOCS = {
@@ -49,9 +50,11 @@ def verify_binary(data, target):
         valid = (data[:6] == b"\x7fELF\x02\x01"
                  and struct.unpack_from("<H", data, 16)[0] in (2, 3)
                  and struct.unpack_from("<H", data, 18)[0] == machine)
-    elif target == "aarch64-apple-darwin":
+    elif target in ("aarch64-apple-darwin", "x86_64-apple-darwin"):
+        # Mach-O CPU_TYPE_ARM64=0x0100000C, CPU_TYPE_X86_64=0x01000007.
+        cpu_type = 0x0100000C if target.startswith("aarch64") else 0x01000007
         valid = (data[:4] == b"\xcf\xfa\xed\xfe"
-                 and struct.unpack_from("<I", data, 4)[0] == 0x0100000C
+                 and struct.unpack_from("<I", data, 4)[0] == cpu_type
                  and struct.unpack_from("<I", data, 12)[0] == 2)
     elif target == "x86_64-pc-windows-msvc":
         offset = struct.unpack_from("<I", data, 0x3C)[0]

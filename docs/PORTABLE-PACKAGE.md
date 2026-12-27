@@ -20,13 +20,17 @@ The CLI check/run operations do not need Rust on PATH. The separate
 `bina build` command needs the host Rust toolchain and linker. The included
 bina-native-runner is an adjacent trusted-image helper; execution of its
 ARM64 native image is supported on macOS/Linux ARM64 only. On the x64
-Linux/Windows packages it is a compatibility stub, not native-image support.
+Linux/Windows and Intel macOS packages it is a compatibility stub, not
+native-image support. The ordinary CLI check/run and host-toolchain build
+remain available for those platforms.
 
 ## Candidate packaging (developer)
 
 The Portable CLI packages workflow creates artifacts for
 Linux x86_64 GNU, Linux ARM64 GNU (aarch64-unknown-linux-gnu), macOS ARM64,
-and Windows x86_64 MSVC on matching CI hosts. Linux ARM64 is built on a native
+macOS Intel x86_64 (x86_64-apple-darwin), and Windows x86_64 MSVC on matching
+CI hosts. Intel macOS uses the native macOS 15 Intel runner. Select the
+macOS archive matching `uname -m`: x86_64 for Intel, arm64 for Apple silicon. Linux ARM64 is built on a native
 Ubuntu 24.04 ARM64 runner and validated by the Language CI matrix, as well as
 archive and unpacked CLI smoke tests. Choose the Linux archive matching
 `uname -m` (x86_64 or aarch64); the GNU builds require a compatible glibc

@@ -17,7 +17,7 @@ use crate::{
     grammar::{FactSpec, World},
     persist,
     typed_reference_io::{
-        run_typed_collections_references, CollectionGrant,
+        CollectionGrant,
         CreateGrant, Vocabulary,
     },
 };
@@ -733,7 +733,7 @@ impl App {
                 })}).transpose()?,fields:u.fields.iter().map(|f|Self::id(store,f)).collect::<R<_>>()?};
             let create=op.create.as_ref().map(|root| -> R<CreateGrant>{Ok(CreateGrant{root:Self::id(store,root)?,class:Self::id(store,&self.collections[root].class)?})}).transpose()?;
             let result=run_typed_collection_with_values(&program,store,revision,vocabulary,&extra,&scopes,create,op.create_limit,
-                16384,4096,op.writes,None,None,Some(binding),false).map_err(|message|format!("app {operation}: {message}"))?;
+                16384,4096,op.writes,None,None,Some(binding),false,true).map_err(|message|format!("app {operation}: {message}"))?;
             if result.commit.is_some(){if let Some(banks)=session.as_deref_mut(){banks.clear();}}
             result.value
         } else if let Some(banks)=session.as_deref_mut() {
@@ -744,7 +744,7 @@ impl App {
             let domain=scopes.iter().map(|s|(s.root,s.class)).collect();
             let memory=if use_cache {Some(banks.get(&domain))} else {None};
             let result=run_typed_collection_impl(&program,store,revision,vocabulary,&extra,&scopes,create,op.create_limit,
-                16384,4096,op.writes,memory,authority)
+                16384,4096,op.writes,memory,authority,true)
                 .map_err(|message|format!("app {operation}: {message}"))?;
             // A graph-writing operation outside the cache-aware code path
             // invalidates every derived cell before another operation can read it.
@@ -757,16 +757,16 @@ impl App {
             };
             run_typed_collection_impl(
                 &program, store, revision, vocabulary, &extra, &scopes, Some(create),op.create_limit,16384,4096,
-                op.writes,None,None,
+                op.writes,None,None,true,
             )
             .map_err(|message| format!("app {operation}: {message}"))?
             .value
         } else {
-            run_typed_collections_references(
-                &program, store, revision, vocabulary, &extra, &scopes, 16384, 4096, op.writes,
+            run_typed_collection_impl(
+                &program, store, revision, vocabulary, &extra, &scopes,None,0,16384,4096,op.writes,None,None,true,
             )
             .map_err(|message| format!("app {operation}: {message}"))?
-            .0
+            .value
         };
         let Val::Int(n) = value else {
             return Err("app Int invariant violated".into());

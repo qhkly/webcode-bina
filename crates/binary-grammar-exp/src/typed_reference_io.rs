@@ -4,7 +4,7 @@ use crate::compiler::{Bytes, Program, Ty, Val};
 use crate::value_domain::{ValueBinding,PreparedValues};
 use crate::grammar::{is_experiment_kernel, is_statement};
 use crate::reference_io::{
-    run_prepared_with_session, run_prepared_with_values, SessionMemory, Constructor, ReferenceRun, Slot, SlotLocation, FactAddress, MAX_CALLS, MAX_HANDLES,
+    run_prepared_with_values, SessionMemory, Constructor, ReferenceRun, Slot, SlotLocation, FactAddress, MAX_CALLS, MAX_HANDLES,
 };
 use binary_core::{Graph, NodeId};
 use binary_pattern::kernel::{MARKER_STATEMENT, ROLE_OBJECT, ROLE_PREDICATE, ROLE_SUBJECT};
@@ -480,7 +480,7 @@ pub fn run_typed_collections_references(
 ) -> R<(Val, Option<CommitInfo>)> {
     let result = run_typed_collection_impl(
         program, store, revision, vocabulary, extra_handles, scopes, None, 0,
-        max_edges, max_calls, max_writes, None, None,
+        max_edges, max_calls, max_writes, None, None, false,
     )?;
     Ok((result.value, result.commit))
 }
@@ -508,7 +508,7 @@ pub fn run_typed_collection_creation(
     }
     run_typed_collection_impl(
         program, store, revision, vocabulary, extra_handles, scopes, Some(create), 1,
-        max_edges, max_calls, max_writes, None, None,
+        max_edges, max_calls, max_writes, None, None, false,
     )
 }
 
@@ -697,9 +697,7 @@ pub(crate) fn run_scalar_count(
         return Err("stale revision or count scope budget".into());
     }
     let input_set=extra.iter().copied().collect::<BTreeSet<_>>();
-    if input_set.len()!=extra.len(){
-        return Err("duplicate collection handles".into());
-    }
+    // Scalar app inputs are positional; the authority set is unique.
     store.prepare_incoming_tag(MARKER_STATEMENT,MAX_TAG_INDEX_LINKS);
     store.prepare_incoming_tag(ROLE_SUBJECT,MAX_TAG_INDEX_LINKS);
     // Explicit inputs have their own ordinary bounded validation, even when
@@ -745,9 +743,10 @@ pub(crate) fn run_typed_collection_impl(
     max_writes: usize,
     session: Option<&mut SessionMemory>,
     authority: Option<&mut AuthorityCache>,
+    app_aliases:bool,
 ) -> R<ReferenceRun> {
     run_typed_collection_with_values(program,store,revision,vocabulary,extra_handles,scopes,create,create_limit,
-        max_edges,max_calls,max_writes,session,authority,None,false)
+        max_edges,max_calls,max_writes,session,authority,None,false,app_aliases)
 }
 
 /// Point operations explicitly limit property owners to supplied references.
@@ -772,14 +771,14 @@ pub(crate) fn run_typed_point_collection(
         return Err("point operation requires direct typed reference imports".into());
     }
     run_typed_collection_with_values(program, store, revision, vocabulary, extra_handles, scopes,
-        create, create_limit, max_edges, max_calls, max_writes, None, None, None, true)
+        create, create_limit, max_edges, max_calls, max_writes, None, None, None, true,true)
 }
 
 pub(crate) fn run_typed_collection_with_values(
     program:&Program,store:&mut Store,revision:u64,vocabulary:Vocabulary,extra_handles:&[NodeId],
     scopes:&[CollectionGrant],create:Option<CreateGrant>,create_limit:usize,
     max_edges:usize,max_calls:usize,max_writes:usize,session:Option<&mut SessionMemory>,
-    mut authority:Option<&mut AuthorityCache>,binding:Option<ValueBinding>,point:bool,
+    mut authority:Option<&mut AuthorityCache>,binding:Option<ValueBinding>,point:bool,app_aliases:bool,
 )->R<ReferenceRun>{
     if revision != store.commits()
         || extra_handles.len() > MAX_HANDLES
@@ -813,14 +812,15 @@ pub(crate) fn run_typed_collection_with_values(
     let key=AuthorityKey{revision,vocabulary:[vocabulary.instance_of,vocabulary.has_field,vocabulary.value_type],
         extra:extra_handles.to_vec(),scopes:scopes.iter().map(|s|(s.root,s.class,s.writable)).collect(),
         create:create.map(|g|(g.root,g.class,create_limit)),budgets:[max_edges,max_calls,max_writes]};
+    let mut seen=BTreeSet::new();
+    let mut handles:Vec<_>=extra_handles.iter().copied().filter(|n|seen.insert(*n)).collect();
+    let input_prefix=if handles.len()!=extra_handles.len(){
+        if !app_aliases{return Err("duplicate collection handles".into());}
+        Some(extra_handles.to_vec())
+    }else{None};
     if let Some(prepared)=authority.as_deref_mut().and_then(|cache|cache.find(&key)){
-        return run_prepared_with_session(program,store,&prepared.handles,prepared.ids,prepared.slots,
-            prepared.fields,max_calls,max_writes,prepared.constructor,None,session);
-    }
-    let mut handles = extra_handles.to_vec();
-    let mut seen: BTreeSet<_> = handles.iter().copied().collect();
-    if seen.len() != handles.len() {
-        return Err("duplicate collection handles".into());
+        return run_prepared_with_values(program,store,&prepared.handles,prepared.ids,prepared.slots,
+            prepared.fields,max_calls,max_writes,prepared.constructor,None,session,None,input_prefix);
     }
     let mut include = |node| -> R<()> {
         if seen.insert(node) {
@@ -887,6 +887,7 @@ pub(crate) fn run_typed_collection_with_values(
             let mut selected: Vec<_> = extra_handles.iter().copied()
                 .filter(|owner| reader.graph.exists(grant.root, *owner)).collect();
             selected.sort_unstable();
+            selected.dedup();
             selected
         } else {
             reader.outgoing(grant.root)?
@@ -930,7 +931,7 @@ pub(crate) fn run_typed_collection_with_values(
     drop(reader);
     run_typed_creation_impl(
         program, store, revision, vocabulary, &handles, &grants, create, false, create_limit,
-        remaining, max_calls, max_writes, None, session, Some(prepared), authority.map(|a|(a,key)), values,
+        remaining, max_calls, max_writes, None, session, Some(prepared), authority.map(|a|(a,key)), values,input_prefix,
     )
 }
 
@@ -952,7 +953,7 @@ pub fn run_typed_creation(
 ) -> R<ReferenceRun> {
     run_typed_creation_impl(
         program, store, revision, vocabulary, handles, grants, create, false, usize::from(create.is_some()), max_edges, max_calls,
-        max_writes, None, None, None, None, None,
+        max_writes, None, None, None, None, None,None,
     )
 }
 
@@ -985,6 +986,7 @@ pub fn run_typed_scoped_creation(
         max_edges,
         max_calls,
         max_writes,
+        None,
         None,
         None,
         None,
@@ -1098,6 +1100,7 @@ pub fn run_typed_creation_with_policy(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -1180,6 +1183,7 @@ fn run_typed_creation_impl(
     prepared: Option<(BTreeMap<NodeId,Vec<Fact>>,BTreeSet<NodeId>)>,
     authority: Option<(&mut AuthorityCache,AuthorityKey)>,
     values:Option<PreparedValues>,
+    input_prefix:Option<Vec<NodeId>>,
 ) -> R<ReferenceRun> {
     if revision != store.commits()
         || handles.len() > MAX_HANDLES
@@ -1385,7 +1389,7 @@ fn run_typed_creation_impl(
             fields:field_ids.clone(),constructor:constructor.clone()});
     }
     run_prepared_with_values(
-        program,store,handles,ids,slots,field_ids,max_calls,max_writes,constructor,policy,session,values,
+        program,store,handles,ids,slots,field_ids,max_calls,max_writes,constructor,policy,session,values,input_prefix,
     )
 }
 

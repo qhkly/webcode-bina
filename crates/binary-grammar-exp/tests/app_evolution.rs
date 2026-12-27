@@ -1318,3 +1318,39 @@ fn main()->Int {if refs.get(refs.named("staff"),"membership")==refs.named("staff
     f.expect(&["app", "members.bapp", "members-store", "roster-count", "unheld"], r#"{"matching":2}"#);
     assert!(!f.run(&["app", "members.bapp", "members-store", "invalid-field"]).status.success());
 }
+
+#[test]
+fn repeated_app_arguments_preserve_positions_and_single_identity() {
+    let f=Fixture::new();
+    let app=OLD.to_owned()
+        + "op alias alias.bina Borrower,Borrower alice borrowers:r - 0 matches\n"
+        + "op alias-count alias-count.bina Borrower,Borrower alice equipment:r - 0 count\n"
+        + "op alias-write alias-write.bina Device,Device,Borrower - equipment:w - 1 matches\npoint alias-write\n";
+    fs::write(f.0.join("aliases.bapp"),app).unwrap();
+    fs::write(f.0.join("alias.bina"),r#"import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+fn main()->Int {if refs.input(1)==refs.input(3) && refs.input(2)==refs.named("bob") && refs.input(4)==refs.named("membership"){1}else{0}}"#).unwrap();
+    fs::write(f.0.join("alias-count.bina"),r#"import refs.input(index:Int)->Ref;
+import refs.count(field:Bytes,value:Ref)->Int;
+fn main()->Int {refs.count("held-by",refs.input(1))+refs.count("held-by",refs.input(2))+refs.count("held-by",refs.input(3))}"#).unwrap();
+    fs::write(f.0.join("alias-write.bina"),r#"import refs.input(index:Int)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+fn main()->Int {if refs.set(refs.input(1),"held-by",refs.input(3)) && refs.get(refs.input(2),"held-by")==refs.input(3){1}else{0}}"#).unwrap();
+    f.expect(&["app","aliases.bapp","alias-store","init"],r#"{"result":"initialized"}"#);
+    f.expect(&["app","aliases.bapp","alias-store","alias","alice","bob"],r#"{"matches":1}"#);
+    f.expect(&["app","aliases.bapp","alias-store","alias-write","camera","camera","alice"],r#"{"matches":1}"#);
+    f.expect(&["app","aliases.bapp","alias-store","held","camera","alice"],r#"{"held":1}"#);
+    f.expect(&["app","aliases.bapp","alias-store","alias-count","alice","alice"],r#"{"count":3}"#);
+    // The same alias layout must survive prepared-authority reuse.
+    use std::{io::Write,process::Stdio};
+    let mut child=Command::new(env!("CARGO_BIN_EXE_bina")).current_dir(&f.0)
+        .args(["app-session","aliases.bapp","alias-store"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"alias alice bob\nalias alice bob\nalias-count alice alice\nalias-count alice alice\nquit\n").unwrap();
+    let output=child.wait_with_output().unwrap();
+    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+    let output=String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.lines().filter(|l|*l==r#"{"matches":1}"#).count(),2);
+    assert_eq!(output.lines().filter(|l|*l==r#"{"count":3}"#).count(),2);
+}

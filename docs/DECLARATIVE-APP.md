@@ -74,7 +74,14 @@ op count count.bina Shelf - library:r - 0 count
   classes and constant object names are ordered comma-separated lists or
   `-` for none. Inputs are named declared objects of their exact class,
   not arbitrary node IDs. Constants are appended to inputs in that order.
-  Existing runtime input references are **1-based**. SCOPES is a comma-separated
+  Existing runtime input references are **1-based**. In an application,
+  repeated argument/constant values occupy their own `refs.input` positions
+  but resolve to one canonical object identity, including in point operations.
+  This does not duplicate field access, write budgets, or durable identities;
+  business rules must reject duplicate requests if they are invalid.
+  A collection may also contain members of a class without fields.
+  Such membership does not grant any property slot, and does not change
+  the constructor's existing field requirement. SCOPES is a comma-separated
   list of `collection:r` (read-only) or `collection:w` (writable).
   Duplicate/unknown scope roots fail. CREATE is one scoped collection root
   or `-`; a constructor grant does not enable edits to existing read-only

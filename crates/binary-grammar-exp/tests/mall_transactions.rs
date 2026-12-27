@@ -254,17 +254,26 @@ fn two_item_root_creates_two_stable_orders_and_rolls_back_all_failures() {
     let f = batch_fixture("orders:2", 2, false);
     let initial = f.snapshot();
     let original = fs::read_to_string(&f.source).unwrap();
-    // Existing input authority rejects duplicate opaque handles before execution.
+    // App argument aliases preserve identity; business rules still reject
+    // insufficient stock and duplicate request identities atomically.
     f.error(
         &["reserve-pair", "cup", "req-a", "cup", "req-b"],
-        "duplicate collection handles",
+        "batch stock unavailable",
     );
     assert_eq!(f.snapshot(), initial);
     f.error(
         &["reserve-pair", "tea", "req-a", "cup", "req-a"],
-        "duplicate collection handles",
+        "duplicate batch request",
     );
     assert_eq!(f.snapshot(), initial);
+    {
+        let same_product = batch_fixture("orders:2", 2, false);
+        let before = same_product.snapshot();
+        same_product.ok(&["reserve-pair", "tea", "req-a", "tea", "req-b"], r#"{"orders":2}"#);
+        assert_eq!(same_product.snapshot().commits,before.commits+1);
+        same_product.ok(&["stock","tea"],r#"{"stock":0}"#);
+        same_product.ok(&["orders"],r#"{"orders":2}"#);
+    }
     // Separate real Store: cup already consumed; first tea reservation is
     // staged and the second sees no cup. Both newly staged effects disappear.
     {

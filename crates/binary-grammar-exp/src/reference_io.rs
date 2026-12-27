@@ -181,6 +181,8 @@ struct ReferenceEffects<'a,'m> {
     values:Option<crate::value_domain::PreparedValues>,
     policy: Option<&'a mut dyn TargetPolicy>,
     handles: Vec<NodeId>,
+    // App argument positions can alias one canonical identity.
+    input_prefix: Option<(Vec<NodeId>, usize)>,
     names: BTreeMap<String, BTreeSet<NodeId>>,
     builder: ChangeSetBuilder,
     constructor: Option<Constructor>,
@@ -208,6 +210,16 @@ impl ReferenceEffects<'_,'_> {
             .and_then(|n| self.handles.get(n))
             .copied()
             .ok_or_else(|| "invalid reference handle".into())
+    }
+    fn input_node(&self, index: i64) -> R<NodeId> {
+        if let Some((positions, duplicates)) = &self.input_prefix {
+            if let Some(node) = usize::try_from(index).ok().and_then(|n|n.checked_sub(1)).and_then(|n|positions.get(n)) {
+                return Ok(*node);
+            }
+            if index <= 0 { return Err("invalid reference handle".into()); }
+            return self.node(index - *duplicates as i64);
+        }
+        self.node(index)
     }
     fn reference_index(&self, n: NodeId) -> R<i64> {
         self.ids
@@ -668,7 +680,7 @@ impl HostImports for ReferenceEffects<'_,'_> {
             let [Val::Int(index)] = args else {
                 return Err("invalid input selector".into());
             };
-            return Ok(Val::Ref(self.node(*index)?));
+            return Ok(Val::Ref(self.input_node(*index)?));
         }
         if import.name == "named" {
             let [Val::Bytes(name)] = args else {
@@ -959,7 +971,7 @@ pub(crate) fn run_prepared_with_session(
     policy: Option<&mut dyn TargetPolicy>,
     session: Option<&mut SessionMemory>,
 ) -> R<ReferenceRun> {
-    run_prepared_with_values(program,store,handles,ids,slots,slot_ids,max_calls,max_writes,constructor,policy,session,None)
+    run_prepared_with_values(program,store,handles,ids,slots,slot_ids,max_calls,max_writes,constructor,policy,session,None,None)
 }
 pub(crate) fn run_prepared_with_values(
     program:&Program,store:&mut Store,handles:&[NodeId],ids:BTreeMap<NodeId,i64>,
@@ -967,6 +979,7 @@ pub(crate) fn run_prepared_with_values(
     max_calls:usize,max_writes:usize,constructor:Option<Constructor>,
     policy:Option<&mut dyn TargetPolicy>,session:Option<&mut SessionMemory>,
     values:Option<crate::value_domain::PreparedValues>,
+    input_prefix:Option<Vec<NodeId>>,
 )->R<ReferenceRun>{
     if values.is_some()&&(policy.is_some()||session.is_some()||constructor.as_ref().is_some_and(|c|c.scoped)){
         return Err("value binding requires ordinary root invocation".into());
@@ -987,7 +1000,12 @@ pub(crate) fn run_prepared_with_values(
         BTreeMap::new()
     };
     let native_read_only=max_writes==0&&constructor.is_none();
+    let input_prefix=input_prefix.map(|positions|{
+        let duplicates=positions.len()-positions.iter().copied().collect::<BTreeSet<_>>().len();
+        (positions,duplicates)
+    });
     let mut effects = ReferenceEffects {
+        input_prefix,
         values,
         policy,
         handles: handles.to_vec(),

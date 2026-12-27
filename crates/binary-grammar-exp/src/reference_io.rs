@@ -31,6 +31,14 @@ pub(crate) struct FactAddress {
     pub(crate) binders:[NodeId;3],
     pub(crate) value_binding:NodeId,
 }
+// Bounded invocation overlay for ordinary multi-valued graph facts.
+// No membership index or extra storage format is persisted.
+pub(crate) type RelationSlots=BTreeMap<(NodeId,NodeId,NodeId),RelationSlot>;
+pub(crate) struct RelationSlot {
+    pub(crate) initial:Option<FactAddress>,
+    pub(crate) current:bool,
+    pub(crate) writable:bool,
+}
 #[derive(Clone,Copy)]
 pub(crate) enum SlotLocation {
     Stored(NodeId),
@@ -191,6 +199,7 @@ struct ReferenceEffects<'a,'m> {
     allow_retain: bool,
     ids: BTreeMap<NodeId, i64>,
     slots: BTreeMap<(NodeId, NodeId), Slot>,
+    relations:RelationSlots,
     // Derived only from validated invocation slots, never persisted.
     query_index: Option<BTreeMap<NodeId, BTreeMap<NodeId, BTreeSet<NodeId>>>>,
     calls: usize,
@@ -560,6 +569,7 @@ impl HostImports for ReferenceEffects<'_,'_> {
             | ("select", [Ty::Ref | Ty::Bytes, Ty::Ref, Ty::Int], Ty::Ref) => true,
             ("get", [Ty::Int, Ty::Int], Ty::Int)
             | ("get", [Ty::Ref, Ty::Ref | Ty::Bytes], Ty::Ref) => true,
+            ("related"|"link"|"unlink",[Ty::Ref,Ty::Ref,Ty::Ref],Ty::Bool)=>!self.relations.is_empty(),
             ("set", [Ty::Int, Ty::Int, Ty::Int], Ty::Bool)
             | ("set", [Ty::Ref, Ty::Ref | Ty::Bytes, Ty::Ref], Ty::Bool) => true,
             _ => false,
@@ -571,6 +581,16 @@ impl HostImports for ReferenceEffects<'_,'_> {
             return Err("ungranted reference capability".into());
         }
         self.calls = self.calls.checked_sub(1).ok_or("reference call budget")?;
+        if import.alias=="refs" && matches!(import.name.as_str(),"related"|"link"|"unlink"){
+            let [Val::Ref(owner),Val::Ref(predicate),Val::Ref(target)]=args else{return Err("invalid standalone relation arguments".into());};
+            let relation=self.relations.get_mut(&(*owner,*predicate,*target)).ok_or("ungranted or wrong-type standalone relation")?;
+            if import.name=="related"{return Ok(Val::Bool(relation.current));}
+            if !relation.writable{return Err("standalone relation is read-only".into());}
+            let next=import.name=="link";
+            self.writes=self.writes.checked_sub(1).ok_or("reference write budget")?;
+            relation.current=next;
+            return Ok(Val::Bool(true));
+        }
         if import.alias=="keys" {return self.invoke_key(import,args);}
         if import.alias == "cache" {
             if self.memory.as_ref().unwrap().invalidated { return Err("cache invalidated".into()); }
@@ -971,7 +991,7 @@ pub(crate) fn run_prepared_with_session(
     policy: Option<&mut dyn TargetPolicy>,
     session: Option<&mut SessionMemory>,
 ) -> R<ReferenceRun> {
-    run_prepared_with_values(program,store,handles,ids,slots,slot_ids,max_calls,max_writes,constructor,policy,session,None,None)
+    run_prepared_with_values(program,store,handles,ids,slots,slot_ids,max_calls,max_writes,constructor,policy,session,None,None,RelationSlots::new())
 }
 pub(crate) fn run_prepared_with_values(
     program:&Program,store:&mut Store,handles:&[NodeId],ids:BTreeMap<NodeId,i64>,
@@ -980,6 +1000,7 @@ pub(crate) fn run_prepared_with_values(
     policy:Option<&mut dyn TargetPolicy>,session:Option<&mut SessionMemory>,
     values:Option<crate::value_domain::PreparedValues>,
     input_prefix:Option<Vec<NodeId>>,
+    relations:RelationSlots,
 )->R<ReferenceRun>{
     if values.is_some()&&(policy.is_some()||session.is_some()||constructor.as_ref().is_some_and(|c|c.scoped)){
         return Err("value binding requires ordinary root invocation".into());
@@ -1017,6 +1038,7 @@ pub(crate) fn run_prepared_with_values(
         constructor,
         ids,
         slots,
+        relations,
         query_index: None,
         calls: max_calls,
         writes: max_writes,
@@ -1049,6 +1071,16 @@ pub(crate) fn run_prepared_with_values(
         .filter(|((owner, _), _)| Some(*owner) != temporary)
         .map(|(_, field)| field)
         .collect();
+    for ((owner,predicate,target),slot) in effects.relations {
+        match (slot.initial,slot.current){
+            (None,true)=>{stage_plain_fact(&mut builder,owner,predicate,target);},
+            (Some(address),false)=>{
+                builder.remove_node(address.statement);
+                for binding in address.binders{builder.remove_node(binding);}
+            }
+            _=>{}
+        }
+    }
     let mut policy = effects.policy.take();
     match policy.as_mut() {
         Some(p) => stage_replacements(&mut builder, &fields, Some(&mut **p))?,

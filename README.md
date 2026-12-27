@@ -52,6 +52,8 @@ This is a research hypothesis, not a claim that graphs solve every software prob
 
 ## Try it
 
+[Portable CLI candidate archives and installation notes](docs/PORTABLE-PACKAGE.md).
+
 Install a current stable Rust toolchain. Native compilation also requires a platform linker.
 
 ```sh

@@ -1,0 +1,26 @@
+bapp 1
+class PrintedId
+class TicketScope
+class Technician
+class RepairState
+class TicketPriority
+class Ticket printed-id:PrintedId status:RepairState assignee:Technician priority:TicketPriority
+objects TicketScope ticket-scope
+objects Technician nobody junior senior
+objects RepairState pending assigned closed
+objects TicketPriority normal urgent
+collection tickets Ticket
+text-domain printed-ids PrintedId ticket-scope
+default Ticket priority normal
+op register register.bina PrintedId pending,nobody tickets:r tickets 0 result=1:registered,2:exists
+value-use register printed-ids 1 printed-id
+op assign assign-v2.bina PrintedId,Technician pending,assigned,nobody,urgent,junior tickets:w - 2 result=0:missing,1:assigned,2:unavailable
+value-use assign printed-ids 0 -
+op close close.bina PrintedId,Technician assigned,closed tickets:w - 1 result=0:missing,1:closed,2:unavailable
+value-use close printed-ids 0 -
+op status status.bina PrintedId pending,assigned,closed tickets:r - 0 result=0:missing,1:pending,2:assigned,3:closed
+value-use status printed-ids 0 -
+op count count.bina RepairState - tickets:r - 0 count
+op priority priority.bina PrintedId,TicketPriority pending tickets:w - 1 result=0:missing,1:updated,2:unavailable
+value-use priority printed-ids 0 -
+op count-priority count-priority.bina TicketPriority - tickets:r - 0 count

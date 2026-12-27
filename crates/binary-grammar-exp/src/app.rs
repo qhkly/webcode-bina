@@ -441,7 +441,8 @@ impl App {
                 }
             }
             if u.quota==0 {
-                if !u.fields.is_empty()||op.create.is_some()||op.writes>0||op.scopes.iter().any(|(_,w)|*w){
+                if !u.fields.is_empty()||op.create.is_some()
+                    ||(u.mode!=ValueUseMode::Exact&&(op.writes>0||op.scopes.iter().any(|(_,w)|*w))){
                     return Err("read-only value use must not write".into());
                 }
             }else{
@@ -460,7 +461,11 @@ impl App {
             if op.args.iter().any(|c|value_kinds.contains(c.as_str()))&&!self.value_uses.contains_key(label){
                 return Err("dynamic input requires explicit value use".into());
             }
-            if op.scopes.iter().any(|(root,w)|*w&&self.collections.get(root).and_then(|c|self.classes.get(&c.class)).is_some_and(|fields|fields.values().any(|t|value_kinds.contains(t.as_str())))){
+            // An exact lookup may edit other properties of the selected
+            // record. Its identity field remains read-only in the host.
+            let lookup_kind=self.value_uses.get(label).filter(|u|u.quota==0&&u.mode==ValueUseMode::Exact)
+                .and_then(|u|self.value_domains.get(&u.domain)).map(|d|d.kind.as_str());
+            if op.scopes.iter().any(|(root,w)|*w&&self.collections.get(root).and_then(|c|self.classes.get(&c.class)).is_some_and(|fields|fields.values().any(|t|value_kinds.contains(t.as_str())&&lookup_kind!=Some(t.as_str())))){
                 return Err("value identity fields cannot be granted ordinary writes".into());
             }
             if op.create.as_ref().and_then(|r|self.collections.get(r)).and_then(|c|self.classes.get(&c.class)).is_some_and(|fields|fields.values().any(|t|value_kinds.contains(t.as_str())))&&!self.value_uses.contains_key(label){

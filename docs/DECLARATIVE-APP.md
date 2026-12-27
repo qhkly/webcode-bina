@@ -243,6 +243,9 @@ Existing key/text-domain layouts and existing operations' value bindings
 must remain unchanged. Exact-value uses may coexist with an additive ordinary
 field upgrade. Static shared defaults also apply to constructors that bind
 dynamic identities; dynamic identity fields themselves remain explicit.
+An exact lookup with zero new-value quota may update ordinary properties
+under the existing writable collection scope. The dynamic identity slot
+remains read-only, including when another valid identity is supplied.
 Slice/sequence/readback-specific value-use modes are not covered.
 
 ### Dispatch against the persisted declaration

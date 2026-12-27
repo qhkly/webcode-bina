@@ -912,10 +912,15 @@ pub(crate) fn run_typed_collection_with_values(
             for &field in &fields {
                 let (view, _) = reader.property(vocabulary, owner, field)?;
                 include(view.value)?;
+                // Exact value lookups never confer authority to replace the
+                // record identity; normal typed fields retain their scope.
+                let immutable_identity=if let Some(v)=&values{
+                    v.kind()==reader.required(field,vocabulary.value_type)?.value
+                }else{false};
                 grants.push(FieldGrant {
                     owner,
                     field,
-                    writable: grant.writable,
+                    writable: grant.writable&&!immutable_identity,
                 });
             }
         }

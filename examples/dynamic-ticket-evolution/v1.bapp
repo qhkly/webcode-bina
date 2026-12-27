@@ -11,3 +11,7 @@ op register register.bina PrintedId pending tickets:r tickets 0 result=1:registe
 value-use register printed-ids 1 printed-id
 op status status.bina PrintedId pending,assigned tickets:r - 0 result=0:missing,1:pending,2:assigned
 value-use status printed-ids 0 -
+op assign assign.bina PrintedId assigned tickets:w - 1 result=0:missing,1:assigned
+value-use assign printed-ids 0 -
+op immutable-id immutable-id.bina PrintedId,PrintedId pending tickets:w - 2 result
+value-use immutable-id printed-ids 0 -

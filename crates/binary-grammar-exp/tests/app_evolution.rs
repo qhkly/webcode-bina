@@ -1408,7 +1408,7 @@ fn current_declaration_dispatch_is_exact_and_never_probes_business_operations(){
 fn exact_dynamic_identity_apps_evolve_with_existing_graph_and_constructor(){
     let f=Fixture::new();
     let fixtures=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/dynamic-ticket-evolution");
-    for name in ["v1.bapp","v2.bapp","register.bina","status.bina","get-priority.bina"]{
+    for name in ["v1.bapp","v2.bapp","register.bina","status.bina","get-priority.bina","assign.bina","immutable-id.bina"]{
         fs::copy(fixtures.join(name),f.0.join(name)).unwrap();
     }
     let old="text:5449434b45542d39373432";
@@ -1419,6 +1419,8 @@ fn exact_dynamic_identity_apps_evolve_with_existing_graph_and_constructor(){
         f.expect(&["app","v1.bapp","text-store","register",value],r#"{"result":"registered"}"#);
         f.expect(&["app","v1.bapp","text-store","register",value],r#"{"result":"exists"}"#);
     }
+    f.expect(&["app","v1.bapp","text-store","assign",old],r#"{"result":"assigned"}"#);
+    f.expect(&["app","v1.bapp","text-store","status",old],r#"{"result":"assigned"}"#);
     let snapshot=||{
         let s=Store::open(f.0.join("text-store")).unwrap();
         let ids=|name|s.symbols().resolve(name).unwrap();
@@ -1444,12 +1446,22 @@ fn exact_dynamic_identity_apps_evolve_with_existing_graph_and_constructor(){
     assert_eq!(snapshot(),prior);
     for value in [old,other]{
         f.expect(&["app","v2.bapp","text-store","register",value],r#"{"result":"exists"}"#);
-        f.expect(&["app","v2.bapp","text-store","status",value],r#"{"result":"pending"}"#);
+        let expected=if value==old{r#"{"result":"assigned"}"#}else{r#"{"result":"pending"}"#};
+        f.expect(&["app","v2.bapp","text-store","status",value],expected);
         f.expect(&["app","v2.bapp","text-store","get-priority",value],r#"{"result":"normal"}"#);
     }
     f.expect(&["app","v2.bapp","text-store","register",fresh],r#"{"result":"registered"}"#);
     f.expect(&["app","v2.bapp","text-store","get-priority",fresh],r#"{"result":"normal"}"#);
     f.expect(&["app-evolve","v1.bapp","v2.bapp","text-store","--shared-defaults"],r#"{"result":"already-evolved"}"#);
+    f.expect(&["app","v2.bapp","text-store","assign",fresh],r#"{"result":"assigned"}"#);
+    f.expect(&["app","v2.bapp","text-store","status",fresh],r#"{"result":"assigned"}"#);
+    let before_attack=fs::read(&wal).unwrap();
+    let denied=f.run(&["app","v2.bapp","text-store","immutable-id",old,other]);
+    assert!(!denied.status.success(),"identity replacement unexpectedly succeeded");
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("reference slot is read-only"),"{}",String::from_utf8_lossy(&denied.stderr));
+    assert_eq!(fs::read(&wal).unwrap(),before_attack);
+    f.expect(&["app","v2.bapp","text-store","status",old],r#"{"result":"assigned"}"#);
+    f.expect(&["app","v2.bapp","text-store","status",other],r#"{"result":"pending"}"#);
     let after=snapshot();
     assert_eq!(after.0.len(),3);
     assert_eq!(after.1.len(),3);

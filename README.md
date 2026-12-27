@@ -53,7 +53,7 @@ This is a research hypothesis, not a claim that graphs solve every software prob
 ## Try it
 
 [Bina SDK candidate archives and installation notes](docs/PORTABLE-PACKAGE.md)
-for Linux x64 / ARM64, macOS ARM64, and Windows x64.
+for Linux x64 / ARM64, macOS Intel x64 / Apple silicon ARM64, and Windows x64.
 
 Install a current stable Rust toolchain. Native compilation also requires a platform linker.
 

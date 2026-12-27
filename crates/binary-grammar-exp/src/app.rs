@@ -73,11 +73,26 @@ struct ArtifactIdentity{receipt_anchor:NodeId,key:String,dependency_hash:Vec<u8>
 #[derive(Debug,PartialEq,Eq)]
 struct ValueDomainDecl{kind:String,scope:String,encoding:ValueEncoding}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum ValueUseMode{Exact,Slice,Read,Sequence,Query}
+enum ValueUseMode{Exact,Slice,Read,Sequence,Query,ExactRead}
 #[derive(Debug,PartialEq,Eq)]
 struct SequenceDecl{ordered_fields:Vec<String>,extent_field:String,extents:Vec<String>}
 #[derive(Debug,PartialEq,Eq)]
 struct ValueUseDecl{domain:String,quota:usize,fields:BTreeSet<String>,mode:ValueUseMode,sequence:Option<SequenceDecl>}
+// An explicit read-only exact grant and a readback grant may compose for
+// the same domain. Other duplicates remain invalid; old grants are unchanged.
+fn put_value_binding(uses:&mut BTreeMap<String,ValueUseDecl>,operation:String,next:ValueUseDecl)->R<()>{
+    if let Some(previous)=uses.get_mut(&operation){
+        if !matches!((previous.mode,next.mode),(ValueUseMode::Exact,ValueUseMode::Read)|(ValueUseMode::Read,ValueUseMode::Exact))
+            || previous.domain!=next.domain || previous.quota!=0 || next.quota!=0
+            || !previous.fields.is_empty() || !next.fields.is_empty(){
+            return Err("duplicate or incompatible value declaration".into());
+        }
+        previous.mode=ValueUseMode::ExactRead;
+        Ok(())
+    }else{
+        put(uses,operation,next)
+    }
+}
 fn value_members(root:&str)->String{format!("bval-members-{root}")}
 #[derive(Debug)]
 pub struct App {
@@ -219,9 +234,9 @@ impl App {
                         let listed=list(targets)?;
                         let fields=listed.iter().cloned().collect::<BTreeSet<_>>();
                         if fields.len()!=listed.len()||quota>4{return Err("invalid value quota or duplicate field".into());}
-                        put(&mut app.value_uses,name(operation)?,ValueUseDecl{domain:name(domain)?,quota,fields,mode:if *mode=="slice-use"{ValueUseMode::Slice}else{ValueUseMode::Exact},sequence:None})
+                        put_value_binding(&mut app.value_uses,name(operation)?,ValueUseDecl{domain:name(domain)?,quota,fields,mode:if *mode=="slice-use"{ValueUseMode::Slice}else{ValueUseMode::Exact},sequence:None})
                     },
-                    ["value-read",operation,domain] => put(&mut app.value_uses,name(operation)?,ValueUseDecl{domain:name(domain)?,quota:0,fields:BTreeSet::new(),mode:ValueUseMode::Read,sequence:None}),
+                    ["value-read",operation,domain] => put_value_binding(&mut app.value_uses,name(operation)?,ValueUseDecl{domain:name(domain)?,quota:0,fields:BTreeSet::new(),mode:ValueUseMode::Read,sequence:None}),
                     ["value-query",operation,domain] => put(&mut app.value_uses,name(operation)?,ValueUseDecl{domain:name(domain)?,quota:0,fields:BTreeSet::new(),mode:ValueUseMode::Query,sequence:None}),
                     ["sequence-use",operation,domain,ordered,extent_field,extents] => {
                         let ordered_fields=list(ordered)?;
@@ -439,6 +454,7 @@ impl App {
             let dynamic=op.args.iter().filter(|c|value_kinds.contains(c.as_str())).collect::<Vec<_>>();
             let valid_mode=match u.mode{
                 ValueUseMode::Exact=>!dynamic.is_empty()&&dynamic.len()<=4,
+                ValueUseMode::ExactRead=>!dynamic.is_empty()&&dynamic.len()<=4&&domain.encoding==ValueEncoding::Text&&u.quota==0&&self.interface.is_none(),
                 ValueUseMode::Slice|ValueUseMode::Sequence=>dynamic.len()==1&&domain.encoding==ValueEncoding::Text,
                 ValueUseMode::Read=>dynamic.is_empty()&&domain.encoding==ValueEncoding::Text&&u.quota==0,
                 ValueUseMode::Query=>dynamic.len()==1&&domain.encoding==ValueEncoding::Text&&u.quota==0,
@@ -750,7 +766,7 @@ impl App {
             result.value
         } else if let Some(u)=use_values {
             let binding=ValueBinding{grant:self.resolve_value_grant(store,u)?,encoding:domain.ok_or("missing value domain")?.encoding,
-                inputs:key_inputs,slice_input,readback:matches!(u.mode,ValueUseMode::Read|ValueUseMode::Query),
+                inputs:key_inputs,slice_input,readback:matches!(u.mode,ValueUseMode::Read|ValueUseMode::Query|ValueUseMode::ExactRead),
                 sequence:u.sequence.as_ref().map(|s|->R<SequenceBinding>{Ok(SequenceBinding{
                     ordered_fields:s.ordered_fields.iter().map(|f|Self::id(store,f)).collect::<R<_>>()?,
                     extent_field:Self::id(store,&s.extent_field)?,

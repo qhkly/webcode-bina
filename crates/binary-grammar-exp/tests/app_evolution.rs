@@ -1833,3 +1833,203 @@ fn named_evolution_new_seed_and_required_field_have_distinct_initialization() {
         f.expect(&args,r#"{"result":"already-evolved"}"#);
     }
 }
+
+const EXACT_READ_DEVICE: &str = r#"bapp 1
+class TextValue
+class DomainScope
+class DeviceGroup
+class Device serial:TextValue measurement:TextValue device-group:DeviceGroup
+objects DomainScope public-scope private-scope
+objects DeviceGroup public-group private-group
+collection devices Device
+collection private-devices Device
+text-domain public-values TextValue public-scope
+text-domain private-values TextValue private-scope
+op register register-device.bina TextValue,TextValue public-group devices:r devices 0 created
+value-use register public-values 2 serial,measurement
+op register-private register-device.bina TextValue,TextValue private-group private-devices:r private-devices 0 created
+value-use register-private private-values 2 serial,measurement
+op read read-device.bina TextValue,TextValue - devices:r - 0 matched
+value-use read public-values 0 -
+value-read read public-values
+op read-reverse read-device.bina TextValue,TextValue - devices:r - 0 matched
+value-read read-reverse public-values
+value-use read-reverse public-values 0 -
+op read-one read-one-device.bina TextValue - devices:r - 0 length
+value-use read-one public-values 0 -
+value-read read-one public-values
+op wrong-domain wrong-domain-device.bina TextValue private-group private-devices:r - 0 matched
+value-use wrong-domain public-values 0 -
+value-read wrong-domain public-values
+op wrong-type wrong-type-device.bina TextValue public-group devices:r - 0 matched
+value-use wrong-type public-values 0 -
+value-read wrong-type public-values
+op unreachable wrong-domain-device.bina TextValue private-group devices:r - 0 matched
+value-use unreachable public-values 0 -
+value-read unreachable public-values
+op ungranted ungranted-device.bina TextValue - devices:r - 0 matched
+value-use ungranted public-values 0 -
+value-read ungranted public-values
+op cannot-intern intern-device.bina TextValue - devices:r - 0 matched
+value-use cannot-intern public-values 0 -
+value-read cannot-intern public-values
+op legacy-query ungranted-device.bina TextValue - devices:r - 0 matched
+value-query legacy-query public-values
+op legacy-exact read-device.bina TextValue,TextValue - devices:r - 0 matched
+value-use legacy-exact public-values 0 -
+"#;
+
+fn exact_read_device_sources(f: &Fixture) {
+    fs::write(f.0.join("device.bapp"),EXACT_READ_DEVICE).unwrap();
+    for (name,source) in [
+        ("register-device.bina",r#"import keys.input(index:Int)->Bytes;
+import keys.intern(value:Bytes)->Ref;
+import refs.input(index:Int)->Ref;
+import refs.create(f1:Bytes,v1:Ref,f2:Bytes,v2:Ref,f3:Bytes,v3:Ref)->Ref;
+fn main()->Int {let device:Ref=refs.create("serial",keys.intern(keys.input(1)),"measurement",keys.intern(keys.input(2)),"device-group",refs.input(1));1}"#),
+        ("read-device.bina",r#"import keys.input(index:Int)->Bytes;
+import keys.exists(value:Bytes)->Bool;
+import keys.lookup(value:Bytes)->Ref;
+import keys.bytes(value:Ref)->Bytes;
+import refs.named(name:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.find(field:Ref,value:Ref)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+fn main()->Int {
+    let serial:Bytes=keys.input(1);
+    if !keys.exists(serial){0}else{
+        let identity:Ref=keys.lookup(serial);
+        let field:Ref=refs.named("serial");
+        let count:Int=refs.count(field,identity);
+        if count!=1 {0}else{
+            let device:Ref=refs.find(field,identity);
+            if keys.bytes(refs.get(device,"measurement"))==keys.input(2) {1}else{2}
+        }
+    }
+}"#),
+        ("wrong-domain-device.bina",r#"import refs.named(name:Bytes)->Ref;
+import refs.find(field:Ref,value:Ref)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import keys.bytes(value:Ref)->Bytes;
+fn main()->Int {byte_len(keys.bytes(refs.get(refs.find(refs.named("device-group"),refs.named("private-group")),"measurement")))}"#),
+        ("wrong-type-device.bina",r#"import refs.named(name:Bytes)->Ref;
+import keys.bytes(value:Ref)->Bytes;
+fn main()->Int {byte_len(keys.bytes(refs.named("public-group")))}"#),
+        ("ungranted-device.bina",r#"import keys.exists(value:Bytes)->Bool;
+fn main()->Int {if keys.exists("000007"){1}else{0}}"#),
+        ("intern-device.bina",r#"import keys.input(index:Int)->Bytes;
+import keys.intern(value:Bytes)->Ref;
+fn main()->Int {let value:Ref=keys.intern(keys.input(1));1}"#),
+    ]{fs::write(f.0.join(name),source).unwrap();}
+    let single=fs::read_to_string(f.0.join("read-device.bina")).unwrap().replace(
+        "if keys.bytes(refs.get(device,\"measurement\"))==keys.input(2) {1}else{2}",
+        "byte_len(keys.bytes(refs.get(device,\"measurement\")))");
+    fs::write(f.0.join("read-one-device.bina"),single).unwrap();
+}
+
+#[test]
+fn exact_read_value_relation_locates_and_reads_full_device_endpoint() {
+    let f=Fixture::new();
+    exact_read_device_sources(&f);
+    let path=f.0.join("device-store");
+    fs::create_dir(&path).unwrap();
+    f.expect(&["app","device.bapp","device-store","init"],r#"{"result":"initialized"}"#);
+    let serial="设备-".to_owned()+&"s 空格".repeat(45);
+    let serial2=serial.clone()+"乙";
+    let measurement="测量-".to_owned()+&"完整读数".repeat(27);
+    let wrong=measurement.clone()+"!";
+    assert!(serial.len()>256 && measurement.len()>256);
+    for id in [&serial,&serial2]{
+        f.expect(&["app-current","device-store","register","--raw-text","device.bapp","--",id,&measurement],r#"{"created":1}"#);
+    }
+    f.expect(&["app-current","device-store","register","--raw-text","device.bapp","--","numeric-text","000007"],r#"{"created":1}"#);
+    f.expect(&["app-current","device-store","register-private","--raw-text","device.bapp","--",&serial,"private measurement"],r#"{"created":1}"#);
+    let snapshot=||[fs::read(path.join("kernel.bin")).unwrap(),fs::read(path.join("wal/current.log")).unwrap()];
+    let before=snapshot();
+    for op in ["read","read-reverse"]{
+        f.expect(&["app-current","device-store",op,"--raw-text","device.bapp","--",&serial,&measurement],r#"{"matched":1}"#);
+        f.expect(&["app-current","device-store",op,"--raw-text","device.bapp","--",&serial2,&measurement],r#"{"matched":1}"#);
+        f.expect(&["app-current","device-store",op,"--raw-text","device.bapp","--",&serial,&wrong],r#"{"matched":2}"#);
+        f.expect(&["app-current","device-store",op,"--raw-text","device.bapp","--","unknown",&measurement],r#"{"matched":0}"#);
+        f.expect(&["app-current","device-store",op,"--raw-text","device.bapp","--","numeric-text","000007"],r#"{"matched":1}"#);
+        f.expect(&["app-current","device-store",op,"--raw-text","device.bapp","--","numeric-text","7"],r#"{"matched":2}"#);
+    }
+    // The measurement is not an invocation input; it is actually read by
+    // following a granted relation from the exactly located device.
+    f.expect(&["app-current","device-store","read-one","--raw-text","device.bapp","--",&serial],
+        &format!(r#"{{"length":{}}}"#,measurement.len()));
+    f.expect(&["app-current","device-store","read-one","--raw-text","device.bapp","--","numeric-text"],r#"{"length":6}"#);
+    for op in ["wrong-domain","wrong-type","unreachable","ungranted","cannot-intern","legacy-query"]{
+        let result=f.run(&["app-current","device-store",op,"--raw-text","device.bapp","--","numeric-text"]);
+        assert!(!result.status.success(),"{op} unexpectedly accepted");
+        let message=String::from_utf8_lossy(&result.stderr);
+        eprintln!("{op}: {message}");
+        if matches!(op,"wrong-domain"|"wrong-type"){assert!(message.contains("value not in granted domain"),"{message}");}
+        if op=="ungranted"{assert!(message.contains("key not granted as an input"),"{message}");}
+        assert_eq!(snapshot(),before);
+    }
+    f.reject(&["app-current","device-store","legacy-exact","--raw-text","device.bapp","--",&serial,&measurement]);
+    assert_eq!(snapshot(),before);
+    // Shared values do not merge distinct real device identities. The read
+    // contract refuses ambiguity rather than selecting an arbitrary record.
+    {
+        let s=Store::open(&path).unwrap();
+        let root=s.symbols().resolve("devices").unwrap();
+        assert_eq!(s.graph().out_degree(root),3);
+    }
+    f.expect(&["app-current","device-store","register","--raw-text","device.bapp","--",&serial,"other reading"],r#"{"created":1}"#);
+    let duplicate=snapshot();
+    f.expect(&["app-current","device-store","read","--raw-text","device.bapp","--",&serial,&measurement],r#"{"matched":0}"#);
+    assert_eq!(snapshot(),duplicate);
+}
+
+#[test]
+fn exact_read_value_relation_composition_is_explicit_same_domain_and_read_only() {
+    let f=Fixture::new();
+    exact_read_device_sources(&f);
+    for (i,bad) in [
+        EXACT_READ_DEVICE.replace("value-read read public-values","value-read read private-values"),
+        EXACT_READ_DEVICE.replace("value-use read public-values 0 -","value-use read public-values 1 serial"),
+        EXACT_READ_DEVICE.replace("op read read-device.bina TextValue,TextValue - devices:r - 0 matched","op read read-device.bina TextValue,TextValue - devices:w - 1 matched"),
+        EXACT_READ_DEVICE.replace("value-read read public-values","value-read read public-values\nvalue-read read public-values"),
+        EXACT_READ_DEVICE.replace("value-use read public-values 0 -","slice-use read public-values 0 -"),
+        EXACT_READ_DEVICE.replace("text-domain public-values","value-domain public-values").replace("text-domain private-values","value-domain private-values"),
+    ].into_iter().enumerate(){
+        let file=format!("device-invalid-{i}.bapp");
+        let dir=format!("device-invalid-{i}");
+        fs::write(f.0.join(&file),bad).unwrap();
+        fs::create_dir(f.0.join(&dir)).unwrap();
+        f.reject(&["app",&file,&dir,"init"]);
+        assert!(!f.0.join(dir).join("kernel.bin").exists());
+    }
+}
+
+#[test]
+fn exact_read_value_relation_evolution_preserves_bindings_and_live_identities() {
+    let f=Fixture::new();
+    exact_read_device_sources(&f);
+    // Only existing exact and combined modes are allowed for additive
+    // declaration evolution; this fixture intentionally excludes old query.
+    let old=EXACT_READ_DEVICE.replace("op legacy-query ungranted-device.bina TextValue - devices:r - 0 matched\nvalue-query legacy-query public-values\n","");
+    fs::write(f.0.join("device-evo-old.bapp"),&old).unwrap();
+    let path=f.0.join("device-evo-store");
+    fs::create_dir(&path).unwrap();
+    f.expect(&["app","device-evo-old.bapp","device-evo-store","init"],r#"{"result":"initialized"}"#);
+    let serial="设备".repeat(70);
+    let reading="完整值".repeat(45);
+    f.expect(&["app-current","device-evo-store","register","--raw-text","device-evo-old.bapp","--",&serial,&reading],r#"{"created":1}"#);
+    let ids={let s=Store::open(&path).unwrap();(s.graph().outgoing(s.symbols().resolve("devices").unwrap()),s.graph().outgoing(s.symbols().resolve("bval-members-public-values").unwrap()))};
+    let new=old.replace("objects DeviceGroup public-group private-group","objects DeviceGroup public-group private-group new-group");
+    fs::write(f.0.join("device-evo-new.bapp"),&new).unwrap();
+    fs::write(f.0.join("device-evo-widen.bapp"),new.replace("value-use legacy-exact public-values 0 -","value-use legacy-exact public-values 0 -\nvalue-read legacy-exact public-values")).unwrap();
+    let before=fs::read(path.join("wal/current.log")).unwrap();
+    f.reject(&["app-evolve","device-evo-old.bapp","device-evo-widen.bapp","device-evo-store"]);
+    assert_eq!(fs::read(path.join("wal/current.log")).unwrap(),before);
+    f.expect(&["app-evolve","device-evo-old.bapp","device-evo-new.bapp","device-evo-store"],r#"{"result":"evolved"}"#);
+    f.expect(&["app-current","device-evo-store","read","--raw-text","device-evo-new.bapp","--",&serial,&reading],r#"{"matched":1}"#);
+    {let s=Store::open(&path).unwrap();
+        assert_eq!(s.graph().outgoing(s.symbols().resolve("devices").unwrap()),ids.0);
+        assert_eq!(s.graph().outgoing(s.symbols().resolve("bval-members-public-values").unwrap()),ids.1);
+    }
+    f.expect(&["app-evolve","device-evo-old.bapp","device-evo-new.bapp","device-evo-store"],r#"{"result":"already-evolved"}"#);
+}

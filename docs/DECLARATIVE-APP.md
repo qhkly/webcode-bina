@@ -260,6 +260,28 @@ budget and nonempty non-NUL UTF-8 contract still apply; this removes the fixed
 15-byte identifier limit, not the need for resource limits. Explicit slice and
 segmented sequence operations retain their 15-byte chunk contract.
 
+### Exact lookup and authorized value readback together
+
+For a local read-only text-domain operation, compose the existing records
+`value-use operation domain 0 -` and `value-read operation domain`.
+Both must name the same domain; their order does not matter. This explicitly
+grants the ordinary (one to four) exact inputs and their lookup, plus
+`keys.bytes(Ref)->Bytes` of already visible references within that domain.
+For example, locate a device by its exact serial relation and read its
+measurement value via a granted field in the same operation. The measurement
+need not be an input. The complete text value uses the existing exact value
+limit, not the 256-byte slice-input limit. The guest need not scan records
+or split the value into fixed chunks. Unknown or ambiguous object lookups
+remain subject to the ordinary relation query rules.
+
+No ordinary writes, interning, constructors, slice operations, remote
+interface, other domain, or invisible reference become authorized. Existing
+standalone `value-use`, `value-read`, and `value-query` grants retain their
+previous behavior. A combined binding can survive additive schema evolution
+only unchanged; adding readback to a previously exact-only operation is not
+silently granted by evolution. This is exact text, not a new scalar numeric
+storage representation.
+
 ### Additive evolution with exact dynamic identities
 
 Existing key/text-domain layouts and existing operations' value bindings

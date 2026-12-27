@@ -13,7 +13,7 @@ fn plain_local(app: &App) -> bool {
         && app.interface_versions.is_empty()
         && app.interface_command.is_none()
         && app.artifacts.is_empty()
-        && app.value_uses.values().all(|usage|usage.mode==ValueUseMode::Exact)
+        && app.value_uses.values().all(|usage|matches!(usage.mode,ValueUseMode::Exact|ValueUseMode::ExactRead))
 }
 
 fn output_compatible(old: &Output, new: &Output) -> bool {

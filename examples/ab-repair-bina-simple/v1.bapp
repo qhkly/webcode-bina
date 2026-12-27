@@ -1,0 +1,14 @@
+bapp 1
+class PrintedId
+class Technician
+class RepairState
+class Ticket printed-id:PrintedId status:RepairState assignee:Technician
+objects PrintedId r1 r2 r3 r4 r5 r6
+objects Technician nobody junior senior
+objects RepairState pending assigned closed
+collection tickets Ticket
+op register register.bina PrintedId pending,nobody tickets:r tickets 0 result=1:registered,2:exists
+op assign assign.bina PrintedId,Technician pending,assigned,nobody tickets:w - 2 result=0:missing,1:assigned,2:unavailable
+op close close.bina PrintedId,Technician assigned,closed tickets:w - 1 result=0:missing,1:closed,2:unavailable
+op status status.bina PrintedId pending,assigned,closed tickets:r - 0 result=0:missing,1:pending,2:assigned,3:closed
+op count count.bina RepairState - tickets:r - 0 count

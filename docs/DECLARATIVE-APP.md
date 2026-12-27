@@ -79,6 +79,9 @@ op count count.bina Shelf - library:r - 0 count
   but resolve to one canonical object identity, including in point operations.
   This does not duplicate field access, write budgets, or durable identities;
   business rules must reject duplicate requests if they are invalid.
+  During additive evolution, an appended constant may name an existing object
+  of an existing argument type. It was already admissible as that argument;
+  the operation signature, scopes, and budgets remain unchanged.
   A collection may also contain members of a class without fields.
   Such membership does not grant any property slot, and does not change
   the constructor's existing field requirement. SCOPES is a comma-separated

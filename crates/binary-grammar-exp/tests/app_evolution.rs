@@ -1354,3 +1354,29 @@ fn main()->Int {if refs.set(refs.input(1),"held-by",refs.input(3)) && refs.get(r
     assert_eq!(output.lines().filter(|l|*l==r#"{"matches":1}"#).count(),2);
     assert_eq!(output.lines().filter(|l|*l==r#"{"count":3}"#).count(),2);
 }
+
+#[test]
+fn evolution_can_name_an_existing_admissible_input_identity() {
+    let f=Fixture::new();
+    let original=upgraded();
+    let new=original.replace("Device,Borrower unheld,normal","Device,Borrower unheld,normal,alice");
+    assert_ne!(new,original);
+    fs::write(f.0.join("allow.bapp"),&new).unwrap();
+    let source=fs::read_to_string(f.0.join("borrow-new.bina")).unwrap();
+    let source=source.replace("let device:Ref=refs.input(1);",r#"let device:Ref=refs.input(1); let same:Bool=assert(refs.input(5)==refs.named("alice"),"constant identity mismatch");"#);
+    fs::write(f.0.join("borrow-new.bina"),source).unwrap();
+    // An old object of an unrelated type is not justified by the
+    // original operation's accepted argument types.
+    let denied=new.replace("unheld,normal,alice","unheld,normal,alice,staff");
+    fs::write(f.0.join("deny.bapp"),denied).unwrap();
+    let before=fs::read(f.wal()).unwrap();
+    let denied=f.run(&["app-evolve","old.bapp","deny.bapp","store"]);
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("existing operation signature"));
+    assert_eq!(fs::read(f.wal()).unwrap(),before);
+    f.expect(&["app-evolve","old.bapp","allow.bapp","store"],r#"{"result":"evolved"}"#);
+    f.expect(&["app","allow.bapp","store","held","camera","alice"],r#"{"held":1}"#);
+    // The new constant and caller-supplied borrower deliberately alias.
+    f.expect(&["app","allow.bapp","store","borrow","projector","alice"],r#"{"result":"borrowed"}"#);
+    f.expect(&["app","allow.bapp","store","held","projector","alice"],r#"{"held":1}"#);
+}

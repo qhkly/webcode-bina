@@ -133,9 +133,12 @@ fn plan(old: &App, new: &App, shared_defaults:bool) -> R<Vec<Addition>> {
             || operation.writes != next.writes
             || !output_compatible(&operation.output, &next.output)
             || !next.constants.starts_with(&operation.constants)
+            // An existing object of an existing argument type was already
+            // admissible for this operation; binding it as a constant adds
+            // no new kind of access. Other old identities remain excluded.
             || next.constants[operation.constants.len()..]
                 .iter()
-                .any(|c| old.objects.contains_key(c))
+                .any(|c| old.objects.get(c).is_some_and(|object|!operation.args.contains(&object.class)))
         {
             return Err("existing operation signature, scope, or budget changed".into());
         }

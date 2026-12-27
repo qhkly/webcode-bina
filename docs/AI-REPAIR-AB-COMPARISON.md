@@ -1,5 +1,7 @@
 # Independent AI implementation comparison: repair tickets — 2026-12-27
 
+Follow-up: [actual SQLAlchemy ORM/DAO/Service third arm](AI-REPAIR-ORM-COMPARISON.md) distinguishes the raw SQL lower bound from a layered application.
+
 ## Method
 
 Two fresh, independent inherited-model agents worked sequentially (Bina first,

@@ -62,3 +62,17 @@ collection depots Depot home remote
 Mac ARM64、Rust 1.95.0；只用本地离线 Cargo 缓存的独立克隆，1 个编译任务，未改原候选或 main。最终五项 `app_evolution`（先 4/4、后新子图单测 1/1）；相关 `app_concurrency`、`local_data_service`、`typed_reference_io`、`graph_effects` 共 49 通过、1 原有辅助用例忽略；存储 lib、`final_state`、`writer_gate_lifecycle`、`lifetime` 15 通过。**合计 69 项通过，0 失败，1 原有 helper 忽略。** 无真实生产数据、无跨平台/实体断电认证。
 
 复验：`cargo test -p binary-grammar-exp --test app_evolution --offline --locked -j 1 -- --test-threads=1`。实际本地日志位于该独立工作树 `target/schema-evolution-run.log`、`target/schema-new-subgraph.log`、`target/schema-old-regression.log`、`target/schema-storage-regression.log`；初次失败保留 `target/schema-evolution-initial.log`。
+
+## 规模补验（同一 Debug CLI，单次样本）
+
+使用相同三版声明，把设备种子/设备集合扩展到 100 和 500 个；创建独立临时 Store，测各次 CLI 的墙钟时间。每次操作进程重开，临时目录由测试驱动清理。两轮数据并非用户真实记录。
+
+| 设备数 | V1 初始化 | V2 升级 | V3 升级 | V3 WAL 增量 | 重试 |
+|---:|---:|---:|---:|---:|---:|
+| 100 | 42.44 ms | 35.42 ms | 41.21 ms | 23,734 bytes | 18.31 ms |
+| 500 | 200.14 ms | 282.51 ms | 308.22 ms | 106,134 bytes | 72.36 ms |
+
+100 个设备验证完整业务：保留原借用和损坏状态、抽查四台默认地点、地点区域正确、旧 WAL 原字节保留且仅追加、重试无新增字节。500 个设备初始化成功，但原 V1 借用操作先失败（`property query edge budget`），所以单独重新验证结构升级；V2/V3 和重试通过，原 WAL 字节前缀保持。**500 不是端到端业务验收成功。**
+
+明确瓶颈在既有属性查询，不在此次新关系 WAL 提交：`typed_reference_io.rs` 的 Reader 按实际入边/出边扣减预算，并在 558–597 附近启动时遍历集合成员；`app.rs` 700/711/723 传入 16,384 边、4,096 调用的固定预算。先验证选择性投影，避免请求一个对象却提前读取全部成员，而非简单增加预算。尚未动此代码，也未测 SQL 同规模吞吐。
+

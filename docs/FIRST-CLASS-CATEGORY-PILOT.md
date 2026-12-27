@@ -1,4 +1,4 @@
-# First-class category pilot — red contract, not implemented
+# First-class category pilot — bounded candidate
 
 A category is an ordinary named identity with attached conditions, not a class
 whose instances or members are copied. This is an additive application
@@ -9,13 +9,13 @@ experiment, not a new rule engine.
   creation grant, write budget and atomic builder. Generic Bina code resolves
   runtime predicate=target text arguments to granted Refs; only the actual name
   is interned. A class name is never hardcoded in the operator.
-- Proposed guest imports: refs.define_category(category, predicate, target, ...)
+- Guest imports: refs.define_category(category, predicate, target, ...)
   attaches a bounded nonempty conjunction to the newly created ordinary Ref in
   the same transaction. The data shape is independent of the number of terms:
   category -> role-condition binding -> condition descriptor, then predicate
   and target role bindings; no MARKER_STATEMENT or materialized group members.
   Use binary-pattern bind/decode_binding; no extra index/database.
-- Proposed refs.category_matches(category, subject) accepts an ordinary identity;
+- refs.category_matches(category, subject) accepts an ordinary identity;
   it checks all terms against the invocation's authoritative typed field view
   (including logical defaults) or standalone relation view at the same revision.
   Conditions are descriptors, not facts about any existing subject. A definition
@@ -32,7 +32,7 @@ experiment, not a new rule engine.
   actual language/runtime gap. Do not bypass it with a separate command.
 - No recursive rules, OR/NOT, inheritance, auto-membership facts or arbitrary
   execution. Existing specialized point/artifact/cache/native modes remain
-  separate until independently justified. This file is a proposed contract.
+  separate until independently justified. This is the deliberately bounded pilot contract.
 
 Composition constraints:
 - Keep existing text input/encoding limits (fixture uses at most three text
@@ -56,7 +56,7 @@ Composition constraints:
   match import takes the ordinary Ref identity. The test independently
   decodes its stored conditions by graph ID after every mutation/reopen.
 
-Candidate implementation (source-only until the integration gate releases):
+Candidate implementation:
 the shared typed collection runner now accepts explicit standalone predicates
 alongside the existing exact ValueBinding/CreateGrant. It prepares condition
 contracts from the granted schema independently of live matches, decodes only
@@ -68,5 +68,16 @@ revalidates every term against current grants and reads existing Slot.current
 or RelationSlot.current; no cached result grants new authority. The red
 fixture also rejects an existing-object redefinition, inadequate term write
 budget, and reading a stored standalone condition from an operation that did
-not explicitly receive its predicate. The actual source still needs its first
-Rust compilation and red-to-green runtime verification.
+not explicitly receive its predicate. The corresponding Rust fixture exercises the same shared runtime.
+
+Local verified evidence:
+- Integrated baseline (functional parent 2a0192e) accepted ordinary named
+  objects and standalone relationship updates; combined app-evolve failed at
+  the old composition guard without modifying the WAL.
+- Implementation 52d563a: warmed offline single-job Rust build succeeded;
+  first_class_category passed 2/2 at normal stack and again with 1 MiB
+  stack. Existing dynamic-name application CLI passed 72/72.
+- Candidate Bina binary SHA-256:
+  e491c21be82493d76b2602428293086e808d272f1b1d3af0c16e3a82fffd0637.
+  Broader targeted Rust regression is pending the shared-machine resource
+  gate; this is not a claim of full release readiness.

@@ -1,0 +1,24 @@
+bapp 1
+class PrintedId
+class TechnicianGrade
+class Technician grade:TechnicianGrade
+class RepairState
+class TicketPriority
+class Ticket printed-id:PrintedId status:RepairState assignee:Technician priority:TicketPriority
+objects PrintedId r1 r2 r3 r4 r5 r6
+objects TechnicianGrade unassigned-grade junior-grade senior-grade
+object Technician nobody grade=unassigned-grade
+object Technician junior grade=junior-grade
+object Technician senior grade=senior-grade
+objects RepairState pending assigned closed
+objects TicketPriority normal urgent
+collection roster Technician nobody junior senior
+collection tickets Ticket
+default Ticket priority normal
+op register register.bina PrintedId pending,nobody tickets:r tickets 0 result=1:registered,2:exists
+op assign assign-v2.bina PrintedId,Technician pending,assigned,urgent tickets:w,roster:r - 2 result=0:missing,1:assigned,2:unavailable
+op close close.bina PrintedId,Technician assigned,closed tickets:w - 1 result=0:missing,1:closed,2:unavailable
+op status status.bina PrintedId pending,assigned,closed tickets:r - 0 result=0:missing,1:pending,2:assigned,3:closed
+op count count.bina RepairState - tickets:r - 0 count
+op priority priority.bina PrintedId,TicketPriority pending tickets:w - 1 result=0:missing,1:updated,2:unavailable
+op count-priority count-priority.bina TicketPriority - tickets:r - 0 count

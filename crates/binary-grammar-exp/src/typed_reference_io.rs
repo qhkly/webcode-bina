@@ -1,6 +1,6 @@
 //! Graph-derived property contracts. Reuse the existing statement/role/binding
 //! grammar, not another persisted object or schema format.
-use crate::compiler::{Bytes, Program, Val};
+use crate::compiler::{Bytes, Program, Ty, Val};
 use crate::value_domain::{ValueBinding,PreparedValues};
 use crate::grammar::{is_experiment_kernel, is_statement};
 use crate::reference_io::{
@@ -492,13 +492,34 @@ pub(crate) fn run_typed_collection_impl(
     authority: Option<&mut AuthorityCache>,
 ) -> R<ReferenceRun> {
     run_typed_collection_with_values(program,store,revision,vocabulary,extra_handles,scopes,create,create_limit,
-        max_edges,max_calls,max_writes,session,authority,None)
+        max_edges,max_calls,max_writes,session,authority,None,false)
 }
+
+/// Point operations explicitly limit property owners to supplied references.
+/// Full-scope queries keep the existing collection projection and semantics.
+pub(crate) fn run_typed_point_collection(
+    program: &Program, store: &mut Store, revision: u64, vocabulary: Vocabulary,
+    extra_handles: &[NodeId], scopes: &[CollectionGrant],
+    max_edges: usize, max_calls: usize, max_writes: usize,
+) -> R<ReferenceRun> {
+    if program.imports().iter().any(|i| i.alias != "refs" || !matches!(
+        (i.name.as_str(), i.parameters.as_slice(), i.returns),
+        ("input", [Ty::Int], Ty::Ref)
+            | ("named", [Ty::Bytes], Ty::Ref)
+            | ("get", [Ty::Ref, Ty::Ref | Ty::Bytes], Ty::Ref)
+            | ("set", [Ty::Ref, Ty::Ref | Ty::Bytes, Ty::Ref], Ty::Bool)
+    )) {
+        return Err("point operation requires direct typed reference imports".into());
+    }
+    run_typed_collection_with_values(program, store, revision, vocabulary, extra_handles, scopes,
+        None, 0, max_edges, max_calls, max_writes, None, None, None, true)
+}
+
 pub(crate) fn run_typed_collection_with_values(
     program:&Program,store:&mut Store,revision:u64,vocabulary:Vocabulary,extra_handles:&[NodeId],
     scopes:&[CollectionGrant],create:Option<CreateGrant>,create_limit:usize,
     max_edges:usize,max_calls:usize,max_writes:usize,session:Option<&mut SessionMemory>,
-    mut authority:Option<&mut AuthorityCache>,binding:Option<ValueBinding>,
+    mut authority:Option<&mut AuthorityCache>,binding:Option<ValueBinding>,point:bool,
 )->R<ReferenceRun>{
     if revision != store.commits()
         || extra_handles.len() > MAX_HANDLES
@@ -511,6 +532,9 @@ pub(crate) fn run_typed_collection_with_values(
         return Err("stale revision or collection budget".into());
     }
     if create.is_some()!=(create_limit>0)||create_limit>MAX_HANDLES||create_limit>1&&create_limit>max_calls||create.is_some_and(|g|!scopes.iter().any(|s|s.root==g.root&&s.class==g.class)){return Err("invalid collection creation grant or budget".into());}
+    if point && (create.is_some() || binding.is_some() || session.is_some() || authority.is_some()) {
+        return Err("point operation cannot create or reuse full-scope authority".into());
+    }
     if binding.is_some()&&(session.is_some()||authority.is_some()){
         return Err("value binding cannot reuse existing session authority".into());
     }
@@ -580,7 +604,17 @@ pub(crate) fn run_typed_collection_with_values(
             reader.required(field, vocabulary.value_type)?;
             include(field)?;
         }
-        let members = reader.outgoing(grant.root)?;
+        let members = if point {
+            // The graph's existing adjacency set answers each membership
+            // directly; an absent edge grants no property slots.
+            reader.charge(extra_handles.len())?;
+            let mut selected: Vec<_> = extra_handles.iter().copied()
+                .filter(|owner| reader.graph.exists(grant.root, *owner)).collect();
+            selected.sort_unstable();
+            selected
+        } else {
+            reader.outgoing(grant.root)?
+        };
         if members
             .len()
             .checked_mul(fields.len())

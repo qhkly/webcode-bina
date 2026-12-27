@@ -211,3 +211,24 @@ results and simulated torn-WAL recovery. Related existing language/service
 tests: 49 passed (one explicit child-process helper ignored); storage tests:
 15 passed. No failures. This is not full cross-platform validation or a release.
 See [the three-version comparison](RELATION-EVOLUTION-COMPARISON.md).
+
+### Experimental point operations
+
+For a plain local operation that only reads/writes the supplied objects,
+add `point operation-name` to the declaration. Existing collection scopes
+still determine access: the runtime checks each explicit argument/constant
+against actual root membership and validates that member's field/type
+relationships. Values reached by a field can be returned, but do not become
+additional property owners unless explicitly supplied and in scope.
+
+Only typed `refs.input/named/get/set` imports are accepted. Full-collection
+`find/count/select/rows/snapshot`, positional numeric get/set, constructors,
+published interfaces, value domains and cached authority are not available in
+point mode. There is no silent fallback to a full grant. An ordinary operation
+without the marker retains the original complete-collection semantics and
+validation; point mode validates the selected subgraph, not unrelated rows.
+The edge and call budgets are unchanged.
+
+A point marker can be added through `app-evolve` without changing a class or
+rewriting old data; an existing marker cannot be removed by additive evolution.
+See the [500-device proof and limitations](POINT-OPERATION-PILOT.md).

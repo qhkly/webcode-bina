@@ -10,7 +10,7 @@ pub use evolution::evolve_cli;
 mod interface;
 pub mod publication;
 use crate::reference_io::SessionMemory;
-use crate::typed_reference_io::{run_typed_collection_impl,run_typed_collection_with_values,AuthorityCache};
+use crate::typed_reference_io::{run_typed_collection_impl,run_typed_collection_with_values,run_typed_point_collection,AuthorityCache};
 use crate::value_domain::{ValueBinding,ValueGrant,ValueEncoding,SequenceBinding,MAX_SEQUENCE_RANGES,install_layout};
 use crate::{
     compiler::{self, Ty, Val},
@@ -91,6 +91,7 @@ pub struct App {
     objects: BTreeMap<String, Object>,
     collections: BTreeMap<String, Collection>,
     operations: BTreeMap<String, Operation>,
+    point_operations: BTreeSet<String>,
     artifacts:BTreeMap<String,ArtifactBinding>,
     defaults: BTreeMap<(String, String), String>,
 }
@@ -177,6 +178,7 @@ impl App {
             objects: BTreeMap::new(),
             collections: BTreeMap::new(),
             operations: BTreeMap::new(),
+            point_operations: BTreeSet::new(),
             artifacts:BTreeMap::new(),
             defaults:BTreeMap::new(),
         };
@@ -192,6 +194,12 @@ impl App {
             let parsed = (|| -> R<()> {
                 match tokens.as_slice() {
                     ["default",class,field,value] => put(&mut app.defaults,(name(class)?,name(field)?),name(value)?),
+                    ["point", operation] => {
+                        if !app.point_operations.insert(name(operation)?) {
+                            return Err("duplicate point operation".into());
+                        }
+                        Ok(())
+                    },
                     ["interface",label] => {if app.interface.is_some(){return Err("duplicate interface identity".into());}app.interface=Some(name(label)?);Ok(())},
                     ["interface-version",operation,version] => put(&mut app.interface_versions,name(operation)?,name(version)?),
                     ["interface-command",operation,digest] => {
@@ -473,6 +481,17 @@ impl App {
                 return Err("create outside operation scope".into());
             }
         }
+        if !self.point_operations.is_empty() && (self.interface.is_some()
+            || !self.artifacts.is_empty() || !self.value_domains.is_empty()
+            || !self.value_uses.is_empty()) {
+            return Err("point operations are limited to plain local apps".into());
+        }
+        for name in &self.point_operations {
+            let op = self.operations.get(name).ok_or("unknown point operation")?;
+            if op.create.is_some() || op.scopes.is_empty() {
+                return Err("point operation needs an existing collection scope without creation".into());
+            }
+        }
         for (name,b) in &self.artifacts{
             let op=self.operations.get(name).ok_or("unknown artifact operation")?;
             if op.writes!=0||op.create.is_some()||op.scopes.iter().any(|(_,w)|*w)||!op.args.is_empty()
@@ -687,7 +706,13 @@ impl App {
             return Err("app operation must return Int".into());
         }
         let revision = store.commits();
-        let value = if let Some(u)=use_values {
+        let value = if self.point_operations.contains(operation) {
+            let result = run_typed_point_collection(program, store, revision, vocabulary,
+                &extra, &scopes, 16384,4096,op.writes)
+                .map_err(|message|format!("app {operation}: {message}"))?;
+            if result.commit.is_some(){if let Some(banks)=session.as_deref_mut(){banks.clear();}}
+            result.value
+        } else if let Some(u)=use_values {
             let binding=ValueBinding{grant:self.resolve_value_grant(store,u)?,encoding:domain.ok_or("missing value domain")?.encoding,
                 inputs:key_inputs,slice_input,readback:matches!(u.mode,ValueUseMode::Read|ValueUseMode::Query),
                 sequence:u.sequence.as_ref().map(|s|->R<SequenceBinding>{Ok(SequenceBinding{
@@ -697,7 +722,7 @@ impl App {
                 })}).transpose()?,fields:u.fields.iter().map(|f|Self::id(store,f)).collect::<R<_>>()?};
             let create=op.create.as_ref().map(|root| -> R<CreateGrant>{Ok(CreateGrant{root:Self::id(store,root)?,class:Self::id(store,&self.collections[root].class)?})}).transpose()?;
             let result=run_typed_collection_with_values(&program,store,revision,vocabulary,&extra,&scopes,create,op.create_limit,
-                16384,4096,op.writes,None,None,Some(binding)).map_err(|message|format!("app {operation}: {message}"))?;
+                16384,4096,op.writes,None,None,Some(binding),false).map_err(|message|format!("app {operation}: {message}"))?;
             if result.commit.is_some(){if let Some(banks)=session.as_deref_mut(){banks.clear();}}
             result.value
         } else if let Some(banks)=session.as_deref_mut() {

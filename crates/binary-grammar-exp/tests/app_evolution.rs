@@ -507,3 +507,267 @@ fn new_subgraph_can_reference_existing_values_without_new_fields_on_existing_cla
         r#"{"held":1}"#,
     );
 }
+
+fn large_equipment(source: &str) -> String {
+    let names: Vec<_> = (0..498).map(|i| format!("asset-{i:04}")).collect();
+    let declarations: String = names
+        .iter()
+        .map(|n| format!("object Device {n} held-by=unheld\n"))
+        .collect();
+    source.replace(
+        "collection equipment Device camera projector",
+        &format!(
+            "{declarations}collection equipment Device camera projector {}",
+            names.join(" ")
+        ),
+    )
+}
+
+#[test]
+fn five_hundred_devices_activate_point_operations_and_evolve_through_three_versions() {
+    let f = Fixture::new();
+    fs::create_dir(f.0.join("large-store")).unwrap();
+    let old = large_equipment(OLD);
+    let points = "point borrow\npoint held\n";
+    let second_points = "point inspect-condition\npoint mark-condition\n";
+    let third_points = "point inspect-location\npoint inspect-area\npoint move\n";
+    let third = third_version(&f);
+    for (name, source) in [
+        ("large-old.bapp", old.clone()),
+        ("large-point.bapp", old + points),
+        (
+            "large-v2.bapp",
+            large_equipment(&upgraded()) + points + second_points,
+        ),
+        (
+            "large-v3.bapp",
+            large_equipment(&third) + points + second_points + third_points,
+        ),
+    ] {
+        fs::write(f.0.join(name), source).unwrap();
+    }
+    f.expect(
+        &["app", "large-old.bapp", "large-store", "init"],
+        r#"{"result":"initialized"}"#,
+    );
+    let wal = f.0.join("large-store/wal/current.log");
+    let before = fs::read(&wal).unwrap();
+    let failure = f.run(&[
+        "app",
+        "large-old.bapp",
+        "large-store",
+        "borrow",
+        "camera",
+        "alice",
+    ]);
+    assert!(!failure.status.success());
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("property query edge budget"));
+    assert_eq!(fs::read(&wal).unwrap(), before);
+
+    f.expect(
+        &[
+            "app-evolve",
+            "large-old.bapp",
+            "large-point.bapp",
+            "large-store",
+        ],
+        r#"{"result":"evolved"}"#,
+    );
+    let after_point = fs::read(&wal).unwrap();
+    f.reject(&[
+        "app-evolve",
+        "large-point.bapp",
+        "large-old.bapp",
+        "large-store",
+    ]);
+    assert_eq!(fs::read(&wal).unwrap(), after_point);
+    f.expect(
+        &[
+            "app",
+            "large-point.bapp",
+            "large-store",
+            "borrow",
+            "camera",
+            "alice",
+        ],
+        r#"{"result":"borrowed"}"#,
+    );
+    f.expect(
+        &[
+            "app-evolve",
+            "large-point.bapp",
+            "large-v2.bapp",
+            "large-store",
+        ],
+        r#"{"result":"evolved"}"#,
+    );
+    f.expect(
+        &[
+            "app",
+            "large-v2.bapp",
+            "large-store",
+            "mark-condition",
+            "projector",
+            "damaged",
+        ],
+        r#"{"updated":1}"#,
+    );
+    let before = fs::read(&wal).unwrap();
+    f.expect(
+        &[
+            "app-evolve",
+            "large-v2.bapp",
+            "large-v3.bapp",
+            "large-store",
+        ],
+        r#"{"result":"evolved"}"#,
+    );
+    assert!(fs::read(&wal).unwrap().starts_with(&before));
+    f.expect(
+        &[
+            "app",
+            "large-v3.bapp",
+            "large-store",
+            "held",
+            "camera",
+            "alice",
+        ],
+        r#"{"held":1}"#,
+    );
+    f.expect(
+        &[
+            "app",
+            "large-v3.bapp",
+            "large-store",
+            "inspect-condition",
+            "projector",
+            "damaged",
+        ],
+        r#"{"matches":1}"#,
+    );
+    for device in ["camera", "projector", "asset-0249", "asset-0497"] {
+        f.expect(
+            &[
+                "app",
+                "large-v3.bapp",
+                "large-store",
+                "inspect-location",
+                device,
+                "home",
+            ],
+            r#"{"matches":1}"#,
+        );
+    }
+    f.expect(
+        &[
+            "app",
+            "large-v3.bapp",
+            "large-store",
+            "inspect-area",
+            "remote",
+            "east",
+        ],
+        r#"{"matches":1}"#,
+    );
+    f.expect(
+        &[
+            "app",
+            "large-v3.bapp",
+            "large-store",
+            "move",
+            "camera",
+            "remote",
+        ],
+        r#"{"updated":1}"#,
+    );
+    f.expect(
+        &[
+            "app",
+            "large-v3.bapp",
+            "large-store",
+            "inspect-location",
+            "camera",
+            "remote",
+        ],
+        r#"{"matches":1}"#,
+    );
+    let after = fs::read(&wal).unwrap();
+    f.expect(
+        &[
+            "app-evolve",
+            "large-v2.bapp",
+            "large-v3.bapp",
+            "large-store",
+        ],
+        r#"{"result":"already-evolved"}"#,
+    );
+    assert_eq!(fs::read(&wal).unwrap(), after);
+}
+
+#[test]
+fn point_scope_preserves_full_queries_and_rejects_unselected_owners() {
+    let f = Fixture::new();
+    let app = OLD.to_owned() + "point held\nop peek peek.bina Device - equipment:r - 0 matches\npoint peek\nop count count.bina Borrower - equipment:r - 0 matching\nop point-count count.bina Borrower - equipment:r - 0 matching\npoint point-count\n";
+    fs::write(f.0.join("point.bapp"), &app).unwrap();
+    fs::write(
+        f.0.join("peek.bina"),
+        r#"import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+fn main()->Int {if refs.named("projector")==refs.input(1){1}else{0}}"#,
+    )
+    .unwrap();
+    fs::write(
+        f.0.join("count.bina"),
+        r#"import refs.input(index:Int)->Ref;
+import refs.count(field:Bytes,value:Ref)->Int;
+fn main()->Int {refs.count("held-by",refs.input(1))}"#,
+    )
+    .unwrap();
+    f.expect(
+        &["app-evolve", "old.bapp", "point.bapp", "store"],
+        r#"{"result":"evolved"}"#,
+    );
+    f.expect(
+        &["app", "point.bapp", "store", "count", "alice"],
+        r#"{"matching":1}"#,
+    );
+    f.expect(
+        &["app", "point.bapp", "store", "held", "camera", "alice"],
+        r#"{"held":1}"#,
+    );
+    let before = fs::read(f.wal()).unwrap();
+    let named = f.run(&["app", "point.bapp", "store", "peek", "camera"]);
+    assert!(!named.status.success());
+    assert!(String::from_utf8_lossy(&named.stderr).contains("ungranted semantic name"));
+    let enumeration = f.run(&["app", "point.bapp", "store", "point-count", "alice"]);
+    assert!(!enumeration.status.success());
+    assert!(
+        String::from_utf8_lossy(&enumeration.stderr).contains("point operation requires direct")
+    );
+    fs::write(f.0.join("held.bina"), MARK.replace("condition", "held-by")).unwrap();
+    f.reject(&["app", "point.bapp", "store", "held", "camera", "bob"]);
+    assert_eq!(fs::read(f.wal()).unwrap(), before);
+    fs::write(f.0.join("held.bina"), HELD).unwrap();
+
+    let outside = OLD.replace(
+        "collection equipment Device camera projector",
+        "object Device spare held-by=unheld\ncollection equipment Device camera projector",
+    ) + "point held\n";
+    fs::write(f.0.join("outside.bapp"), outside).unwrap();
+    fs::create_dir(f.0.join("outside-store")).unwrap();
+    f.expect(
+        &["app", "outside.bapp", "outside-store", "init"],
+        r#"{"result":"initialized"}"#,
+    );
+    let outside_wal = f.0.join("outside-store/wal/current.log");
+    let before_outside = fs::read(&outside_wal).unwrap();
+    f.reject(&[
+        "app",
+        "outside.bapp",
+        "outside-store",
+        "held",
+        "spare",
+        "alice",
+    ]);
+    assert_eq!(fs::read(outside_wal).unwrap(), before_outside);
+}

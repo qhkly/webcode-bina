@@ -53,7 +53,14 @@ fn plan(old: &App, new: &App) -> R<Vec<Addition>> {
             additions.push((class.clone(), field.clone(), ty.clone(), default.clone()));
         }
     }
-    if additions.is_empty() && new.classes.len() == old.classes.len() {
+    // Existing point grants cannot be silently widened to full collections.
+    if !old.point_operations.is_subset(&new.point_operations) {
+        return Err("existing point operation cannot be widened".into());
+    }
+    if additions.is_empty()
+        && new.classes.len() == old.classes.len()
+        && new.point_operations == old.point_operations
+    {
         return Err("no additive schema changes".into());
     }
     if new.classes.values().any(|fields| fields.len() > 32) {

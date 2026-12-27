@@ -1,9 +1,10 @@
+#[path = "support/unique_temp_dir.rs"]
+mod unique_temp_dir;
 use binary_storage::Store;
 use std::{
     fs,
     path::PathBuf,
     process::{Command, Output},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 const OLD: &str = r#"bapp 1
@@ -63,13 +64,7 @@ fn upgraded() -> String {
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root =
-            std::env::temp_dir().join(format!("bina-app-evolution-{}-{stamp}", std::process::id()));
-        fs::create_dir(&root).unwrap();
+        let root = unique_temp_dir::create("bina-app-evolution");
         fs::create_dir(root.join("store")).unwrap();
         for (file, source) in [
             ("old.bapp", OLD),

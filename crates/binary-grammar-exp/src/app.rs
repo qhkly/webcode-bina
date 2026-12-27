@@ -10,7 +10,7 @@ pub use evolution::{evolve_cli,evolve_cli_with_defaults};
 mod interface;
 pub mod publication;
 use crate::reference_io::SessionMemory;
-use crate::typed_reference_io::{run_typed_collection_impl,run_typed_collection_with_values,run_typed_point_collection,run_scalar_count,scalar_count_program,AuthorityCache};
+use crate::typed_reference_io::{run_typed_collection_impl,run_typed_point_collection,run_scalar_count,scalar_count_program,AuthorityCache};
 use crate::value_domain::{ValueBinding,ValueGrant,ValueEncoding,SequenceBinding,MAX_SEQUENCE_RANGES,install_layout};
 use crate::{
     compiler::{self, Ty, Val},
@@ -521,8 +521,8 @@ impl App {
                 return Err("unknown constant object".into());
             }
             if op.constants.iter().any(|a|self.relations.contains_key(a)) &&
-                (self.point_operations.contains(label)||self.value_uses.contains_key(label)
-                    ||self.artifacts.contains_key(label)||op.create.is_some()) {
+                (self.point_operations.contains(label)||self.artifacts.contains_key(label)
+                    ||self.value_uses.get(label).is_some_and(|u|u.mode!=ValueUseMode::Exact)) {
                 return Err("standalone relation operations require ordinary collection scope".into());
             }
             let mut roots = BTreeSet::new();
@@ -786,13 +786,7 @@ impl App {
         let relations=op.constants.iter().filter_map(|name|self.relations.get(name).map(|(source,target)|
             Ok(crate::typed_reference_io::RelationSpec{predicate:Self::id(store,name)?,
                 subject:Self::id(store,source)?,target:Self::id(store,target)?}))).collect::<R<Vec<_>>>()?;
-        let value = if !relations.is_empty() {
-            let result=crate::typed_reference_io::run_standalone_relations(program,store,revision,vocabulary,
-                &extra,&scopes,16384,4096,op.writes,&relations)
-                .map_err(|message|format!("app {operation}: {message}"))?;
-            if result.commit.is_some(){if let Some(banks)=session.as_deref_mut(){banks.clear();}}
-            result.value
-        } else if let Some(value)=scalar { value } else if self.point_operations.contains(operation) {
+        let value = if let Some(value)=scalar { value } else if self.point_operations.contains(operation) {
             let create=op.create.as_ref().map(|root| -> R<CreateGrant>{Ok(CreateGrant{root:Self::id(store,root)?,class:Self::id(store,&self.collections[root].class)?})}).transpose()?;
             let result = run_typed_point_collection(program, store, revision, vocabulary,
                 &extra, &scopes, create,op.create_limit,16384,4096,op.writes)
@@ -808,8 +802,15 @@ impl App {
                     extents:s.extents.iter().map(|e|Self::id(store,e)).collect::<R<_>>()?,
                 })}).transpose()?,fields:u.fields.iter().map(|f|Self::id(store,f)).collect::<R<_>>()?};
             let create=op.create.as_ref().map(|root| -> R<CreateGrant>{Ok(CreateGrant{root:Self::id(store,root)?,class:Self::id(store,&self.collections[root].class)?})}).transpose()?;
-            let result=run_typed_collection_with_values(&program,store,revision,vocabulary,&extra,&scopes,create,op.create_limit,
-                16384,4096,op.writes,None,None,Some(binding),false,true).map_err(|message|format!("app {operation}: {message}"))?;
+            let result=crate::typed_reference_io::run_typed_collection_with_relations(&program,store,revision,vocabulary,&extra,&scopes,create,op.create_limit,
+                16384,4096,op.writes,None,None,Some(binding),false,true,&relations).map_err(|message|format!("app {operation}: {message}"))?;
+            if result.commit.is_some(){if let Some(banks)=session.as_deref_mut(){banks.clear();}}
+            result.value
+        } else if !relations.is_empty() || crate::reference_io::uses_categories(program) {
+            let create=op.create.as_ref().map(|root| -> R<CreateGrant>{Ok(CreateGrant{root:Self::id(store,root)?,class:Self::id(store,&self.collections[root].class)?})}).transpose()?;
+            let result=crate::typed_reference_io::run_typed_collection_with_relations(program,store,revision,vocabulary,
+                &extra,&scopes,create,op.create_limit,16384,4096,op.writes,None,None,None,false,true,&relations)
+                .map_err(|message|format!("app {operation}: {message}"))?;
             if result.commit.is_some(){if let Some(banks)=session.as_deref_mut(){banks.clear();}}
             result.value
         } else if let Some(banks)=session.as_deref_mut() {

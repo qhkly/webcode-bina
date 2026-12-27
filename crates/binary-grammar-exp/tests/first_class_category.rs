@@ -48,6 +48,12 @@ op fail fail.bina InputText,InputText,InputText research,operations,approve,audi
 value-use fail names 1 category-name
 op matches matches.bina InputText,Employee research,operations,approve,audit,holds-duty named:r,employees:r - 0 result=0:no,1:yes
 value-use matches names 0 -
+op matches-without-duty matches.bina InputText,Employee research,operations,approve,audit named:r,employees:r - 0 result=0:no,1:yes
+value-use matches-without-duty names 0 -
+op short-budget define-two.bina InputText,InputText,InputText research,operations,approve,audit,holds-duty named:r,employees:r named 1 result=1:created,2:exists
+value-use short-budget names 1 category-name
+op redefine redefine.bina InputText,InputText research,operations,approve,audit,holds-duty named:r,employees:r - 1 result=1:created
+value-use redefine names 0 -
 "#;
 
 const REGISTER: &str = r#"import keys.input(index:Int)->Bytes;
@@ -132,6 +138,17 @@ fn main()->Int {
     }
 }
 "#;
+const REDEFINE: &str = r#"import keys.input(index:Int)->Bytes;
+import keys.lookup(value:Bytes)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.find(field:Ref,value:Ref)->Ref;
+import refs.define_category(category:Ref,p:Ref,t:Ref)->Bool;
+fn main()->Int {
+    let owner:Ref=refs.find(refs.named("category-name"),keys.lookup(keys.input(1)));
+    let changed:Bool=assert(refs.define_category(owner,refs.named("holds-duty"),refs.named(keys.input(2))),"redefine failed");
+    1
+}
+"#;
 const MATCHES: &str = r#"import keys.input(index:Int)->Bytes;
 import keys.lookup(value:Bytes)->Ref;
 import refs.named(name:Bytes)->Ref;
@@ -150,7 +167,7 @@ impl Fixture {
         let p=unique_temp_dir::create("bina-first-class-category");
         for (file,content) in [
             ("baseline.bapp",BASE),("register.bina",REGISTER),("name-probe.bina",NAME_PROBE),
-            ("give.bina",GIVE),("revoke.bina",REVOKE),("matches.bina",MATCHES),("coverage.bina",COVERAGE),
+            ("give.bina",GIVE),("revoke.bina",REVOKE),("matches.bina",MATCHES),("coverage.bina",COVERAGE),("redefine.bina",REDEFINE),
         ] {fs::write(p.join(file),content).unwrap();}
         // Existing employees acquire the logical shared default during evolution;
         // the category reader must not treat an absent physical field as absent.
@@ -292,6 +309,12 @@ fn create_named_condition_categories_and_query_by_identity_after_reopen() {
     let before=f.wal();
     f.reject_raw("matches",&["普通事物","alice"]);
     f.reject_raw("matches",&["研发审批","private-person"]);
+    // Conditions do not grant authority to read their predicate from a new
+    // operation, but a field-only category still works in that same scope.
+    f.reject_raw("matches-without-duty",&["研发审批","bob"]);
+    f.raw("matches-without-duty",&["覆盖范围","alice"],r#"{"result":"yes"}"#);
+    assert!(f.reject_raw("short-budget",&["预算不足","dept=research","holds-duty=approve"]).contains("reference write budget"));
+    assert!(f.reject_raw("redefine",&["研发审批","audit"]).contains("newly created durable object"));
     f.reject_raw("define-one",&["错类型","dept=approve"]);
     f.reject_raw("define-one",&["未获授权","secret-duty=approve"]);
     f.reject_raw("define-one",&["不可达目标","holds-duty=withheld"]);

@@ -55,3 +55,18 @@ Composition constraints:
   is resolved by the current app's existing keys.lookup/refs.find; the new
   match import takes the ordinary Ref identity. The test independently
   decodes its stored conditions by graph ID after every mutation/reopen.
+
+Candidate implementation (source-only until the integration gate releases):
+the shared typed collection runner now accepts explicit standalone predicates
+alongside the existing exact ValueBinding/CreateGrant. It prepares condition
+contracts from the granted schema independently of live matches, decodes only
+scoped descriptors using the bounded Reader and the existing role binding
+decoder, and passes this invocation-local view into ReferenceEffects.
+Definitions are permitted only on a newly durable constructor result, cost
+one write budget per term and use that same private ChangeSetBuilder. Matching
+revalidates every term against current grants and reads existing Slot.current
+or RelationSlot.current; no cached result grants new authority. The red
+fixture also rejects an existing-object redefinition, inadequate term write
+budget, and reading a stored standalone condition from an operation that did
+not explicitly receive its predicate. The actual source still needs its first
+Rust compilation and red-to-green runtime verification.

@@ -163,6 +163,8 @@ struct ReferenceEffects<'a,'m> {
     allow_retain: bool,
     ids: BTreeMap<NodeId, i64>,
     slots: BTreeMap<(NodeId, NodeId), Slot>,
+    // Derived only from validated invocation slots, never persisted.
+    query_index: Option<BTreeMap<NodeId, BTreeMap<NodeId, BTreeSet<NodeId>>>>,
     calls: usize,
     writes: usize,
     native_read_only:bool,
@@ -317,6 +319,9 @@ impl ReferenceEffects<'_,'_> {
         let fields=if plan.remaining>0{plan.fields.clone()}else{std::mem::take(&mut plan.fields)};
         for ((field, targets), binding) in fields.into_iter().zip(bindings) {
             let value = values[&field];
+            if let Some(index) = &mut self.query_index {
+                index.entry(field).or_default().entry(value).or_default().insert(owner);
+            }
             self.slots.insert(
                 (owner, field),
                 Slot {
@@ -667,40 +672,49 @@ impl HostImports for ReferenceEffects<'_,'_> {
                 _ => return Err("invalid reference query".into()),
             };
             self.reference_index(*value)?;
-            // Charge bounded work against the same invocation budget. Only
-            // already-authorized slots participate, including staged edits.
-            self.calls = self
-                .calls
-                .checked_sub(self.slots.len())
-                .ok_or("reference query budget")?;
+            // The first query pays for one bounded traversal of the
+            // already-authorized slots. Repeated queries use the same
+            // relation index, including this invocation's staged writes.
+            let built = self.query_index.is_none();
+            if built {
+                self.calls = self.calls.checked_sub(self.slots.len())
+                    .ok_or("reference query budget")?;
+                let mut index: BTreeMap<NodeId, BTreeMap<NodeId, BTreeSet<NodeId>>> = BTreeMap::new();
+                for (&(owner, field), slot) in &self.slots {
+                    index.entry(field).or_default().entry(slot.current).or_default().insert(owner);
+                }
+                self.query_index = Some(index);
+            }
+            let index = self.query_index.as_ref().unwrap();
             let field = match selector {
                 Val::Ref(field) => {
                     self.reference_index(*field)?;
                     *field
                 }
-                Val::Bytes(name) => {
-                    let fields: BTreeSet<_> = self.slots.keys().map(|(_, field)| *field).collect();
-                    self.resolve_name(name.as_slice(), |id| fields.contains(&id))?
-                }
+                Val::Bytes(name) => self.resolve_name(name.as_slice(), |id| index.contains_key(&id))?,
                 _ => return Err("invalid reference query field".into()),
             };
-            let mut matches = self.slots.iter().filter_map(|((owner, key), slot)| {
-                (*key == field && slot.current == *value).then_some(*owner)
-            });
+            let matches = index.get(&field).and_then(|values| values.get(value));
+            let len = matches.map_or(0, BTreeSet::len);
             if import.name == "count" {
-                return Ok(Val::Int(matches.count() as i64));
+                return Ok(Val::Int(len as i64));
             }
             if let Some(ordinal) = ordinal {
-                let owner = matches.nth(ordinal).ok_or("query ordinal out of range")?;
+                if ordinal >= len { return Err("query ordinal out of range".into()); }
+                // BTreeSet iteration is ascending owner ID, just like the
+                // old slot scan. Charge actual traversal after the first
+                // build (which already paid for every slot).
+                if !built {
+                    self.calls = self.calls.checked_sub(ordinal + 1)
+                        .ok_or("reference query budget")?;
+                }
+                let owner = *matches.unwrap().iter().nth(ordinal).unwrap();
                 self.reference_index(owner)?;
                 return Ok(Val::Ref(owner));
             }
-            let owner = matches
-                .next()
-                .ok_or("no matching object in granted scope")?;
-            if matches.next().is_some() {
-                return Err("ambiguous object query in granted scope".into());
-            }
+            if len == 0 { return Err("no matching object in granted scope".into()); }
+            if len > 1 { return Err("ambiguous object query in granted scope".into()); }
+            let owner = *matches.unwrap().first().unwrap();
             self.reference_index(owner)?;
             return Ok(Val::Ref(owner));
         }
@@ -785,7 +799,17 @@ impl ReferenceEffects<'_,'_> {
                     return Err("reference slot is read-only".into());
                 }
                 self.writes = self.writes.checked_sub(1).ok_or("reference write budget")?;
+                let previous = field.current;
                 field.current = value;
+                if previous != value {
+                    if let Some(index) = &mut self.query_index {
+                        let values = index.get_mut(&key.1).expect("indexed field");
+                        let owners = values.get_mut(&previous).expect("indexed value");
+                        owners.remove(&key.0);
+                        if owners.is_empty() { values.remove(&previous); }
+                        values.entry(value).or_default().insert(key.0);
+                    }
+                }
                 Ok(Val::Bool(true))
             }
             _ => Err("invalid reference operation".into()),
@@ -961,6 +985,7 @@ pub(crate) fn run_prepared_with_values(
         constructor,
         ids,
         slots,
+        query_index: None,
         calls: max_calls,
         writes: max_writes,
         native_read_only,

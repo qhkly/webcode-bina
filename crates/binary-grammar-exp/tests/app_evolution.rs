@@ -509,7 +509,10 @@ fn new_subgraph_can_reference_existing_values_without_new_fields_on_existing_cla
 }
 
 fn large_equipment(source: &str) -> String {
-    let names: Vec<_> = (0..498).map(|i| format!("asset-{i:04}")).collect();
+    equipment_at_scale(source, 500)
+}
+fn equipment_at_scale(source: &str, members: usize) -> String {
+    let names: Vec<_> = (0..members-2).map(|i| format!("asset-{i:04}")).collect();
     let declarations: String = names
         .iter()
         .map(|n| format!("object Device {n} held-by=unheld\n"))
@@ -520,14 +523,19 @@ fn large_equipment(source: &str) -> String {
             "{declarations}collection equipment Device camera projector {}",
             names.join(" ")
         ),
-    )
+    ) + "op count count.bina Borrower - equipment:r - 0 matching\n"
 }
+
+const SCALE_COUNT: &str = r#"import refs.input(index:Int)->Ref;
+import refs.count(field:Bytes,value:Ref)->Int;
+fn main()->Int {refs.count("held-by",refs.input(1))}"#;
 
 #[test]
 fn five_hundred_devices_activate_point_operations_and_evolve_through_three_versions() {
     let f = Fixture::new();
     fs::create_dir(f.0.join("large-store")).unwrap();
     let old = large_equipment(OLD);
+    fs::write(f.0.join("count.bina"), SCALE_COUNT).unwrap();
     let points = "point borrow\npoint held\n";
     let second_points = "point inspect-condition\npoint mark-condition\n";
     let third_points = "point inspect-location\npoint inspect-area\npoint move\n";
@@ -551,18 +559,28 @@ fn five_hundred_devices_activate_point_operations_and_evolve_through_three_versi
         r#"{"result":"initialized"}"#,
     );
     let wal = f.0.join("large-store/wal/current.log");
-    let before = fs::read(&wal).unwrap();
-    let failure = f.run(&[
-        "app",
-        "large-old.bapp",
-        "large-store",
-        "borrow",
-        "camera",
-        "alice",
-    ]);
-    assert!(!failure.status.success());
-    assert!(String::from_utf8_lossy(&failure.stderr).contains("property query edge budget"));
-    assert_eq!(fs::read(&wal).unwrap(), before);
+    // The old implementation exhausted the graph edge budget at this
+    // scale. Full scope now succeeds without increasing any budgets.
+    let start = std::time::Instant::now();
+    f.expect(
+        &["app", "large-old.bapp", "large-store", "borrow", "projector", "bob"],
+        r#"{"result":"borrowed"}"#,
+    );
+    eprintln!("500 members, full-scope borrow: {:?}", start.elapsed());
+    let start = std::time::Instant::now();
+    f.expect(
+        &["app", "large-old.bapp", "large-store", "count", "unheld"],
+        r#"{"matching":499}"#,
+    );
+    eprintln!("500 members, full-scope count: {:?}", start.elapsed());
+    f.expect(
+        &["app", "large-old.bapp", "large-store", "count", "bob"],
+        r#"{"matching":1}"#,
+    );
+    f.expect(
+        &["app", "large-old.bapp", "large-store", "held", "projector", "bob"],
+        r#"{"held":1}"#,
+    );
 
     f.expect(
         &[

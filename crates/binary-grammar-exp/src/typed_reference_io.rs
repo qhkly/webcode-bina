@@ -139,6 +139,9 @@ struct Reader<'a, 'p> {
     remaining: usize,
     cache: BTreeMap<NodeId, Vec<Fact>>,
     semantic_cache: BTreeSet<NodeId>,
+    // Reuse the already-paid incoming adjacency when semantic validation
+    // is followed by fact decoding on the same immutable graph.
+    semantic_incoming: BTreeMap<NodeId, Vec<NodeId>>,
 }
 
 impl Reader<'_, '_> {
@@ -168,12 +171,13 @@ impl Reader<'_, '_> {
         {
             return Err("invalid semantic node".into());
         }
-        if self
-            .incoming(node)?
-            .into_iter()
-            .any(|owner| is_statement(self.graph, owner))
-        {
+        let incident = self.incoming(node)?;
+        if incident.iter().any(|&owner| is_statement(self.graph, owner)) {
             return Err("structural binding is not a semantic node".into());
+        }
+        // When facts were already decoded there is no second read to avoid.
+        if !self.cache.contains_key(&node) {
+            self.semantic_incoming.insert(node, incident);
         }
         self.semantic_cache.insert(node);
         Ok(())
@@ -186,7 +190,11 @@ impl Reader<'_, '_> {
             let mut facts = Vec::new();
             let mut rows = Vec::new();
             let mut seen = BTreeSet::new();
-            for b in self.incoming(subject)? {
+            let incident = match self.semantic_incoming.remove(&subject) {
+                Some(incident) => incident,
+                None => self.incoming(subject)?,
+            };
+            for b in incident {
                 if !self.graph.exists(b, ROLE_SUBJECT) {
                     continue;
                 }
@@ -335,6 +343,7 @@ fn inspect_property_impl(
         remaining: max_edges,
         cache: BTreeMap::new(),
         semantic_cache:BTreeSet::new(),
+        semantic_incoming:BTreeMap::new(),
     };
     validate_vocabulary(&mut reader, vocabulary)?;
     reader
@@ -570,6 +579,7 @@ pub(crate) fn run_typed_collection_with_values(
         remaining: max_edges,
         cache: BTreeMap::new(),
         semantic_cache:BTreeSet::new(),
+        semantic_incoming:BTreeMap::new(),
     };
     validate_vocabulary(&mut reader, vocabulary)?;
     let mut roots = BTreeSet::new();
@@ -946,7 +956,7 @@ fn run_typed_creation_impl(
         remaining: max_edges,
         cache,
         semantic_cache,
-    };
+        semantic_incoming:BTreeMap::new(),    };
     validate_vocabulary(&mut reader, vocabulary)?;
     let mut types = BTreeMap::new();
     for &node in handles {

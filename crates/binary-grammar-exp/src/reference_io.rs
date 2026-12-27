@@ -59,7 +59,7 @@ pub struct ReferenceRun {
 
 // An ephemeral view of only the granted identities. The existing symbol
 // codec is authoritative for display-name lookup, never for type checking.
-fn visible_names(store: &Store, handles: &[NodeId]) -> R<BTreeMap<String, BTreeSet<NodeId>>> {
+pub(crate) fn visible_names(store: &Store, handles: &[NodeId]) -> R<BTreeMap<String, BTreeSet<NodeId>>> {
     let mut remaining = MAX_NAME_BINDINGS;
     let mut names: BTreeMap<String, BTreeSet<NodeId>> = BTreeMap::new();
     for &id in handles {
@@ -88,6 +88,17 @@ fn visible_names(store: &Store, handles: &[NodeId]) -> R<BTreeMap<String, BTreeS
         }
     }
     Ok(names)
+}
+
+pub(crate) fn resolve_visible_name(names:&BTreeMap<String,BTreeSet<NodeId>>,bytes:&[u8],allowed:impl Fn(NodeId)->bool)->R<NodeId>{
+    if bytes.is_empty() || bytes.len()>MAX_NAME_BYTES{return Err("invalid semantic name length".into());}
+    let label=std::str::from_utf8(bytes).map_err(|_|"invalid UTF-8 semantic name")?;
+    if label.chars().any(char::is_control){return Err("invalid semantic name".into());}
+    let key=normalize(label);
+    let mut candidates=names.get(&key).into_iter().flatten().copied().filter(|id|allowed(*id));
+    let first=candidates.next().ok_or("unknown or ungranted semantic name")?;
+    if candidates.next().is_some(){return Err("ambiguous semantic name in granted scope".into());}
+    Ok(first)
 }
 
 /// Volatile memory owned by one trusted, exclusive-store session. Bina chooses
@@ -195,28 +206,7 @@ impl ReferenceEffects<'_,'_> {
         })
     }
     fn resolve_name(&self, bytes: &[u8], allowed: impl Fn(NodeId) -> bool) -> R<NodeId> {
-        if bytes.is_empty() || bytes.len() > MAX_NAME_BYTES {
-            return Err("invalid semantic name length".into());
-        }
-        let label = std::str::from_utf8(bytes).map_err(|_| "invalid UTF-8 semantic name")?;
-        if label.chars().any(char::is_control) {
-            return Err("invalid semantic name".into());
-        }
-        let key = normalize(label);
-        let mut candidates = self
-            .names
-            .get(&key)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|id| allowed(*id));
-        let first = candidates
-            .next()
-            .ok_or("unknown or ungranted semantic name")?;
-        if candidates.next().is_some() {
-            return Err("ambiguous semantic name in granted scope".into());
-        }
-        Ok(first)
+        resolve_visible_name(&self.names,bytes,allowed)
     }
     fn create(&mut self, bytes: &[u8]) -> R<Val> {
         let plan = self

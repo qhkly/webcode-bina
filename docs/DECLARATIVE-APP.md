@@ -242,3 +242,15 @@ stage; the dynamic records are not seed declarations.
 A point marker can be added through `app-evolve` without changing a class or
 rewriting old data; an existing marker cannot be removed by additive evolution.
 See the [500-device proof and limitations](POINT-OPERATION-PILOT.md).
+
+### Scalar aggregate execution
+
+A plain local read-only full-collection operation whose program imports only
+`refs.input` and `refs.count(Bytes,Ref)` automatically uses a bounded,
+revision-specific relation count index. Every granted member and field is
+validated, but no per-row object grant is created. Repeated counts on the
+same revision reuse the index; successful writes invalidate it. Point
+operations cannot use full-collection counts. Legacy implicit input ordinals
+continue through the ordinary projection. Internally this is a scalar
+execution optimization, not a new language feature or a wider handle limit.
+See [10,000-member count evidence](SCALAR-RELATION-COUNT-PILOT.md).

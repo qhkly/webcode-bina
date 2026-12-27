@@ -488,9 +488,10 @@ struct PreparedAuthority {
 #[derive(Default)]
 pub(crate) struct AuthorityCache {
     entries:Vec<(AuthorityKey,PreparedAuthority)>,
+    count:Option<(CountKey,std::sync::Arc<CountIndex>)>,
 }
 impl AuthorityCache {
-    pub(crate) fn clear(&mut self){self.entries.clear();}
+    pub(crate) fn clear(&mut self){self.entries.clear();self.count=None;}
     fn find(&mut self,key:&AuthorityKey)->Option<PreparedAuthority>{
         self.entries.retain(|(k,_)|k.revision==key.revision);
         self.entries.iter().find(|(k,_)|k==key).map(|(_,p)|p.clone())
@@ -500,6 +501,169 @@ impl AuthorityCache {
         self.entries.push((key,prepared));
     }
 }
+/// A scalar aggregate is not an object projection. Its read-only host exposes
+/// only explicit input references and counts, not the identities of matches.
+#[derive(PartialEq,Eq)]
+struct CountKey {
+    revision:u64,
+    vocabulary:[NodeId;3],
+    scopes:Vec<(NodeId,NodeId)>,
+}
+struct CountIndex {
+    names:BTreeMap<String,BTreeSet<NodeId>>,
+    counts:BTreeMap<(NodeId,NodeId),usize>,
+}
+const MAX_COUNT_INDEX_ROWS:usize=16_384;
+
+pub(crate) fn scalar_count_program(program:&Program)->bool{
+    let imports=program.imports();
+    imports.iter().any(|i|i.alias=="refs"&&i.name=="count")
+        && imports.iter().all(|i|i.alias=="refs"&&matches!(
+            (i.name.as_str(),i.parameters.as_slice(),i.returns),
+            ("input",[Ty::Int],Ty::Ref)|("count",[Ty::Bytes,Ty::Ref],Ty::Int)))
+}
+
+fn build_count_index(store:&Store,vocab:Vocabulary,scopes:&[CollectionGrant])->R<CountIndex>{
+    let mut reader=Reader{policy:None,graph:store.graph(),remaining:MAX_EDGES,
+        cache:BTreeMap::new(),semantic_cache:BTreeSet::new(),semantic_incoming:BTreeMap::new()};
+    validate_vocabulary(&mut reader,vocab)?;
+    let reserved=[vocab.instance_of,vocab.has_field,vocab.value_type];
+    let mut roots=BTreeSet::new();
+    let mut owners=BTreeSet::new();
+    let mut fields_all=BTreeSet::new();
+    let mut named_fields=BTreeSet::new();
+    let mut counts=BTreeMap::new();
+    let mut rows=0usize;
+    for &scope in scopes {
+        if scope.writable||scope.root==scope.class||!roots.insert(scope.root){
+            return Err("invalid or duplicate collection root".into());
+        }
+        reader.semantic_node(scope.root)?;
+        reader.semantic_node(scope.class)?;
+        let mut fields=BTreeSet::new();
+        for fact in reader.facts(scope.class)?{
+            if fact.predicate==vocab.has_field&&!fields.insert(fact.value){
+                return Err("ambiguous collection field declaration".into());
+            }
+        }
+        if fields.is_empty()||fields.len()>32{return Err("collection requires 1..32 declared fields".into());}
+        for &field in &fields{
+            reader.semantic_node(field)?;
+            if reserved.contains(&field){return Err("collection field is a schema predicate".into());}
+            reader.required(field,vocab.value_type)?;
+            reader.single(field,vocab.instance_of)?;
+            fields_all.insert(field);
+        }
+        // Bound the construction independently of the guest's call/handle
+        // budgets. We never create grant/slot/value-target sets for these rows.
+        let members=reader.outgoing(scope.root)?;
+        rows=rows.checked_add(members.len().checked_mul(fields.len()).ok_or("count index row budget")?)
+            .ok_or("count index row budget")?;
+        if rows>MAX_COUNT_INDEX_ROWS{return Err("count index row budget".into());}
+        if !members.is_empty(){named_fields.extend(fields.iter().copied());}
+        for owner in members{
+            if !owners.insert(owner){return Err("overlapping collection membership".into());}
+            if reserved.contains(&owner){return Err("invalid typed reference handles".into());}
+            reader.semantic_node(owner)?;
+            if reader.required(owner,vocab.instance_of)?.value!=scope.class{
+                return Err("collection contains a member of the wrong class".into());
+            }
+            for &field in &fields{
+                let (view,_)=reader.property(vocab,owner,field)?;
+                if reserved.contains(&view.value){return Err("invalid typed reference handles".into());}
+                *counts.entry((field,view.value)).or_insert(0)+=1;
+            }
+        }
+    }
+    // A schema field is never an ordinary owner or admissible value.
+    if owners.iter().any(|n|fields_all.contains(n))
+        ||counts.keys().any(|(_,v)|fields_all.contains(v)){
+        return Err("invalid typed property in count scope".into());
+    }
+    let names=crate::reference_io::visible_names(store,&named_fields.into_iter().collect::<Vec<_>>())?;
+    Ok(CountIndex{names,counts})
+}
+
+struct ScalarCountHost<'a>{
+    input:&'a[NodeId],
+    input_set:BTreeSet<NodeId>,
+    index:&'a CountIndex,
+    calls:usize,
+    implicit_input:bool,
+}
+impl crate::compiler::HostImports for ScalarCountHost<'_>{
+    fn supports(&self,i:&crate::compiler::Import)->bool{
+        i.alias=="refs"&&matches!((i.name.as_str(),i.parameters.as_slice(),i.returns),
+            ("input",[Ty::Int],Ty::Ref)|("count",[Ty::Bytes,Ty::Ref],Ty::Int))
+    }
+    fn invoke(&mut self,i:&crate::compiler::Import,args:&[Val])->R<Val>{
+        if !self.supports(i){return Err("ungranted reference capability".into());}
+        self.calls=self.calls.checked_sub(1).ok_or("reference call budget")?;
+        match(i.name.as_str(),args){
+            ("input",[Val::Int(n)])=>{
+                let pos=usize::try_from(*n).ok().and_then(|n|n.checked_sub(1));
+                if let Some(value)=pos.and_then(|p|self.input.get(p)){Ok(Val::Ref(*value))}
+                else{
+                    // Older programs can use input(Int) as an implicit full
+                    // projection ordinal. Do not change that old meaning.
+                    self.implicit_input=true;
+                    Err("implicit reference input requires ordinary projection".into())
+                }
+            }
+            ("count",[Val::Bytes(name),Val::Ref(value)])=>{
+                if !self.input_set.contains(value){return Err("reference outside invocation authority".into());}
+                let field=crate::reference_io::resolve_visible_name(&self.index.names,name.as_slice(),|_|true)?;
+                Ok(Val::Int(self.index.counts.get(&(field,*value)).copied().unwrap_or(0) as i64))
+            }
+            _=>Err("invalid reference query".into()),
+        }
+    }
+}
+
+/// Try the scalar-only execution path. A read-only program using an implicit
+/// legacy handle ordinal returns None so the normal projection runs unchanged.
+/// Validation/budget errors are errors, not fallback permission.
+pub(crate) fn run_scalar_count(
+    program:&Program,store:&mut Store,revision:u64,vocab:Vocabulary,extra:&[NodeId],
+    scopes:&[CollectionGrant],max_calls:usize,mut cache:Option<&mut AuthorityCache>,
+)->R<Option<Val>>{
+    if revision!=store.commits()||extra.len()>MAX_HANDLES||scopes.is_empty()||scopes.len()>32
+        ||max_calls>MAX_CALLS||scopes.iter().any(|s|s.writable)||!scalar_count_program(program){
+        return Err("stale revision or count scope budget".into());
+    }
+    let input_set=extra.iter().copied().collect::<BTreeSet<_>>();
+    if input_set.len()!=extra.len(){
+        return Err("duplicate collection handles".into());
+    }
+    store.prepare_incoming_tag(MARKER_STATEMENT,MAX_TAG_INDEX_LINKS);
+    store.prepare_incoming_tag(ROLE_SUBJECT,MAX_TAG_INDEX_LINKS);
+    // Explicit inputs have their own ordinary bounded validation, even when
+    // reusing an index of exactly the same revision and collection scopes.
+    let mut reader=Reader{policy:None,graph:store.graph(),remaining:16_384,
+        cache:BTreeMap::new(),semantic_cache:BTreeSet::new(),semantic_incoming:BTreeMap::new()};
+    let reserved=[vocab.instance_of,vocab.has_field,vocab.value_type];
+    validate_vocabulary(&mut reader,vocab)?;
+    for &n in extra {
+        if reserved.contains(&n){return Err("invalid typed reference handles".into());}
+        reader.semantic_node(n)?;
+        reader.single(n,vocab.instance_of)?;
+    }
+    drop(reader);
+    let key=CountKey{revision,vocabulary:reserved,scopes:scopes.iter().map(|s|(s.root,s.class)).collect()};
+    let cached=cache.as_deref_mut().and_then(|a|{
+        if a.count.as_ref().is_some_and(|(k,_)|k.revision!=revision){a.count=None;}
+        a.count.as_ref().filter(|(k,_)|k==&key).map(|(_,index)|index.clone())
+    });
+    let index=if let Some(index)=cached{index}else{
+        let index=std::sync::Arc::new(build_count_index(store,vocab,scopes)?);
+        if let Some(a)=cache{a.count=Some((key,index.clone()));}
+        index
+    };
+    let mut host=ScalarCountHost{input:extra,input_set,index:&index,calls:max_calls,implicit_input:false};
+    let result=program.run_with_host(&mut host);
+    if host.implicit_input{Ok(None)}else{result.map(Some)}
+}
+
 // App roots may explicitly pass a bounded durable creation quota. Public
 // typed/scoped/policy wrappers above retain their historical 0/1 grants.
 pub(crate) fn run_typed_collection_impl(

@@ -807,10 +807,66 @@ fn ten_thousand_dynamic_devices_persist_without_growing_declaration() {
         }
     }
     assert_eq!(fs::read_to_string(f.0.join("bulk.bapp")).unwrap(),app);
-    let full=f.run(&["app","bulk.bapp","bulk-store","count","good"]);
-    assert!(!full.status.success());
-    assert!(String::from_utf8_lossy(&full.stderr).contains("collection grant budget"));
+    let started=std::time::Instant::now();
+    f.expect(&["app","bulk.bapp","bulk-store","count","good"],r#"{"matching":10000}"#);
+    eprintln!("10000 member cold scalar count: {:?}",started.elapsed());
     assert_eq!(fs::read(&wal).unwrap(),committed);
+
+    use std::io::{BufRead,BufReader};
+    let mut child=Command::new(env!("CARGO_BIN_EXE_bina")).current_dir(&f.0)
+        .args(["app-session","bulk.bapp","bulk-store"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut input=child.stdin.take().unwrap();
+    let mut output=BufReader::new(child.stdout.take().unwrap());
+    for (cmd,expected) in [
+        ("count good",r#"{"matching":10000}"#),
+        ("count bad",r#"{"matching":0}"#),
+        ("append16 bad",r#"{"created":16}"#),
+        ("count good",r#"{"matching":10000}"#),
+        ("count bad",r#"{"matching":16}"#),
+    ] {
+        let start=std::time::Instant::now();
+        writeln!(input,"{cmd}").unwrap();input.flush().unwrap();
+        let mut line=String::new();
+        output.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(),expected,"{cmd}");
+        eprintln!("10000 member session {cmd}: {:?}",start.elapsed());
+    }
+    writeln!(input,"quit").unwrap();drop(input);
+    let result=child.wait_with_output().unwrap();
+    assert!(result.status.success(),"{}",String::from_utf8_lossy(&result.stderr));
+    let store=Store::open(&f.0.join("bulk-store")).unwrap();
+    assert_eq!(store.graph().out_degree(store.symbols().resolve("equipment").unwrap()),10016);
+    assert_eq!(store.commits(),159);
+}
+
+#[test]
+fn scalar_count_preserves_legacy_ordinals_and_rejects_bad_members() {
+    let f=Fixture::new();
+    let app=OLD.to_owned()+"op total count.bina Borrower - equipment:r - 0 matching\n";
+    fs::create_dir(f.0.join("count-store")).unwrap();
+    fs::write(f.0.join("count.bapp"),app).unwrap();
+    fs::write(f.0.join("count.bina"),SCALE_COUNT).unwrap();
+    f.expect(&["app","count.bapp","count-store","init"],r#"{"result":"initialized"}"#);
+    f.expect(&["app","count.bapp","count-store","total","unheld"],r#"{"matching":2}"#);
+    // Input ordinal 2 is the implicitly visible schema field, not an
+    // explicit argument. The original projection must still resolve it.
+    fs::write(f.0.join("count.bina"),SCALE_COUNT.replace("refs.input(1)","refs.input(2)")).unwrap();
+    f.expect(&["app","count.bapp","count-store","total","unheld"],r#"{"matching":0}"#);
+    fs::write(f.0.join("count.bina"),SCALE_COUNT).unwrap();
+    {
+        let mut store=Store::open(&f.0.join("count-store")).unwrap();
+        let root=store.symbols().resolve("equipment").unwrap();
+        let wrong=store.symbols().resolve("bob").unwrap();
+        let mut builder=store.builder();builder.connect(root,wrong);
+        store.commit(&builder.build()).unwrap();
+    }
+    let wal=f.0.join("count-store/wal/current.log");
+    let before=fs::read(&wal).unwrap();
+    let rejected=f.run(&["app","count.bapp","count-store","total","unheld"]);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("wrong class"));
+    assert_eq!(fs::read(&wal).unwrap(),before);
 }
 
 #[test]

@@ -10,7 +10,7 @@ pub use evolution::evolve_cli;
 mod interface;
 pub mod publication;
 use crate::reference_io::SessionMemory;
-use crate::typed_reference_io::{run_typed_collection_impl,run_typed_collection_with_values,run_typed_point_collection,AuthorityCache};
+use crate::typed_reference_io::{run_typed_collection_impl,run_typed_collection_with_values,run_typed_point_collection,run_scalar_count,scalar_count_program,AuthorityCache};
 use crate::value_domain::{ValueBinding,ValueGrant,ValueEncoding,SequenceBinding,MAX_SEQUENCE_RANGES,install_layout};
 use crate::{
     compiler::{self, Ty, Val},
@@ -633,7 +633,7 @@ impl App {
         args: &[String],
         mut session: Option<&mut SessionBanks>,
         program_override: Option<&compiler::Program>,
-        authority: Option<&mut AuthorityCache>,
+        mut authority: Option<&mut AuthorityCache>,
     ) -> R<String> {
         Self::id(store, &self.fingerprint)
             .map_err(|_| "store is not bound to this app declaration")?;
@@ -706,7 +706,16 @@ impl App {
             return Err("app operation must return Int".into());
         }
         let revision = store.commits();
-        let value = if self.point_operations.contains(operation) {
+        // This is an automatic execution optimization, not a new language
+        // declaration. Only a pure scalar count can avoid object projection.
+        let scalar=if !self.point_operations.contains(operation)&&op.writes==0&&op.create.is_none()
+            && scopes.iter().all(|s|!s.writable)&&!scopes.is_empty()
+            && self.interface.is_none()&&self.value_domains.is_empty()&&self.artifacts.is_empty()
+            && scalar_count_program(program){
+            run_scalar_count(program,store,revision,vocabulary,&extra,&scopes,4096,authority.as_deref_mut())
+                .map_err(|message|format!("app {operation}: {message}"))?
+        }else{None};
+        let value = if let Some(value)=scalar { value } else if self.point_operations.contains(operation) {
             let create=op.create.as_ref().map(|root| -> R<CreateGrant>{Ok(CreateGrant{root:Self::id(store,root)?,class:Self::id(store,&self.collections[root].class)?})}).transpose()?;
             let result = run_typed_point_collection(program, store, revision, vocabulary,
                 &extra, &scopes, create,op.create_limit,16384,4096,op.writes)

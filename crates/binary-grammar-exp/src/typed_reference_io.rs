@@ -587,7 +587,8 @@ fn build_count_index(store:&Store,vocab:Vocabulary,scopes:&[CollectionGrant])->R
                 return Err("ambiguous collection field declaration".into());
             }
         }
-        if fields.is_empty()||fields.len()>32{return Err("collection requires 1..32 declared fields".into());}
+        // Membership is meaningful even without any property slots.
+        if fields.len()>32{return Err("collection supports at most 32 declared fields".into());}
         let mut defaults=BTreeMap::new();
         for &field in &fields{
             reader.semantic_node(field)?;
@@ -856,8 +857,9 @@ pub(crate) fn run_typed_collection_with_values(
                 return Err("ambiguous collection field declaration".into());
             }
         }
-        if fields.is_empty() || fields.len() > 32 {
-            return Err("collection requires 1..32 declared fields".into());
+        // An empty field list still grants only the members, never a property.
+        if fields.len() > 32 {
+            return Err("collection supports at most 32 declared fields".into());
         }
         for &field in &fields {
             reader.semantic_node(field)?;

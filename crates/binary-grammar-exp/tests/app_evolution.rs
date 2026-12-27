@@ -1299,3 +1299,22 @@ fn main()->Int {refs.count("held-by",refs.input(1))}"#,
     ]);
     assert_eq!(fs::read(outside_wal).unwrap(), before_outside);
 }
+
+#[test]
+fn fieldless_collection_is_a_valid_member_scope() {
+    let f = Fixture::new();
+    let app = OLD.to_owned() + "collection tags Tag staff\nop member member.bina - - tags:r - 0 matches\nop roster-count count.bina Borrower - tags:r,equipment:r - 0 matching\nop invalid-field invalid-field.bina - - tags:r - 0 matches\n";
+    fs::write(f.0.join("members.bapp"), app).unwrap();
+    fs::write(f.0.join("member.bina"), r#"import refs.named(name:Bytes)->Ref;
+fn main()->Int {if refs.named("staff")==refs.named("staff"){1}else{0}}"#).unwrap();
+    fs::write(f.0.join("count.bina"), r#"import refs.input(index:Int)->Ref;
+import refs.count(field:Bytes,value:Ref)->Int;
+fn main()->Int {refs.count("held-by",refs.input(1))}"#).unwrap();
+    fs::write(f.0.join("invalid-field.bina"), r#"import refs.named(name:Bytes)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+fn main()->Int {if refs.get(refs.named("staff"),"membership")==refs.named("staff"){1}else{0}}"#).unwrap();
+    f.expect(&["app", "members.bapp", "members-store", "init"], r#"{"result":"initialized"}"#);
+    f.expect(&["app", "members.bapp", "members-store", "member"], r#"{"matches":1}"#);
+    f.expect(&["app", "members.bapp", "members-store", "roster-count", "unheld"], r#"{"matching":2}"#);
+    assert!(!f.run(&["app", "members.bapp", "members-store", "invalid-field"]).status.success());
+}

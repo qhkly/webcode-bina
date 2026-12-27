@@ -113,10 +113,12 @@ fn cli() -> R<()> {
         return Ok(());
     }
     if a[0] == "app-evolve" {
-        let [_, old, new, dir] = a.as_slice() else {
-            return Err("usage: bina app-evolve <old.bapp> <new.bapp> <store-dir>".into());
+        let (old,new,dir,shared)=match a.as_slice(){
+            [_,old,new,dir]=>(old,new,dir,false),
+            [_,old,new,dir,flag] if flag=="--shared-defaults"=>(old,new,dir,true),
+            _=>return Err("usage: bina app-evolve <old.bapp> <new.bapp> <store-dir> [--shared-defaults]".into()),
         };
-        println!("{}", binary_grammar_exp::app::evolve_cli(Path::new(old), Path::new(new), Path::new(dir))?);
+        println!("{}", binary_grammar_exp::app::evolve_cli_with_defaults(Path::new(old),Path::new(new),Path::new(dir),shared)?);
         return Ok(());
     }
     if a[0] == "app" {

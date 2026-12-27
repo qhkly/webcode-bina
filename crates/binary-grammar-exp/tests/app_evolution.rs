@@ -901,6 +901,236 @@ fn evolution_rejects_ambiguous_live_nominal_relation(){
 }
 
 #[test]
+fn shared_default_evolution_upgrades_ten_thousand_without_per_row_facts(){
+    use binary_grammar_exp::{persist,grammar::decode_fact,typed_reference_io::{inspect_property,Vocabulary}};
+    use binary_pattern::kernel::{ROLE_SUBJECT,ROLE_PREDICATE};
+    let f=Fixture::new();
+    dynamic_evolution_sources(&f);
+    let v1=fs::read_to_string(f.0.join("dynamic-v1.bapp")).unwrap()
+        .replace("collection equipment Device\n","object Device camera condition=good\ncollection equipment Device camera\n")
+        +"op append15 append15.bina DeviceCondition - equipment:r equipment:15 0 created\npoint append15\n";
+    let v2=fs::read_to_string(f.0.join("dynamic-v2.bapp")).unwrap()
+        .replace("collection equipment Device\n","object Device camera condition=good location=home\ncollection equipment Device camera\n")
+        +"op append15 append15-v2.bina DeviceCondition home equipment:r equipment:15 0 created\npoint append15\nop inspect-location inspect-location.bina Device,DepotLocation - equipment:r - 0 matches\npoint inspect-location\nop move move-location.bina Device,DepotLocation - equipment:w - 1 changed\npoint move\nop create-reset create-reset.bina DeviceCondition home,remote equipment:r equipment 1 created\npoint create-reset\n";
+    fs::write(f.0.join("dynamic-v1.bapp"),v1).unwrap();
+    fs::write(f.0.join("dynamic-v2.bapp"),v2).unwrap();
+    fs::write(f.0.join("append15.bina"),dynamic_batch_program(15)).unwrap();
+    fs::write(f.0.join("append15-v2.bina"),dynamic_batch_program(15)
+        .replace("import refs.create(field:Bytes,value:Ref)->Ref;","import refs.create(field:Bytes,value:Ref,field2:Bytes,value2:Ref)->Ref;")
+        .replace("refs.create(\"condition\",value)","refs.create(\"condition\",value,\"location\",refs.input(2))")).unwrap();
+    fs::write(f.0.join("inspect-location.bina"),HELD.replace("held-by","location")).unwrap();
+    fs::write(f.0.join("move-location.bina"),MARK.replace("condition","location")).unwrap();
+    fs::write(f.0.join("create-reset.bina"),r#"import refs.input(index:Int)->Ref;
+import refs.create(field:Bytes,value:Ref,field2:Bytes,value2:Ref)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+fn main()->Int {let item:Ref=refs.create("condition",refs.input(1),"location",refs.input(3));if refs.set(item,"location",refs.input(2)){1}else{0}}"#).unwrap();
+
+    // Same schema, same field default, small physical control and shared control.
+    dynamic_seed_session(&f,"physical-control",2);
+    dynamic_seed_session(&f,"shared-control",2);
+    let physical_wal=f.0.join("physical-control/wal/current.log");
+    let shared_wal=f.0.join("shared-control/wal/current.log");
+    let physical_before=fs::metadata(&physical_wal).unwrap().len();
+    let shared_before=fs::metadata(&shared_wal).unwrap().len();
+    f.expect(&["app-evolve","dynamic-v1.bapp","dynamic-v2.bapp","physical-control"],r#"{"result":"evolved"}"#);
+    f.expect(&["app-evolve","dynamic-v1.bapp","dynamic-v2.bapp","shared-control","--shared-defaults"],r#"{"result":"evolved"}"#);
+    let physical_bytes=fs::metadata(&physical_wal).unwrap().len()-physical_before;
+    let shared_bytes=fs::metadata(&shared_wal).unwrap().len()-shared_before;
+    eprintln!("129 members identical schema: materialized WAL {physical_bytes} B, shared WAL {shared_bytes} B");
+    assert!(shared_bytes<physical_bytes/4);
+    f.expect(&["app","dynamic-v2.bapp","shared-control","location-count","home"],r#"{"matching":129}"#);
+    f.expect(&["app","dynamic-v2.bapp","physical-control","location-count","home"],r#"{"matching":129}"#);
+    f.expect(&["app","dynamic-v2.bapp","shared-control","create-reset","good"],r#"{"created":1}"#);
+    f.expect(&["app","dynamic-v2.bapp","shared-control","location-count","home"],r#"{"matching":130}"#);
+    {
+        let store=Store::open(&f.0.join("shared-control")).unwrap();
+        let world=persist::load(&store).unwrap();
+        assert!(world.statements_with_role(store.symbols().resolve("location").unwrap(),ROLE_PREDICATE).is_empty());
+    }
+
+    dynamic_seed_session(&f,"shared-large",156);
+    f.expect(&["app","dynamic-v1.bapp","shared-large","append15","good"],r#"{"created":15}"#);
+    let wal=f.0.join("shared-large/wal/current.log");
+    let before=fs::read(&wal).unwrap();
+    let (members,old_edges,old_nodes,revision)={
+        let store=Store::open(&f.0.join("shared-large")).unwrap();
+        let root=store.symbols().resolve("equipment").unwrap();
+        (store.graph().outgoing(root),store.graph().links().collect::<std::collections::BTreeSet<_>>(),store.graph().node_count(),store.commits())
+    };
+    assert_eq!(members.len(),10000);
+    f.reject(&["app-evolve","dynamic-v1.bapp","dynamic-v2.bapp","shared-large"]);
+    assert_eq!(fs::read(&wal).unwrap(),before);
+    let start=std::time::Instant::now();
+    f.expect(&["app-evolve","dynamic-v1.bapp","dynamic-v2.bapp","shared-large","--shared-defaults"],r#"{"result":"evolved"}"#);
+    let shared_large_bytes=fs::metadata(&wal).unwrap().len()-before.len() as u64;
+    eprintln!("10000 members shared default: {:?}, WAL {shared_large_bytes} B",start.elapsed());
+    assert!(shared_large_bytes<shared_bytes+128);
+    {
+        let store=Store::open(&f.0.join("shared-large")).unwrap();
+        let id=|s:&str|store.symbols().resolve(s).unwrap();
+        assert_eq!(store.commits(),revision+1);
+        assert_eq!(store.graph().outgoing(id("equipment")),members);
+        assert!(old_edges.is_subset(&store.graph().links().collect()));
+        assert!(store.graph().node_count()-old_nodes<64);
+        let world=persist::load(&store).unwrap();
+        let field=id("location");
+        assert!(world.statements_with_role(field,ROLE_PREDICATE).is_empty());
+        let defaults=world.statements_with_role(field,ROLE_SUBJECT).into_iter()
+            .map(|s|decode_fact(&world.graph,s).unwrap())
+            .filter(|f|f.predicate==id("bapp-field-default-v1")).collect::<Vec<_>>();
+        assert_eq!(defaults.len(),1);
+        assert_eq!(defaults[0].object,id("home"));
+        let vocab=Vocabulary{instance_of:id("instance-of"),has_field:id("has-field"),value_type:id("value-type")};
+        for owner in [members[0],members[4999],members[9999]]{
+            assert_eq!(inspect_property(&store,store.commits(),vocab,owner,field,262144).unwrap().value,id("home"));
+        }
+    }
+    let evolved=fs::read(&wal).unwrap();
+    f.expect(&["app-evolve","dynamic-v1.bapp","dynamic-v2.bapp","shared-large","--shared-defaults"],r#"{"result":"already-evolved"}"#);
+    f.reject(&["app-evolve","dynamic-v1.bapp","dynamic-v2.bapp","shared-large"]);
+    f.expect(&["app","dynamic-v2.bapp","shared-large","inspect-location","camera","home"],r#"{"matches":1}"#);
+    let start=std::time::Instant::now();
+    f.expect(&["app","dynamic-v2.bapp","shared-large","location-count","home"],r#"{"matching":10000}"#);
+    eprintln!("10000 members shared-default count: {:?}",start.elapsed());
+    f.expect(&["app","dynamic-v2.bapp","shared-large","location-count","remote"],r#"{"matching":0}"#);
+    f.expect(&["app","dynamic-v2.bapp","shared-large","move","camera","home"],r#"{"changed":1}"#);
+    assert_eq!(fs::read(&wal).unwrap(),evolved);
+    // A staged override followed by a program failure publishes nothing.
+    fs::write(f.0.join("move-location.bina"),r#"import refs.input(index:Int)->Ref; import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+fn main()->Int {let changed:Bool=refs.set(refs.input(1),"location",refs.input(2));byte_at(bytes(0x),0)}"#).unwrap();
+    f.reject(&["app","dynamic-v2.bapp","shared-large","move","camera","remote"]);
+    assert_eq!(fs::read(&wal).unwrap(),evolved);
+    fs::write(f.0.join("move-location.bina"),MARK.replace("condition","location")).unwrap();
+    f.expect(&["app","dynamic-v2.bapp","shared-large","move","camera","remote"],r#"{"changed":1}"#);
+    f.expect(&["app","dynamic-v2.bapp","shared-large","inspect-location","camera","remote"],r#"{"matches":1}"#);
+    f.expect(&["app","dynamic-v2.bapp","shared-large","location-count","home"],r#"{"matching":9999}"#);
+    f.expect(&["app","dynamic-v2.bapp","shared-large","location-count","remote"],r#"{"matching":1}"#);
+    {
+        let store=Store::open(&f.0.join("shared-large")).unwrap();
+        let world=persist::load(&store).unwrap();
+        let field=store.symbols().resolve("location").unwrap();
+        let overrides=world.statements_with_role(field,ROLE_PREDICATE);
+        assert_eq!(overrides.len(),1);
+        let override_fact=decode_fact(&world.graph,overrides[0]).unwrap();
+        assert_eq!(override_fact.subject,store.symbols().resolve("camera").unwrap());
+        assert_eq!(override_fact.object,store.symbols().resolve("remote").unwrap());
+    }
+    f.expect(&["app","dynamic-v2.bapp","shared-large","move","camera","home"],r#"{"changed":1}"#);
+    f.expect(&["app","dynamic-v2.bapp","shared-large","append15","good"],r#"{"created":15}"#);
+    f.expect(&["app","dynamic-v2.bapp","shared-large","location-count","home"],r#"{"matching":10015}"#);
+    let store=Store::open(&f.0.join("shared-large")).unwrap();
+    let world=persist::load(&store).unwrap();
+    assert!(world.statements_with_role(store.symbols().resolve("location").unwrap(),ROLE_PREDICATE).is_empty());
+}
+
+#[test]
+fn torn_shared_default_recovers_and_second_transition_checks_metadata(){
+    use binary_grammar_exp::{persist,grammar::FactSpec};
+    let f=Fixture::new();
+    dynamic_evolution_sources(&f);
+    dynamic_seed_session(&f,"shared-torn",2);
+    let wal=f.0.join("shared-torn/wal/current.log");
+    let before=fs::read(&wal).unwrap();
+    f.expect(&["app-evolve","dynamic-v1.bapp","dynamic-v2.bapp","shared-torn","--shared-defaults"],r#"{"result":"evolved"}"#);
+    let after=fs::read(&wal).unwrap();
+    fs::OpenOptions::new().write(true).open(&wal).unwrap().set_len((before.len()+(after.len()-before.len())/2) as u64).unwrap();
+    f.expect(&["app","dynamic-v1.bapp","shared-torn","count","good"],r#"{"matching":64}"#);
+    f.reject(&["app","dynamic-v2.bapp","shared-torn","location-count","home"]);
+    assert_eq!(fs::read(&wal).unwrap(),before);
+    {
+        let store=Store::open(&f.0.join("shared-torn")).unwrap();
+        assert!(store.symbols().resolve("location").is_none());
+        assert!(store.symbols().resolve("bapp-field-default-v1").is_none());
+        assert_eq!(store.graph().out_degree(store.symbols().resolve("equipment").unwrap()),128);
+    }
+    f.expect(&["app-evolve","dynamic-v1.bapp","dynamic-v2.bapp","shared-torn","--shared-defaults"],r#"{"result":"evolved"}"#);
+    f.expect(&["app","dynamic-v2.bapp","shared-torn","location-count","home"],r#"{"matching":128}"#);
+    let v3=fs::read_to_string(f.0.join("dynamic-v2.bapp")).unwrap()+"class ExtraKind\nobjects ExtraKind extra-value\n";
+    fs::write(f.0.join("dynamic-v3.bapp"),v3).unwrap();
+    f.expect(&["app-evolve","dynamic-v2.bapp","dynamic-v3.bapp","shared-torn","--shared-defaults"],r#"{"result":"evolved"}"#);
+    f.expect(&["app","dynamic-v3.bapp","shared-torn","location-count","home"],r#"{"matching":128}"#);
+    {
+        let mut store=Store::open(&f.0.join("shared-torn")).unwrap();
+        let id=|s:&str|store.symbols().resolve(s).unwrap();
+        let mut world=persist::load(&store).unwrap();
+        world.assert_fact_raw(FactSpec::new(id("location"),id("bapp-field-default-v1"),id("home")));
+        persist::sync(&mut store,&world).unwrap();
+    }
+    let corrupted=fs::read(&wal).unwrap();
+    let count=f.run(&["app","dynamic-v3.bapp","shared-torn","location-count","home"]);
+    assert!(!count.status.success());
+    assert!(String::from_utf8_lossy(&count.stderr).contains("ambiguous single-valued property"));
+    let v4=fs::read_to_string(f.0.join("dynamic-v3.bapp")).unwrap()+"class ExtraKindTwo\nobjects ExtraKindTwo extra-value-two\n";
+    fs::write(f.0.join("dynamic-v4.bapp"),v4).unwrap();
+    let fail=f.run(&["app-evolve","dynamic-v3.bapp","dynamic-v4.bapp","shared-torn","--shared-defaults"]);
+    assert!(!fail.status.success());
+    assert!(String::from_utf8_lossy(&fail.stderr).contains("shared default relation disagrees"));
+    assert_eq!(fs::read(&wal).unwrap(),corrupted);
+}
+
+#[test]
+fn shared_default_with_wrong_type_is_rejected(){
+    use binary_grammar_exp::{persist,grammar::decode_fact};
+    use binary_pattern::kernel::{ROLE_SUBJECT,ROLE_OBJECT};
+    let f=Fixture::new();
+    dynamic_evolution_sources(&f);
+    dynamic_seed_session(&f,"shared-invalid",1);
+    f.expect(&["app-evolve","dynamic-v1.bapp","dynamic-v2.bapp","shared-invalid","--shared-defaults"],r#"{"result":"evolved"}"#);
+    let wal=f.0.join("shared-invalid/wal/current.log");
+    {
+        let mut store=Store::open(&f.0.join("shared-invalid")).unwrap();
+        let id=|s:&str|store.symbols().resolve(s).unwrap();
+        let world=persist::load(&store).unwrap();
+        let stmt=world.statements_with_role(id("location"),ROLE_SUBJECT).into_iter()
+            .find(|&s|decode_fact(&world.graph,s).unwrap().predicate==id("bapp-field-default-v1")).unwrap();
+        let binder=world.graph.outgoing(stmt).into_iter().find(|&b|world.graph.exists(b,ROLE_OBJECT)).unwrap();
+        let mut builder=store.builder();
+        builder.disconnect(binder,id("home")).connect(binder,id("good"));
+        store.commit(&builder.build()).unwrap();
+    }
+    let before=fs::read(&wal).unwrap();
+    let fail=f.run(&["app","dynamic-v2.bapp","shared-invalid","location-count","home"]);
+    assert!(!fail.status.success());
+    assert!(String::from_utf8_lossy(&fail.stderr).contains("declared default has wrong graph type"));
+    assert_eq!(fs::read(&wal).unwrap(),before);
+}
+
+#[test]
+fn shared_default_keeps_existing_constructor_source_unchanged(){
+    use binary_grammar_exp::persist;
+    use binary_pattern::kernel::ROLE_PREDICATE;
+    let f=Fixture::new();
+    dynamic_evolution_sources(&f);
+    // No change to the preexisting append program, signature, arguments or
+    // constants. The class default supplies the newly declared field.
+    let v2=fs::read_to_string(f.0.join("dynamic-v2.bapp")).unwrap()
+        .replace("append append-v2.bina DeviceCondition home","append append.bina DeviceCondition -")
+        +"op create-read create-read.bina DeviceCondition - equipment:r equipment 0 created\npoint create-read\nop missing-required missing-required.bina DepotLocation - equipment:r equipment 0 created\npoint missing-required\n";
+    fs::write(f.0.join("dynamic-v2.bapp"),v2).unwrap();
+    fs::write(f.0.join("create-read.bina"),r#"import refs.input(index:Int)->Ref;
+import refs.create(field:Bytes,value:Ref)->Ref; import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.named(name:Bytes)->Ref;
+fn main()->Int {let item:Ref=refs.create("condition",refs.input(1));if refs.get(item,"location")==refs.named("home"){1}else{0}}"#).unwrap();
+    fs::write(f.0.join("missing-required.bina"),r#"import refs.input(index:Int)->Ref;import refs.create(field:Bytes,value:Ref)->Ref;
+fn main()->Int {let item:Ref=refs.create("location",refs.input(1));1}"#).unwrap();
+    let constructor=fs::read(f.0.join("append.bina")).unwrap();
+    dynamic_seed_session(&f,"implicit-store",2);
+    f.expect(&["app-evolve","dynamic-v1.bapp","dynamic-v2.bapp","implicit-store","--shared-defaults"],r#"{"result":"evolved"}"#);
+    f.expect(&["app","dynamic-v2.bapp","implicit-store","append","good"],r#"{"created":64}"#);
+    assert_eq!(fs::read(f.0.join("append.bina")).unwrap(),constructor);
+    f.expect(&["app","dynamic-v2.bapp","implicit-store","create-read","good"],r#"{"created":1}"#);
+    f.expect(&["app","dynamic-v2.bapp","implicit-store","location-count","home"],r#"{"matching":193}"#);
+    let wal=f.0.join("implicit-store/wal/current.log");
+    let before=fs::read(&wal).unwrap();
+    f.reject(&["app","dynamic-v2.bapp","implicit-store","missing-required","remote"]);
+    assert_eq!(fs::read(&wal).unwrap(),before);
+    let store=Store::open(&f.0.join("implicit-store")).unwrap();
+    let world=persist::load(&store).unwrap();
+    assert_eq!(store.graph().out_degree(store.symbols().resolve("equipment").unwrap()),193);
+    assert!(world.statements_with_role(store.symbols().resolve("location").unwrap(),ROLE_PREDICATE).is_empty());
+}
+
+#[test]
 fn ten_thousand_dynamic_devices_persist_without_growing_declaration() {
     use std::io::Write;
     use std::process::Stdio;

@@ -25,9 +25,23 @@ pub struct SlotGrant<'a> {
     pub targets: &'a [NodeId],
 }
 
+#[derive(Clone,Copy)]
+pub(crate) struct FactAddress {
+    pub(crate) statement:NodeId,
+    pub(crate) binders:[NodeId;3],
+    pub(crate) value_binding:NodeId,
+}
+#[derive(Clone,Copy)]
+pub(crate) enum SlotLocation {
+    Stored(NodeId),
+    Override{address:FactAddress,default:NodeId},
+    // A checked class default is a logical value, not an existing edge.
+    Deferred { owner: NodeId, field: NodeId },
+}
+
 #[derive(Clone)]
 pub(crate) struct Slot {
-    pub(crate) binding: NodeId,
+    pub(crate) location: SlotLocation,
     pub(crate) initial: NodeId,
     pub(crate) current: NodeId,
     pub(crate) writable: bool,
@@ -46,6 +60,7 @@ pub(crate) struct Constructor {
     pub(crate) scoped: bool,
     pub(crate) remaining:usize,
     pub(crate) fields: BTreeMap<NodeId, BTreeSet<NodeId>>,
+    pub(crate) defaults:BTreeMap<NodeId,NodeId>,
 }
 
 /// Only a successful invocation returns new, committed object identities.
@@ -232,8 +247,9 @@ impl ReferenceEffects<'_,'_> {
             .constructor
             .as_ref()
             .ok_or("constructor absent or already used")?;
-        if args.len() != plan.fields.len() * 2 {
-            return Err("constructor requires every declared field exactly once".into());
+        if args.len()%2!=0||args.len()>plan.fields.len()*2
+            ||args.len()/2<plan.fields.len()-plan.defaults.len(){
+            return Err("constructor requires each non-default field exactly once".into());
         }
         let pairs = args
             .chunks_exact(2)
@@ -264,8 +280,8 @@ impl ReferenceEffects<'_,'_> {
             .take()
             .ok_or("constructor absent or already used")?;
         if plan.remaining>1&&(plan.scoped||self.policy.is_some()){return Err("multi-creation requires ordinary durable grant".into());}
-        if plan.remaining==0||pairs.len() != plan.fields.len() || self.handles.len() >= MAX_HANDLES {
-            return Err("constructor requires every declared field exactly once".into());
+        if plan.remaining==0||pairs.len()>plan.fields.len()||self.handles.len()>=MAX_HANDLES{
+            return Err("constructor requires each non-default field exactly once".into());
         }
         let mut values = BTreeMap::new();
         for (field, value) in pairs {
@@ -278,26 +294,36 @@ impl ReferenceEffects<'_,'_> {
                 return Err("invalid constructor field or value type".into());
             }
         }
+        for (&field,&default) in &plan.defaults{
+            values.entry(field).or_insert(default);
+        }
+        if values.len()!=plan.fields.len(){return Err("constructor requires each non-default field exactly once".into());}
         if let Some(v)=self.values.as_mut(){v.check_sequence_constructor(&values)?;}
         let needed = 1 + 4 * (1 + plan.fields.len()) as u64;
         if self.builder.peek_next_id().checked_add(needed).is_none() {
             return Err("node identity exhausted".into());
         }
-        let (owner, bindings) = if let Some(policy) = self.policy.as_deref_mut() {
+        let (owner, locations) = if let Some(policy) = self.policy.as_deref_mut() {
             let layout = policy.construction_plan(plan.fields.len(), !plan.scoped)?;
-            stage_construction(&mut self.builder, &plan, &values, layout.as_slice())?
+            let (owner,bindings)=stage_construction(&mut self.builder,&plan,&values,layout.as_slice())?;
+            (owner,bindings.into_iter().map(SlotLocation::Stored).collect::<Vec<_>>())
         } else {
             let owner = self.builder.create_node();
             stage_plain_fact(&mut self.builder, owner, plan.instance_of, plan.class);
             if !plan.scoped {
                 self.builder.connect(plan.root, owner);
             }
-            let bindings = plan
-                .fields
-                .keys()
-                .map(|field| stage_plain_fact(&mut self.builder, owner, *field, values[field]))
-                .collect::<Vec<_>>();
-            (owner, bindings)
+            let locations=plan.fields.keys().map(|&field|{
+                let value=values[&field];
+                match plan.defaults.get(&field).copied(){
+                    Some(default) if value==default=>SlotLocation::Deferred{owner,field},
+                    Some(default)=>SlotLocation::Override{
+                        address:stage_plain_fact_address(&mut self.builder,owner,field,value),default,
+                    },
+                    None=>SlotLocation::Stored(stage_plain_fact(&mut self.builder,owner,field,value)),
+                }
+            }).collect::<Vec<_>>();
+            (owner,locations)
         };
         if plan.scoped {
             self.pending = Some((owner, plan.root));
@@ -307,7 +333,7 @@ impl ReferenceEffects<'_,'_> {
         // bounded durable creation is explicitly granted. The final use
         // moves the target sets, preserving the old single-create path.
         let fields=if plan.remaining>0{plan.fields.clone()}else{std::mem::take(&mut plan.fields)};
-        for ((field, targets), binding) in fields.into_iter().zip(bindings) {
+        for ((field, targets), location) in fields.into_iter().zip(locations) {
             let value = values[&field];
             if let Some(index) = &mut self.query_index {
                 index.entry(field).or_default().entry(value).or_default().insert(owner);
@@ -315,7 +341,7 @@ impl ReferenceEffects<'_,'_> {
             self.slots.insert(
                 (owner, field),
                 Slot {
-                    binding,
+                    location,
                     initial: value,
                     current: value,
                     writable: !self.values.as_ref().is_some_and(|v|v.fields.contains(&field)),
@@ -409,21 +435,19 @@ fn stage_plain_fact(
     predicate: NodeId,
     object: NodeId,
 ) -> NodeId {
-    let stmt = builder.create_node();
-    builder.connect(stmt, MARKER_STATEMENT);
-    let mut binding = stmt;
-    for (role, value) in [
-        (ROLE_SUBJECT, subject),
-        (ROLE_PREDICATE, predicate),
-        (ROLE_OBJECT, object),
-    ] {
-        binding = builder.create_node();
-        builder
-            .connect(stmt, binding)
-            .connect(binding, role)
-            .connect(binding, value);
+    stage_plain_fact_address(builder,subject,predicate,object).value_binding
+}
+
+fn stage_plain_fact_address(builder:&mut ChangeSetBuilder,subject:NodeId,predicate:NodeId,object:NodeId)->FactAddress{
+    let statement=builder.create_node();
+    builder.connect(statement,MARKER_STATEMENT);
+    let mut binders=[statement;3];
+    for (i,(role,value)) in [(ROLE_SUBJECT,subject),(ROLE_PREDICATE,predicate),(ROLE_OBJECT,object)].into_iter().enumerate(){
+        let binding=builder.create_node();
+        binders[i]=binding;
+        builder.connect(statement,binding).connect(binding,role).connect(binding,value);
     }
-    binding
+    FactAddress{statement,binders,value_binding:binders[2]}
 }
 
 impl ReferenceEffects<'_,'_>{
@@ -512,8 +536,8 @@ impl HostImports for ReferenceEffects<'_,'_> {
             ("rows", [Ty::Ref], Ty::Int) | ("snapshot", [Ty::Ref, Ty::Int, Ty::Int], Ty::Int) => true,
             ("create", [Ty::Bytes], Ty::Int | Ty::Ref) => self.constructor.is_some(),
             ("create", parameters, Ty::Ref) => self.constructor.as_ref().is_some_and(|plan| {
-                parameters.len() == plan.fields.len() * 2
-                    && parameters.len() <= 32
+                parameters.len()%2==0&&parameters.len()/2>=plan.fields.len()-plan.defaults.len()
+                    && parameters.len()<=plan.fields.len()*2&&parameters.len()<=32
                     && parameters
                         .chunks_exact(2)
                         .all(|pair| matches!(pair[0], Ty::Bytes | Ty::Ref) && pair[1] == Ty::Ref)
@@ -708,7 +732,7 @@ impl HostImports for ReferenceEffects<'_,'_> {
             self.reference_index(owner)?;
             return Ok(Val::Ref(owner));
         }
-        if import.name == "create" && import.parameters.len() > 1 {
+        if import.name == "create" && import.parameters.len() != 1 {
             return self.create_named(args);
         }
         // Resolve a field name only in the granted slots of this object.
@@ -875,7 +899,7 @@ pub fn run_references(
         slots.insert(
             (grant.owner, grant.slot),
             Slot {
-                binding: grant.slot,
+                location:SlotLocation::Stored(grant.slot),
                 initial: value,
                 current: value,
                 writable: grant.writable,
@@ -1091,9 +1115,10 @@ fn stage_replacements(
                     {
                         return Err("missing or unauthorized replacement plan operation".into());
                     }
-                    builder
-                        .disconnect(field.binding, field.initial)
-                        .connect(field.binding, field.current);
+                    let SlotLocation::Stored(binding)=field.location else{
+                        return Err("replacement policy cannot materialize deferred field".into());
+                    };
+                    builder.disconnect(binding,field.initial).connect(binding,field.current);
                 }
             }
             if records.next().is_some() {
@@ -1103,9 +1128,25 @@ fn stage_replacements(
     } else {
         for field in fields {
             if field.initial != field.current {
-                builder
-                    .disconnect(field.binding, field.initial)
-                    .connect(field.binding, field.current);
+                match field.location {
+                    SlotLocation::Stored(binding)=>{
+                        builder.disconnect(binding,field.initial).connect(binding,field.current);
+                    }
+                    SlotLocation::Deferred{owner,field:predicate}=>{
+                        stage_plain_fact(builder,owner,predicate,field.current);
+                    }
+                    SlotLocation::Override{address,default}=>{
+                        if field.current==default{
+                            // Plain fact was checked exclusive and unreferenced.
+                            // Removing its statement/bindings restores the class default.
+                            builder.remove_node(address.statement);
+                            for binding in address.binders{builder.remove_node(binding);}
+                        }else{
+                            builder.disconnect(address.value_binding,field.initial)
+                                .connect(address.value_binding,field.current);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1143,6 +1184,7 @@ mod construction_tests {
                     scoped,
                     remaining:1,
                     fields,
+                    defaults:BTreeMap::new(),
                 };
                 let mut expected = ChangeSetBuilder::new(4000);
                 let owner = expected.create_node();

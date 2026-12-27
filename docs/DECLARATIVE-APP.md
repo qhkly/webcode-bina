@@ -204,6 +204,16 @@ membership, not only the declaration seeds. The existing 1024-default-fact
 atomic materialization budget applies to the actual population; an oversized
 transition refuses before any durable changes.
 See [dynamic-object evolution](LIVE-DYNAMIC-EVOLUTION-PILOT.md).
+
+For a controlled experiment, the optional command flag `--shared-defaults`
+uses the same explicit `default Class field object` declaration but records
+one field-level default relation instead of a fact per existing instance.
+A typed read inherits it unless there is an explicit override. Constructors
+can omit a defaulted field, and setting an override back to the default
+removes its plain checked property statement. Raw graph traversal sees
+the single default relation and explicit overrides; typed queries resolve
+effective values. Existing declarations without this mode behave as before.
+See [10,000-instance shared defaults and SQL comparison](SHARED-DEFAULT-RELATION-PILOT.md).
 A repeated exact transition is a no-op; an old declaration cannot be used as
 the current one. No optional-field semantics, general schema migration,
 permission subsystem, distributed migration, or source-code signing is added.

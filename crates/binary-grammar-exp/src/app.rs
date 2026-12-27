@@ -6,7 +6,7 @@ pub mod local_service;
 pub mod http_service;
 mod read_service;
 mod evolution;
-pub use evolution::evolve_cli;
+pub use evolution::{evolve_cli,evolve_cli_with_defaults};
 mod interface;
 pub mod publication;
 use crate::reference_io::SessionMemory;
@@ -341,6 +341,7 @@ impl App {
             unique(label)?;
         }
         unique(&self.fingerprint)?;
+        unique(crate::typed_reference_io::APP_DEFAULT_RELATION)?;
         for (class, fields) in &self.classes {
             unique(class)?;
             for (field, ty) in fields {

@@ -2,6 +2,7 @@
 //! class/seed/collection subgraphs without rewriting existing values.
 use super::*;
 use binary_storage::Op;
+use crate::typed_reference_io::APP_DEFAULT_RELATION;
 
 const IDENTITY: &str = "bapp-app-identity";
 const MAX_DEFAULTS: usize = 1024;
@@ -28,7 +29,7 @@ fn output_compatible(old: &Output, new: &Output) -> bool {
 
 /// Validate declarations before opening the graph. Existing data and grants
 /// are never inferred from changed initialization values.
-fn plan(old: &App, new: &App) -> R<Vec<Addition>> {
+fn plan(old: &App, new: &App, shared_defaults:bool) -> R<Vec<Addition>> {
     if !plain_local(old) || !plain_local(new) {
         return Err("additive evolution supports plain local apps".into());
     }
@@ -100,7 +101,7 @@ fn plan(old: &App, new: &App) -> R<Vec<Addition>> {
             }
         }
     }
-    if filled > MAX_DEFAULTS {
+    if !shared_defaults && filled > MAX_DEFAULTS {
         return Err("evolution default budget".into());
     }
     for (name, object) in &new.objects {
@@ -148,10 +149,13 @@ fn qualified(label: &str, id: NodeId) -> String {
     format!("{label}\u{1f}{}", id.0)
 }
 
-fn receipt(old: &App, new: &App) -> String {
+fn receipt(old: &App, new: &App, shared_defaults:bool) -> String {
+    // Keep the historical materialized receipt stable. The experimental
+    // mode cannot claim an already-completed transition of the other mode.
+    let suffix=if shared_defaults{":shared-defaults-v1"}else{""};
     format!(
         "bapp-evo-{:x}",
-        Sha256::digest(format!("{}:{}", old.fingerprint, new.fingerprint).as_bytes())
+        Sha256::digest(format!("{}:{}{suffix}", old.fingerprint, new.fingerprint).as_bytes())
     )
 }
 
@@ -192,7 +196,7 @@ fn live_instances(world:&mut World, instance:NodeId)->R<BTreeMap<NodeId,NodeId>>
 }
 
 fn default_targets(old:&App,store:&Store,world:&mut World,instance:NodeId,
-    additions:&[Addition])->R<BTreeMap<NodeId,Vec<NodeId>>>{
+    additions:&[Addition],shared_defaults:bool)->R<BTreeMap<NodeId,Vec<NodeId>>>{
     if additions.is_empty(){return Ok(BTreeMap::new());}
     let instances=live_instances(world,instance)?;
     // Old source objects and actual durable membership must still mean the
@@ -218,6 +222,9 @@ fn default_targets(old:&App,store:&Store,world:&mut World,instance:NodeId,
             }
         }
     }
+    // Shared defaults do not allocate per-instance relations. The live
+    // census above still checks the actual pre-upgrade graph.
+    if shared_defaults{return Ok(BTreeMap::new());}
     let classes=additions.iter().map(|(class,_,_,_)|App::id(store,class)).collect::<R<BTreeSet<_>>>()?;
     let mut targets:BTreeMap<NodeId,Vec<NodeId>>=BTreeMap::new();
     for (object,class) in instances{
@@ -232,12 +239,47 @@ fn default_targets(old:&App,store:&Store,world:&mut World,instance:NodeId,
     Ok(targets)
 }
 
-pub fn evolve_cli(old_path: &Path, new_path: &Path, dir: &Path) -> R<String> {
+/// The reserved predicate is owned by the shared-default schema. Never
+/// repurpose a preexisting unrelated symbol or silently accept drift.
+fn validate_shared_defaults(old:&App,store:&Store,world:&World)->R<()>{
+    use binary_pattern::kernel::{MARKER_STATEMENT,ROLE_PREDICATE};
+    use crate::grammar::{decode_fact,is_experiment_kernel,is_statement};
+    let Some(predicate)=store.symbols().resolve(APP_DEFAULT_RELATION)else{return Ok(());};
+    if is_experiment_kernel(predicate)||is_statement(&world.graph,predicate)
+        ||VOCAB.iter().any(|label|store.symbols().resolve(label)==Some(predicate))
+        ||world.graph.incoming(predicate).into_iter().any(|n|is_statement(&world.graph,n)){
+        return Err("invalid shared default predicate".into());
+    }
+    let expected=old.defaults.iter().map(|((_,field),value)|Ok((App::id(store,field)?,App::id(store,value)?)))
+        .collect::<R<BTreeMap<_,_>>>()?;
+    let statements=world.statements_with_role(predicate,ROLE_PREDICATE);
+    if statements.is_empty(){return Err("shared default predicate collision".into());}
+    let mut seen=BTreeSet::new();
+    for stmt in statements{
+        let children=world.graph.outgoing(stmt);
+        if children.len()!=4||world.graph.in_degree(stmt)!=0
+            ||children.iter().any(|&b|b!=MARKER_STATEMENT&&(is_experiment_kernel(b)||world.graph.in_degree(b)!=1)){
+            return Err("invalid shared default relation shape".into());
+        }
+        let fact=decode_fact(&world.graph,stmt).map_err(|e|e.to_string())?;
+        if fact.predicate!=predicate||fact.is_negated()||fact.forgotten||!seen.insert(fact.subject)
+            ||expected.get(&fact.subject)!=Some(&fact.object){
+            return Err("shared default relation disagrees with current declaration".into());
+        }
+    }
+    Ok(())
+}
+
+pub fn evolve_cli(old_path:&Path,new_path:&Path,dir:&Path)->R<String>{
+    evolve_cli_with_defaults(old_path,new_path,dir,false)
+}
+
+pub fn evolve_cli_with_defaults(old_path: &Path, new_path: &Path, dir: &Path,shared_defaults:bool) -> R<String> {
     let old = App::parse(&read_bounded(old_path, MAX_DECLARATION)?)?;
     let new = App::parse(&read_bounded(new_path, MAX_DECLARATION)?)?;
-    let additions = plan(&old, &new)?;
+    let additions = plan(&old, &new,shared_defaults)?;
     let mut store = Store::open(dir).map_err(|e| e.to_string())?;
-    let proof = receipt(&old, &new);
+    let proof = receipt(&old, &new,shared_defaults);
     if let Some(current) = store.symbols().resolve(&new.fingerprint) {
         if store.symbols().resolve(IDENTITY) == Some(current)
             && store.symbols().resolve(&proof) == Some(current)
@@ -259,10 +301,21 @@ pub fn evolve_cli(old_path: &Path, new_path: &Path, dir: &Path) -> R<String> {
     }
 
     let mut world = persist::load(&store).map_err(|e| e.to_string())?;
+    validate_shared_defaults(&old,&store,&world)?;
     let instance = App::id(&store, VOCAB[0])?;
     let has_field = App::id(&store, VOCAB[1])?;
     let value_type = App::id(&store, VOCAB[2])?;
-    let targets=default_targets(&old,&store,&mut world,instance,&additions)?;
+    let targets=default_targets(&old,&store,&mut world,instance,&additions,shared_defaults)?;
+    let default_relation=if shared_defaults&&!additions.is_empty(){
+        let predicate=world.intern(APP_DEFAULT_RELATION);
+        if [instance,has_field,value_type].contains(&predicate)
+            ||crate::grammar::is_experiment_kernel(predicate)
+            ||crate::grammar::is_statement(&world.graph,predicate)
+            ||world.graph.incoming(predicate).into_iter().any(|n|crate::grammar::is_statement(&world.graph,n)){
+            return Err("invalid shared default predicate".into());
+        }
+        Some(predicate)
+    }else{None};
     // A colliding existing symbol cannot be interpreted as a new definition.
     for name in new
         .classes
@@ -326,7 +379,9 @@ pub fn evolve_cli(old_path: &Path, new_path: &Path, dir: &Path) -> R<String> {
         let d = world.intern(default);
         world.assert_fact_raw(FactSpec::new(c, has_field, f));
         world.assert_fact_raw(FactSpec::new(f, value_type, t));
-        if let Some(objects)=targets.get(&c){
+        if let Some(predicate)=default_relation{
+            world.assert_fact_raw(FactSpec::new(f,predicate,d));
+        }else if let Some(objects)=targets.get(&c){
             for &object in objects{
                 world.assert_fact_raw(FactSpec::new(object,f,d));
             }

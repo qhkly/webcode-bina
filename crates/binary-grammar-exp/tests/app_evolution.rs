@@ -2231,15 +2231,66 @@ fn compatible_operation_only_upgrade_preserves_existing_graph_and_grants() {
     f.expect(&["app","old.bapp","ops-store","borrow","camera","alice"],r#"{"result":"borrowed"}"#);
     let path=f.0.join("ops-store");
     let before=fs::read(path.join("wal/current.log")).unwrap();
-    let ids={let s=Store::open(&path).unwrap();["camera","alice","equipment","held-by"].map(|name|s.symbols().resolve(name).unwrap())};
+    let (ids,links,nodes)={let s=Store::open(&path).unwrap();(["camera","alice","equipment","held-by"].map(|name|s.symbols().resolve(name).unwrap()),s.graph().links().collect::<std::collections::BTreeSet<_>>(),s.graph().node_count())};
     f.reject(&["app-evolve","old.bapp","ops-invalid.bapp","ops-store"]);
     assert_eq!(fs::read(path.join("wal/current.log")).unwrap(),before);
     f.expect(&["app-evolve","old.bapp","ops-next.bapp","ops-store"],r#"{"result":"evolved"}"#);
     assert!(fs::read(path.join("wal/current.log")).unwrap().starts_with(&before));
     let s=Store::open(&path).unwrap();
     assert_eq!(["camera","alice","equipment","held-by"].map(|name|s.symbols().resolve(name).unwrap()),ids);
+    assert_eq!(s.graph().links().collect::<std::collections::BTreeSet<_>>(),links);
+    assert_eq!(s.graph().node_count(),nodes);
     drop(s);
     f.expect(&["app","ops-next.bapp","ops-store","held","camera","alice"],r#"{"held":1}"#);
     f.expect(&["app","ops-next.bapp","ops-store","held-again","camera","alice"],r#"{"held":1}"#);
     f.expect(&["app-evolve","old.bapp","ops-next.bapp","ops-store"],r#"{"result":"already-evolved"}"#);
+}
+
+#[test]
+fn independent_text_domain_and_read_projection_can_extend_live_app() {
+    let f=Fixture::new();
+    let next=OLD.to_owned()+r#"class NoteValue
+class NoteScope
+class Note subject:Device content:NoteValue
+objects NoteScope notes-scope
+collection notes Note
+text-domain note-domain NoteValue notes-scope
+op attach attach.bina Device,NoteValue - notes:r notes 0 result=1:recorded
+value-use attach note-domain 1 content
+op read-note read-note.bina Device - notes:r - 0 record=value
+value-read read-note note-domain
+"#;
+    fs::write(f.0.join("note-next.bapp"),&next).unwrap();
+    fs::write(f.0.join("attach.bina"),r#"import refs.input(i:Int)->Ref;
+import keys.input(i:Int)->Bytes;
+import keys.intern(b:Bytes)->Ref;
+import refs.create(k:Bytes,v:Ref,k2:Bytes,v2:Ref)->Ref;
+fn main()->Int {let note:Ref=refs.create("subject",refs.input(1),"content",keys.intern(keys.input(1)));1}"#).unwrap();
+    fs::write(f.0.join("read-note.bina"),r#"import refs.input(i:Int)->Ref;
+import refs.named(n:Bytes)->Ref;
+import refs.find(field:Ref,value:Ref)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import keys.bytes(v:Ref)->Bytes;
+import result.record(k:Bytes,v:Bytes)->Bool;
+fn main()->Bool {let note:Ref=refs.find(refs.named("subject"),refs.input(1));result.record("text",keys.bytes(refs.get(note,"content")))}"#).unwrap();
+    f.expect(&["app","old.bapp","note-store","init"],r#"{"result":"initialized"}"#);
+    f.expect(&["app","old.bapp","note-store","borrow","camera","alice"],r#"{"result":"borrowed"}"#);
+    let path=f.0.join("note-store");
+    let before=fs::read(path.join("wal/current.log")).unwrap();
+    let (ids,links)={let s=Store::open(&path).unwrap();(["camera","alice","equipment","held-by"].map(|name|s.symbols().resolve(name).unwrap()),s.graph().links().collect::<std::collections::BTreeSet<_>>())};
+    f.expect(&["app-evolve","old.bapp","note-next.bapp","note-store"],r#"{"result":"evolved"}"#);
+    assert!(fs::read(path.join("wal/current.log")).unwrap().starts_with(&before));
+    let s=Store::open(&path).unwrap();
+    assert_eq!(["camera","alice","equipment","held-by"].map(|name|s.symbols().resolve(name).unwrap()),ids);
+    assert!(links.is_subset(&s.graph().links().collect()));
+    drop(s);
+    f.expect(&["app","note-next.bapp","note-store","held","camera","alice"],r#"{"held":1}"#);
+    f.expect(&["app","note-next.bapp","note-store","attach","camera","text:e4b8ade69687"],r#"{"result":"recorded"}"#);
+    f.expect(&["app","note-next.bapp","note-store","read-note","camera"],r#"{"value":{"text":"中文"}}"#);
+    let after=fs::read(path.join("wal/current.log")).unwrap();
+    let invalid=next.replace("text-domain note-domain NoteValue notes-scope","value-domain note-domain NoteValue notes-scope");
+    fs::write(f.0.join("note-invalid.bapp"),invalid).unwrap();
+    f.reject(&["app-evolve","note-next.bapp","note-invalid.bapp","note-store"]);
+    assert_eq!(fs::read(path.join("wal/current.log")).unwrap(),after);
+    f.expect(&["app","note-next.bapp","note-store","read-note","camera"],r#"{"value":{"text":"中文"}}"#);
 }

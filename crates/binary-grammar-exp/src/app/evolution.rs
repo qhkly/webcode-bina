@@ -13,7 +13,7 @@ fn plain_local(app: &App) -> bool {
         && app.interface_versions.is_empty()
         && app.interface_command.is_none()
         && app.artifacts.is_empty()
-        && app.value_uses.values().all(|usage|matches!(usage.mode,ValueUseMode::Exact|ValueUseMode::ExactRead))
+        && app.value_uses.values().all(|usage|matches!(usage.mode,ValueUseMode::Exact|ValueUseMode::ExactRead|ValueUseMode::Read))
 }
 
 fn output_compatible(old: &Output, new: &Output) -> bool {
@@ -33,10 +33,21 @@ fn plan(old: &App, new: &App, shared_defaults:bool) -> R<Vec<Addition>> {
         return Err("additive evolution supports plain local apps".into());
     }
     // Persisted dynamic identities are part of the same graph. Only the
-    // ordinary schema may evolve here; their layouts and existing operation
-    // bindings stay byte-for-byte equivalent in meaning.
-    if old.value_domains!=new.value_domains {
+    // ordinary schema and new independent domains may evolve here; existing
+    // layouts and existing operation bindings stay equivalent in meaning.
+    if old.value_domains.iter().any(|(name,domain)|new.value_domains.get(name)!=Some(domain)) {
         return Err("existing value domains must remain unchanged".into());
+    }
+    // An unused new nominal kind gets its canonical layout exactly as init.
+    // Existing value kinds can share their established compatible layout;
+    // never reinterpret an unrelated old kind as a value layout.
+    for (name,domain) in &new.value_domains {
+        if !old.value_domains.contains_key(name)
+            && old.classes.contains_key(&domain.kind)
+            && !old.value_domains.values().any(|d|d.kind==domain.kind && d.encoding==domain.encoding)
+        {
+            return Err("new value domain requires a new or established value kind".into());
+        }
     }
     if old.operations.keys().any(|name|old.value_uses.get(name)!=new.value_uses.get(name)){
         return Err("existing operation value binding changed".into());
@@ -75,6 +86,7 @@ fn plan(old: &App, new: &App, shared_defaults:bool) -> R<Vec<Addition>> {
         && new.relations.len() == old.relations.len()
         && new.point_operations == old.point_operations
         && new.operations == old.operations
+        && new.value_domains == old.value_domains
     {
         return Err("no additive schema or compatible operation changes".into());
     }
@@ -360,6 +372,7 @@ pub fn evolve_cli_with_defaults(old_path: &Path, new_path: &Path, dir: &Path,sha
         )
         .chain(additions.iter().map(|(_, field, _, _)| field))
         .chain(new.relations.keys().filter(|r|!old.relations.contains_key(*r)))
+        .chain(new.value_domains.keys().filter(|r|!old.value_domains.contains_key(*r)))
     {
         if store.symbols().resolve(name).is_some() {
             return Err("new schema symbol already present".into());
@@ -428,6 +441,22 @@ pub fn evolve_cli_with_defaults(old_path: &Path, new_path: &Path, dir: &Path,sha
             for &object in objects{
                 world.assert_fact_raw(FactSpec::new(object,f,d));
             }
+        }
+    }
+    let mut layouts: BTreeSet<_> = old.value_domains.values().map(|d|d.kind.as_str()).collect();
+    for (name,domain) in &new.value_domains {
+        if old.value_domains.contains_key(name){continue;}
+        let members_label=value_members(name);
+        if store.symbols().resolve(&members_label).is_some(){
+            return Err("new value membership symbol already present".into());
+        }
+        let kind=world.intern(&domain.kind);
+        let scope=world.intern(&domain.scope);
+        let root=world.intern(name);
+        let members=world.intern(&members_label);
+        if layouts.insert(domain.kind.as_str()){install_layout(&mut world.graph,kind)?;}
+        for child in [kind,scope,members] {
+            world.graph.connect(root,child).map_err(|e|e.to_string())?;
         }
     }
     // Retire both the plain and qualified alias: leaving the qualified alias

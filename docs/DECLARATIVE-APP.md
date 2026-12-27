@@ -374,3 +374,13 @@ UTF-8 keys (256 bytes each); text uses the existing bounded Bytes type.
 Invalid values, duplicate keys, absent or repeated record construction, or false
 return fail before commit. Old result contracts are unchanged. Record outputs
 are local app contracts, not yet published interface contracts.
+
+Compatible local operation-only declaration changes may evolve the existing
+application without adding a schema field. New independent value domains may
+also be installed additively using the same initialization layout, while
+existing domain identities, encodings, and operation bindings remain unchanged.
+A new domain may use a newly introduced value kind or share a compatible
+established value kind; unrelated old kinds are not reinterpreted as value
+layouts. Read-only value readback and record projection may be introduced in the
+same upgrade. Existing operation signature, scope, creation, output and write
+budgets remain subject to the existing compatibility checks.

@@ -227,6 +227,59 @@ fn http_start(f: &Fixture, token: &str) -> (Worker, String) {
 fn http_start_ops(f: &Fixture, token: &str, operations: &[&str]) -> (Worker, String) {
     http_start_mode(f, token, operations, None)
 }
+// The service appends its readiness record to stderr. The reader may see
+// any prefix of that record, even between "address=" and the bound socket.
+// Do not interpret the final incomplete line as a readiness signal.
+fn http_ready_address(log: &[u8]) -> Result<Option<String>, String> {
+    let prefix = b"BINA_HTTP_READY address=";
+    for line in log.split_inclusive(|b| *b == b'\n') {
+        if !line.ends_with(b"\n") {
+            break;
+        }
+        let Some(fields) = line.strip_prefix(prefix) else {
+            continue;
+        };
+        let fields = std::str::from_utf8(fields).map_err(|e| e.to_string())?;
+        let address = fields
+            .split_whitespace()
+            .next()
+            .ok_or("missing readiness address")?;
+        let bound: std::net::SocketAddrV4 = address
+            .parse()
+            .map_err(|_| format!("invalid readiness address {address:?}"))?;
+        if *bound.ip() != std::net::Ipv4Addr::LOCALHOST || bound.port() == 0 {
+            return Err(format!("unexpected readiness address {bound}"));
+        }
+        return Ok(Some(bound.to_string()));
+    }
+    Ok(None)
+}
+
+#[test]
+fn http_readiness_requires_complete_log_record() {
+    let full = b"BINA_HTTP_READY address=127.0.0.1:43123 read_operations=2 command_pilot=true\n";
+    for cut in 0..full.len() {
+        assert_eq!(http_ready_address(&full[..cut]).unwrap(), None, "prefix {cut}");
+    }
+    assert_eq!(
+        http_ready_address(full).unwrap(),
+        Some("127.0.0.1:43123".to_owned())
+    );
+    assert_eq!(
+        http_ready_address(b"other stderr\nBINA_HTTP_READY address=").unwrap(),
+        None
+    );
+    assert_eq!(http_ready_address(b"unrelated \xff\n").unwrap(), None);
+    for malformed in [
+        &b"BINA_HTTP_READY address=\n"[..],
+        &b"BINA_HTTP_READY address=127.0.0.1:0\n"[..],
+        &b"BINA_HTTP_READY address=0.0.0.0:43123\n"[..],
+        &b"BINA_HTTP_READY address=127.0.0.1:bad\n"[..],
+    ] {
+        assert!(http_ready_address(malformed).is_err());
+    }
+}
+
 fn http_start_mode(
     f: &Fixture,
     token: &str,
@@ -234,7 +287,9 @@ fn http_start_mode(
     pilot: Option<&str>,
 ) -> (Worker, String) {
     let log = f.root.join("http-audit");
-    let previous = fs::read_to_string(&log).unwrap_or_default().len();
+    let previous = fs::metadata(&log)
+        .map(|m| m.len() as usize)
+        .unwrap_or_default();
     let err = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -272,18 +327,9 @@ fn http_start_mode(
     let start = Instant::now();
     let addr = loop {
         assert!(w.0.try_wait().unwrap().is_none());
-        let log = fs::read_to_string(&log).unwrap();
-        if let Some(line) = log[previous..]
-            .lines()
-            .find(|l| l.contains("BINA_HTTP_READY address="))
-        {
-            break line
-                .split_whitespace()
-                .nth(1)
-                .unwrap()
-                .strip_prefix("address=")
-                .unwrap()
-                .to_owned();
+        let log = fs::read(&log).unwrap();
+        if let Some(address) = http_ready_address(&log[previous..]).unwrap() {
+            break address;
         }
         assert!(start.elapsed() < Duration::from_secs(5));
         thread::sleep(Duration::from_millis(20));

@@ -437,6 +437,19 @@ fn cli() -> R<()> {
                 println!("{}",binary_grammar_exp::collections::run_source_auto(&s,&a[1])?);
                 return Ok(());
             }
+            if a[0] == "check" && a.len() == 2 {
+                let checked = compiler::check_source_diagnostic(&s).map_err(|d| {
+                    match d.span {
+                        Some(span) => format!(
+                            "{}\n  --> {}:{}:{}", d.message, path.display(),
+                            span.start_line, span.start_column
+                        ),
+                        None => d.message,
+                    }
+                })?;
+                print_checked_type(&checked);
+                return Ok(());
+            }
             compiler::source_to_graph(&s)?
         } else {
             s
@@ -533,17 +546,7 @@ fn cli() -> R<()> {
                 statement.0, added.0, f.subject.0, expected.0, new.0
             );
         }
-        "check" if a.len() == 2 => {
-            if expr.imports().is_empty() {
-                println!("OK: {:?}", expr.ty());
-            } else {
-                println!(
-                    "OK local: {:?}; {} unresolved imports",
-                    expr.ty(),
-                    expr.imports().len()
-                );
-            }
-        }
+        "check" if a.len() == 2 => print_checked_type(&expr),
         "run" if a.len() == 2 => println!("{}", expr.run()?),
         "store-file" if a.len() == 3 => {
             let dest = Path::new(&a[2]);
@@ -1464,6 +1467,18 @@ fn json_string(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+fn print_checked_type(expr: &compiler::Program) {
+    if expr.imports().is_empty() {
+        println!("OK: {:?}", expr.ty());
+    } else {
+        println!(
+            "OK local: {:?}; {} unresolved imports",
+            expr.ty(),
+            expr.imports().len()
+        );
+    }
 }
 
 fn check_json(file: &str) -> R<()> {

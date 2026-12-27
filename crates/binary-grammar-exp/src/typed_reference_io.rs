@@ -4,7 +4,7 @@ use crate::compiler::{Bytes, Program, Ty, Val};
 use crate::value_domain::{ValueBinding,PreparedValues};
 use crate::grammar::{is_experiment_kernel, is_statement};
 use crate::reference_io::{
-    run_prepared_with_values, SessionMemory, Constructor, ReferenceRun, Slot, SlotLocation, FactAddress, RelationSlots, RelationSlot, CategoryContext, ConditionContract,
+    run_prepared_with_values, SessionMemory, Constructor, ReferenceRun, ResultContract, Slot, SlotLocation, FactAddress, RelationSlots, RelationSlot, CategoryContext, ConditionContract,
     uses_categories, MAX_CATEGORY_TERMS, MAX_CALLS, MAX_HANDLES,
 };
 use binary_core::{Graph, NodeId};
@@ -488,7 +488,7 @@ pub fn run_typed_collections_references(
 ) -> R<(Val, Option<CommitInfo>)> {
     let result = run_typed_collection_impl(
         program, store, revision, vocabulary, extra_handles, scopes, None, 0,
-        max_edges, max_calls, max_writes, None, None, false,
+        max_edges, max_calls, max_writes, None, None, false,ResultContract::Legacy,
     )?;
     Ok((result.value, result.commit))
 }
@@ -516,7 +516,7 @@ pub fn run_typed_collection_creation(
     }
     run_typed_collection_impl(
         program, store, revision, vocabulary, extra_handles, scopes, Some(create), 1,
-        max_edges, max_calls, max_writes, None, None, false,
+        max_edges, max_calls, max_writes, None, None, false,ResultContract::Legacy,
     )
 }
 
@@ -752,9 +752,10 @@ pub(crate) fn run_typed_collection_impl(
     session: Option<&mut SessionMemory>,
     authority: Option<&mut AuthorityCache>,
     app_aliases:bool,
+    result_contract:ResultContract,
 ) -> R<ReferenceRun> {
     run_typed_collection_with_values(program,store,revision,vocabulary,extra_handles,scopes,create,create_limit,
-        max_edges,max_calls,max_writes,session,authority,None,false,app_aliases)
+        max_edges,max_calls,max_writes,session,authority,None,false,app_aliases,result_contract)
 }
 
 /// Point operations explicitly limit property owners to supplied references.
@@ -764,6 +765,7 @@ pub(crate) fn run_typed_point_collection(
     extra_handles: &[NodeId], scopes: &[CollectionGrant],
     create: Option<CreateGrant>, create_limit: usize,
     max_edges: usize, max_calls: usize, max_writes: usize,
+    result_contract:ResultContract,
 ) -> R<ReferenceRun> {
     if program.imports().iter().any(|i| i.alias != "refs" || !(matches!(
         (i.name.as_str(), i.parameters.as_slice(), i.returns),
@@ -779,17 +781,17 @@ pub(crate) fn run_typed_point_collection(
         return Err("point operation requires direct typed reference imports".into());
     }
     run_typed_collection_with_values(program, store, revision, vocabulary, extra_handles, scopes,
-        create, create_limit, max_edges, max_calls, max_writes, None, None, None, true,true)
+        create, create_limit, max_edges, max_calls, max_writes, None, None, None, true,true,result_contract)
 }
 
 pub(crate) fn run_typed_collection_with_values(
     program:&Program,store:&mut Store,revision:u64,vocabulary:Vocabulary,extra_handles:&[NodeId],
     scopes:&[CollectionGrant],create:Option<CreateGrant>,create_limit:usize,
     max_edges:usize,max_calls:usize,max_writes:usize,session:Option<&mut SessionMemory>,
-    authority:Option<&mut AuthorityCache>,binding:Option<ValueBinding>,point:bool,app_aliases:bool,
+    authority:Option<&mut AuthorityCache>,binding:Option<ValueBinding>,point:bool,app_aliases:bool,result_contract:ResultContract,
 )->R<ReferenceRun>{
     run_typed_collection_with_relations(program,store,revision,vocabulary,extra_handles,scopes,create,
-        create_limit,max_edges,max_calls,max_writes,session,authority,binding,point,app_aliases,&[])
+        create_limit,max_edges,max_calls,max_writes,session,authority,binding,point,app_aliases,&[],result_contract)
 }
 pub(crate) fn run_typed_collection_with_relations(
     program:&Program,store:&mut Store,revision:u64,vocabulary:Vocabulary,extra_handles:&[NodeId],
@@ -797,6 +799,7 @@ pub(crate) fn run_typed_collection_with_relations(
     max_edges:usize,max_calls:usize,max_writes:usize,session:Option<&mut SessionMemory>,
     mut authority:Option<&mut AuthorityCache>,binding:Option<ValueBinding>,point:bool,app_aliases:bool,
     specs:&[RelationSpec],
+    result_contract:ResultContract,
 )->R<ReferenceRun>{
     let wants_categories=uses_categories(program);
     if wants_categories&&(point||session.is_some()||
@@ -846,7 +849,7 @@ pub(crate) fn run_typed_collection_with_relations(
     }else{None};
     if let Some(prepared)=authority.as_deref_mut().and_then(|cache|cache.find(&key)){
         return run_prepared_with_values(program,store,&prepared.handles,prepared.ids,prepared.slots,
-            prepared.fields,max_calls,max_writes,prepared.constructor,None,session,None,input_prefix,RelationSlots::new(),None);
+            prepared.fields,max_calls,max_writes,prepared.constructor,None,session,None,input_prefix,RelationSlots::new(),None,result_contract);
     }
     let mut include = |node| -> R<()> {
         if seen.insert(node) {
@@ -990,7 +993,7 @@ pub(crate) fn run_typed_collection_with_relations(
     drop(reader);
     run_typed_creation_impl(
         program, store, revision, vocabulary, &handles, &grants, create, false, create_limit,
-        remaining, max_calls, max_writes, None, session, Some(prepared), authority.map(|a|(a,key)), values,input_prefix,relations,categories,
+        remaining, max_calls, max_writes, None, session, Some(prepared), authority.map(|a|(a,key)), values,input_prefix,relations,categories,result_contract,
     )
 }
 
@@ -1108,7 +1111,7 @@ pub fn run_typed_creation(
 ) -> R<ReferenceRun> {
     run_typed_creation_impl(
         program, store, revision, vocabulary, handles, grants, create, false, usize::from(create.is_some()), max_edges, max_calls,
-        max_writes, None, None, None, None, None,None,RelationSlots::new(),None,
+        max_writes, None, None, None, None, None,None,RelationSlots::new(),None,ResultContract::Legacy,
     )
 }
 
@@ -1149,6 +1152,7 @@ pub fn run_typed_scoped_creation(
         None,
         RelationSlots::new(),
         None,
+        ResultContract::Legacy,
     )
 }
 
@@ -1260,6 +1264,7 @@ pub fn run_typed_creation_with_policy(
         None,
         RelationSlots::new(),
         None,
+        ResultContract::Legacy,
     )
 }
 
@@ -1345,6 +1350,7 @@ fn run_typed_creation_impl(
     input_prefix:Option<Vec<NodeId>>,
     relations:RelationSlots,
     categories:Option<CategoryContext>,
+    result_contract:ResultContract,
 ) -> R<ReferenceRun> {
     if revision != store.commits()
         || handles.len() > MAX_HANDLES
@@ -1550,7 +1556,7 @@ fn run_typed_creation_impl(
             fields:field_ids.clone(),constructor:constructor.clone()});
     }
     run_prepared_with_values(
-        program,store,handles,ids,slots,field_ids,max_calls,max_writes,constructor,policy,session,values,input_prefix,relations,categories,
+        program,store,handles,ids,slots,field_ids,max_calls,max_writes,constructor,policy,session,values,input_prefix,relations,categories,result_contract,
     )
 }
 

@@ -109,6 +109,10 @@ pub(crate) struct Constructor {
     pub(crate) defaults:BTreeMap<NodeId,NodeId>,
 }
 
+/// An explicit application result contract, checked before graph/session commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResultContract { Legacy, Utf8Text }
+
 /// Only a successful invocation returns new, committed object identities.
 #[derive(Debug)]
 pub struct ReferenceRun {
@@ -1093,7 +1097,7 @@ pub(crate) fn run_prepared_with_session(
     policy: Option<&mut dyn TargetPolicy>,
     session: Option<&mut SessionMemory>,
 ) -> R<ReferenceRun> {
-    run_prepared_with_values(program,store,handles,ids,slots,slot_ids,max_calls,max_writes,constructor,policy,session,None,None,RelationSlots::new(),None)
+    run_prepared_with_values(program,store,handles,ids,slots,slot_ids,max_calls,max_writes,constructor,policy,session,None,None,RelationSlots::new(),None,ResultContract::Legacy)
 }
 pub(crate) fn run_prepared_with_values(
     program:&Program,store:&mut Store,handles:&[NodeId],ids:BTreeMap<NodeId,i64>,
@@ -1104,6 +1108,7 @@ pub(crate) fn run_prepared_with_values(
     input_prefix:Option<Vec<NodeId>>,
     relations:RelationSlots,
     categories:Option<CategoryContext>,
+    result_contract:ResultContract,
 )->R<ReferenceRun>{
     if values.is_some()&&(policy.is_some()||session.is_some()||constructor.as_ref().is_some_and(|c|c.scoped)){
         return Err("value binding requires ordinary root invocation".into());
@@ -1153,7 +1158,10 @@ pub(crate) fn run_prepared_with_values(
         original_handle_count: handles.len(),
     };
     let value = program.run_with_host(&mut effects)?;
-    if effects.values.is_some()&&!matches!(value,Val::Int(_)|Val::Bool(_)){
+    if result_contract==ResultContract::Utf8Text {
+        let Val::Bytes(bytes)=&value else{return Err("text output requires Bytes".into());};
+        std::str::from_utf8(bytes.as_slice()).map_err(|_|"text output must be valid UTF-8")?;
+    }else if effects.values.is_some()&&!matches!(value,Val::Int(_)|Val::Bool(_)){
         return Err("value-bound invocation cannot return reference or Bytes".into());
     }
     if let Some(v)=&effects.values{v.finish_sequence(effects.builder.len())?;}

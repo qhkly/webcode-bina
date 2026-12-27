@@ -94,8 +94,14 @@ op count count.bina Shelf - library:r - 0 count
   `result=0:sold-out,1:created,...` for an integer result mapping.
   An unmapped result code returns `{"result_code":N}` as a successful
   integer result, not an apparent rollback after the transaction committed.
-  Programs must type check to Int before execution. No other implicit host
-  capability is provided.
+  Local application operations may declare `text=value` to return a complete
+  UTF-8 JSON string in the named property. Their guest return type must be
+  Bytes; invalid UTF-8 fails before any graph commit, including operations
+  that create or update objects. This does not grant any additional access
+  or return reference handles. Existing integer contracts still require Int,
+  and an existing declared output contract cannot change during evolution.
+  Published interface contracts continue to support integer results only.
+  No other implicit host capability is provided.
 
 The example below is sufficient to run the bookshelf declaration above:
 ```bina

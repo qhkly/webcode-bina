@@ -47,7 +47,8 @@ test('invalid wire, UTF-8 boundary, negative/reversed/empty/oversize ranges fail
     const p=join(q.src,'input-length.bina'),body=readFileSync(p,'utf8');
     for(const [start,end] of [[-1,1],[2,1],[0,0],[0,999],[1,3],[0,16]]){
         writeFileSync(p,'import keys.slice_exists(start:Int,end:Int)->Bool;\nfn main()->Int {if keys.slice_exists('+start+','+end+') {1} else {0}}\n');
-        q.fail(/invalid slice range|text value must be/,'input-length',wire('茶'+'a'.repeat(20)));
+        const diagnostic=start===0&&end===16 ? /slice chunk byte budget/ : /invalid slice range|text value must be/;
+        q.fail(diagnostic,'input-length',wire('茶'+'a'.repeat(20)));
     }
     writeFileSync(p,body);assert.equal(q.digest(),before);
 });

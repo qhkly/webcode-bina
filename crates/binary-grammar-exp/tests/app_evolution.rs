@@ -1521,3 +1521,127 @@ fn text_identity_can_refer_to_multiple_distinct_things_and_survive_upgrade(){
         f.expect(&["app-current","long-store","register","--raw-text","v2.bapp","--",value],r#"{"result":"exists"}"#);
     }
 }
+
+#[test]
+fn dynamic_text_registration_and_evolution_recover_exactly_from_torn_wal(){
+    let f=Fixture::new();
+    let fixtures=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/dynamic-ticket-evolution");
+    for name in ["v1.bapp","v2.bapp","register.bina","status.bina","get-priority.bina","assign.bina","immutable-id.bina"]{
+        fs::copy(fixtures.join(name),f.0.join(name)).unwrap();
+    }
+    let store_dir=f.0.join("recovery-store");
+    let wal=store_dir.join("wal/current.log");
+    let snapshot=||{
+        let store=Store::open(&store_dir).unwrap();
+        let mut nodes=store.graph().nodes().collect::<Vec<_>>();
+        let mut links=store.graph().links().collect::<Vec<_>>();
+        nodes.sort();links.sort();
+        let mut symbols=nodes.iter().flat_map(|node|store.symbols().labels_of(*node).iter().map(|name|(name.clone(),*node))).collect::<Vec<_>>();
+        symbols.sort();
+        (store.commits(),store.graph().next_id(),nodes,links,symbols)
+    };
+    let run=|op:&str,id:&str,expected:&str|f.expect(&["app-current","recovery-store",op,"--raw-text","v1.bapp","v2.bapp","--",id],expected);
+    let old="existing-01";
+    let existing_long="旧工单-详细设备编号-仍然正确";
+    let new_long=format!("新工单-{}", "茶🙂".repeat(100));
+    f.expect(&["app","v1.bapp","recovery-store","init"],r#"{"result":"initialized"}"#);
+    for id in [old,existing_long]{
+        run("register",id,r#"{"result":"registered"}"#);
+        run("assign",id,r#"{"result":"assigned"}"#);
+    }
+    let base=snapshot();let before=fs::read(&wal).unwrap();
+    run("register",&new_long,r#"{"result":"registered"}"#);
+    let committed=snapshot();let after=fs::read(&wal).unwrap();
+    assert_eq!(committed.0,base.0+1);
+    assert!(after.starts_with(&before));
+    let delta=after.len()-before.len();
+    assert!(delta>64);
+    let cuts=[1,16,delta/4,delta/2,delta-1];
+    for cut in cuts{
+        // Only a temporary test WAL is altered. The actual production
+        // storage implementation replays the torn append on reopening.
+        fs::write(&wal,&after[..before.len()+cut]).unwrap();
+        run("status",old,r#"{"result":"assigned"}"#);
+        run("status",existing_long,r#"{"result":"assigned"}"#);
+        run("status",&new_long,r#"{"result":"missing"}"#);
+        assert_eq!(snapshot(),base,"registration cut {cut}");
+        assert_eq!(fs::read(&wal).unwrap(),before);
+        run("register",&new_long,r#"{"result":"registered"}"#);
+        run("register",&new_long,r#"{"result":"exists"}"#);
+        assert_eq!(snapshot(),committed,"retry cut {cut}");
+    }
+    run("assign",&new_long,r#"{"result":"assigned"}"#);
+    let base=snapshot();let before=fs::read(&wal).unwrap();
+    f.expect(&["app-evolve","v1.bapp","v2.bapp","recovery-store","--shared-defaults"],r#"{"result":"evolved"}"#);
+    let committed=snapshot();let after=fs::read(&wal).unwrap();
+    assert_eq!(committed.0,base.0+1);
+    assert!(after.starts_with(&before));
+    let delta=after.len()-before.len();
+    assert!(delta>64);
+    for cut in [1,16,delta/4,delta/2,delta-1]{
+        fs::write(&wal,&after[..before.len()+cut]).unwrap();
+        for id in [old,existing_long,new_long.as_str()]{run("status",id,r#"{"result":"assigned"}"#);}
+        f.reject(&["app-current","recovery-store","get-priority","--raw-text","v1.bapp","v2.bapp","--",old]);
+        assert_eq!(snapshot(),base,"evolution cut {cut}");
+        assert_eq!(fs::read(&wal).unwrap(),before);
+        f.expect(&["app-evolve","v1.bapp","v2.bapp","recovery-store","--shared-defaults"],r#"{"result":"evolved"}"#);
+        for id in [old,existing_long,new_long.as_str()]{run("get-priority",id,r#"{"result":"normal"}"#);}
+        assert_eq!(snapshot(),committed,"evolution retry cut {cut}");
+        f.expect(&["app-evolve","v1.bapp","v2.bapp","recovery-store","--shared-defaults"],r#"{"result":"already-evolved"}"#);
+        assert_eq!(snapshot(),committed);
+    }
+}
+
+#[test]
+fn overlapping_dynamic_registration_and_evolution_preserve_every_acknowledged_identity(){
+    let f=Fixture::new();
+    let fixtures=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/dynamic-ticket-evolution");
+    for name in ["v1.bapp","v2.bapp","register.bina","status.bina","get-priority.bina","assign.bina","immutable-id.bina"]{
+        fs::copy(fixtures.join(name),f.0.join(name)).unwrap();
+    }
+    f.expect(&["app","v1.bapp","concurrent-store","init"],r#"{"result":"initialized"}"#);
+    let same="同时登记的设备维修工单-01";
+    let other="another-unique-ticket-02";
+    let third="third-unique-ticket-03";
+    let requests=[
+        vec!["app-current","concurrent-store","register","--raw-text","v1.bapp","v2.bapp","--",same],
+        vec!["app-current","concurrent-store","register","--raw-text","v1.bapp","v2.bapp","--",same],
+        vec!["app-current","concurrent-store","register","--raw-text","v1.bapp","v2.bapp","--",other],
+        vec!["app-current","concurrent-store","register","--raw-text","v1.bapp","v2.bapp","--",third],
+        vec!["app-evolve","v1.bapp","v2.bapp","concurrent-store","--shared-defaults"],
+    ];
+    let barrier=std::sync::Barrier::new(requests.len());
+    let outcomes=std::thread::scope(|scope|{
+        let handles=requests.into_iter().map(|args|{
+            let f=&f;let barrier=&barrier;
+            scope.spawn(move||{
+                barrier.wait();
+                // Store locking is deliberately explicit: retry only an
+                // observed contention error, never a business rejection.
+                for _ in 0..100{
+                    let output=f.run(&args);
+                    if output.status.success(){
+                        return String::from_utf8(output.stdout).unwrap().trim().to_owned();
+                    }
+                    let err=String::from_utf8_lossy(&output.stderr);
+                    assert!(err.contains("writer.lock held"),"{args:?}: {err}");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                panic!("bounded lock retries exhausted: {args:?}");
+            })
+        }).collect::<Vec<_>>();
+        handles.into_iter().map(|h|h.join().unwrap()).collect::<Vec<_>>()
+    });
+    assert_eq!(outcomes.iter().filter(|v|v.as_str()==r#"{"result":"registered"}"#).count(),3);
+    assert_eq!(outcomes.iter().filter(|v|v.as_str()==r#"{"result":"exists"}"#).count(),1);
+    assert_eq!(outcomes[4],r#"{"result":"evolved"}"#);
+    for id in [same,other,third]{
+        f.expect(&["app-current","concurrent-store","status","--raw-text","v1.bapp","v2.bapp","--",id],r#"{"result":"pending"}"#);
+        f.expect(&["app-current","concurrent-store","get-priority","--raw-text","v1.bapp","v2.bapp","--",id],r#"{"result":"normal"}"#);
+    }
+    let store=Store::open(f.0.join("concurrent-store")).unwrap();
+    assert_eq!(store.commits(),5); // init + three registrations + evolution
+    for root in ["tickets","bval-members-printed-ids"]{
+        assert_eq!(store.graph().outgoing(store.symbols().resolve(root).unwrap()).len(),3);
+    }
+}

@@ -641,3 +641,18 @@ existing graph and transaction semantics rather than adding table mappings
 or query grammar. The pre-provisioned request and discrete stock identities,
 linear bounded queries and local cooperating host are sample constraints,
 not a production inventory/concurrency claim.
+
+### Standalone relation pilot (ordinary local apps)
+
+A declaration such as `relation holds-duty Employee DutyKind` registers an
+independent, multi-valued predicate, not a required Employee field. An operation
+explicitly lists `holds-duty` among its existing constants and uses its existing
+owner collection scope and write budget. Given visible endpoint references,
+`refs.related(owner,predicate,target)` tests a pair; `refs.link` and
+`refs.unlink` make it present or absent. Repeated links and absent unlinks
+succeed without another durable change. Reads observe staged edits; errors
+roll back atomically. A compatible `app-evolve` can add the predicate without
+rebuilding old objects or populating empty values. Relation-conditioned
+categories are computed from current facts, not stored as copied memberships.
+This bounded pilot does not add a dynamic class language or combine relation
+operations with point, value-domain, constructor, or artifact modes.

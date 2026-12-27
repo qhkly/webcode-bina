@@ -3,7 +3,7 @@
 use crate::compiler::{Bytes, HostImports, Import, Program, Ty, Val};
 use crate::typed_reference_io::TargetPolicy;
 use binary_core::NodeId;
-use binary_pattern::kernel::{MARKER_STATEMENT, ROLE_OBJECT, ROLE_PREDICATE, ROLE_SUBJECT};
+use binary_pattern::{kernel::{MARKER_STATEMENT, ROLE_CONDITION, ROLE_OBJECT, ROLE_PREDICATE, ROLE_SUBJECT}, statement::bind};
 use binary_storage::{ChangeSet, ChangeSetBuilder, CommitInfo, Op, Store};
 use binary_symbol::normalize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,6 +30,52 @@ pub(crate) struct FactAddress {
     pub(crate) statement:NodeId,
     pub(crate) binders:[NodeId;3],
     pub(crate) value_binding:NodeId,
+}
+// Bounded invocation overlay for ordinary multi-valued graph facts.
+// No membership index or extra storage format is persisted.
+pub(crate) type RelationSlots=BTreeMap<(NodeId,NodeId,NodeId),RelationSlot>;
+pub(crate) struct RelationSlot {
+    pub(crate) initial:Option<FactAddress>,
+    pub(crate) current:bool,
+    pub(crate) writable:bool,
+}
+
+// The category is an ordinary durable object. Its condition descriptor nodes
+// are not statements and have no subject/member edges. Only these bounded
+// invocation views are copied out of the graph; membership is never stored.
+pub(crate) const MAX_CATEGORY_TERMS:usize=32;
+pub(crate) type CategoryTerms=Vec<(NodeId,NodeId)>;
+#[derive(Clone,Copy,PartialEq,Eq)]
+pub(crate) struct ConditionContract {
+    pub(crate) subject:NodeId,
+    pub(crate) target:NodeId,
+    pub(crate) relation:bool,
+}
+#[derive(Default)]
+pub(crate) struct CategoryContext {
+    pub(crate) owners:BTreeMap<NodeId,NodeId>,
+    pub(crate) types:BTreeMap<NodeId,NodeId>,
+    pub(crate) contracts:BTreeMap<NodeId,ConditionContract>,
+    pub(crate) definitions:BTreeMap<NodeId,CategoryTerms>,
+}
+impl CategoryContext {
+    fn subject_type(&self,terms:&[(NodeId,NodeId)])->R<NodeId>{
+        if terms.is_empty()||terms.len()>MAX_CATEGORY_TERMS{return Err("invalid category condition count".into());}
+        let mut subject=None;
+        let mut seen=BTreeSet::new();
+        for &(predicate,target) in terms{
+            let contract=self.contracts.get(&predicate).ok_or("category condition predicate outside granted scope")?;
+            if self.types.get(&target)!=Some(&contract.target){return Err("category condition target outside granted type".into());}
+            if subject.is_some_and(|s|s!=contract.subject)||!seen.insert((predicate,target)){
+                return Err("incompatible or duplicate category condition".into());
+            }
+            subject=Some(contract.subject);
+        }
+        subject.ok_or("empty category".into())
+    }
+}
+pub(crate) fn uses_categories(program:&Program)->bool{
+    program.imports().iter().any(|i|i.alias=="refs"&&matches!(i.name.as_str(),"define_category"|"category_matches"))
 }
 #[derive(Clone,Copy)]
 pub(crate) enum SlotLocation {
@@ -191,6 +237,8 @@ struct ReferenceEffects<'a,'m> {
     allow_retain: bool,
     ids: BTreeMap<NodeId, i64>,
     slots: BTreeMap<(NodeId, NodeId), Slot>,
+    relations:RelationSlots,
+    categories:Option<CategoryContext>,
     // Derived only from validated invocation slots, never persisted.
     query_index: Option<BTreeMap<NodeId, BTreeMap<NodeId, BTreeSet<NodeId>>>>,
     calls: usize,
@@ -560,6 +608,11 @@ impl HostImports for ReferenceEffects<'_,'_> {
             | ("select", [Ty::Ref | Ty::Bytes, Ty::Ref, Ty::Int], Ty::Ref) => true,
             ("get", [Ty::Int, Ty::Int], Ty::Int)
             | ("get", [Ty::Ref, Ty::Ref | Ty::Bytes], Ty::Ref) => true,
+            ("related"|"link"|"unlink",[Ty::Ref,Ty::Ref,Ty::Ref],Ty::Bool)=>!self.relations.is_empty(),
+            ("define_category",parameters,Ty::Bool)=>self.categories.is_some()
+                && parameters.len()>=3&&parameters.len()%2==1
+                && (parameters.len()-1)/2<=MAX_CATEGORY_TERMS&&parameters.iter().all(|p|*p==Ty::Ref),
+            ("category_matches",[Ty::Ref,Ty::Ref],Ty::Bool)=>self.categories.is_some(),
             ("set", [Ty::Int, Ty::Int, Ty::Int], Ty::Bool)
             | ("set", [Ty::Ref, Ty::Ref | Ty::Bytes, Ty::Ref], Ty::Bool) => true,
             _ => false,
@@ -571,6 +624,19 @@ impl HostImports for ReferenceEffects<'_,'_> {
             return Err("ungranted reference capability".into());
         }
         self.calls = self.calls.checked_sub(1).ok_or("reference call budget")?;
+        if import.alias=="refs" && matches!(import.name.as_str(),"related"|"link"|"unlink"){
+            let [Val::Ref(owner),Val::Ref(predicate),Val::Ref(target)]=args else{return Err("invalid standalone relation arguments".into());};
+            let relation=self.relations.get_mut(&(*owner,*predicate,*target)).ok_or("ungranted or wrong-type standalone relation")?;
+            if import.name=="related"{return Ok(Val::Bool(relation.current));}
+            if !relation.writable{return Err("standalone relation is read-only".into());}
+            let next=import.name=="link";
+            self.writes=self.writes.checked_sub(1).ok_or("reference write budget")?;
+            relation.current=next;
+            return Ok(Val::Bool(true));
+        }
+        if import.alias=="refs"&&matches!(import.name.as_str(),"define_category"|"category_matches"){
+            return self.invoke_category(import,args);
+        }
         if import.alias=="keys" {return self.invoke_key(import,args);}
         if import.alias == "cache" {
             if self.memory.as_ref().unwrap().invalidated { return Err("cache invalidated".into()); }
@@ -792,6 +858,62 @@ impl HostImports for ReferenceEffects<'_,'_> {
 }
 
 impl ReferenceEffects<'_,'_> {
+    fn invoke_category(&mut self,import:&Import,args:&[Val])->R<Val>{
+        if import.name=="define_category"{
+            let [Val::Ref(category),pairs @ ..]=args else{return Err("invalid category definition arguments".into());};
+            // A constructor explicitly grants the new ordinary identity. An
+            // existing object cannot be converted or overwritten by this API.
+            if !self.created_durable.contains_key(category){return Err("category definition requires a newly created durable object".into());}
+            let categories=self.categories.as_mut().ok_or("category outside invocation")?;
+            if categories.definitions.contains_key(category){return Err("category already defined".into());}
+            let mut terms=CategoryTerms::new();
+            for pair in pairs.chunks_exact(2){
+                let [Val::Ref(predicate),Val::Ref(target)]=pair else{return Err("invalid category condition".into());};
+                terms.push((*predicate,*target));
+            }
+            categories.subject_type(&terms)?;
+            self.writes=self.writes.checked_sub(terms.len()).ok_or("reference write budget")?;
+            self.calls=self.calls.checked_sub(terms.len()).ok_or("reference call budget")?;
+            terms.sort_unstable();
+            if self.builder.peek_next_id().checked_add((terms.len()*4) as u64).is_none(){
+                return Err("node identity exhausted".into());
+            }
+            // Each condition is a pair of roles; it has no MARKER_STATEMENT
+            // and cannot be confused with a fact about any current member.
+            for &(predicate,target) in &terms{
+                let condition=self.builder.create_node();
+                bind(&mut self.builder,*category,ROLE_CONDITION,condition);
+                bind(&mut self.builder,condition,ROLE_PREDICATE,predicate);
+                bind(&mut self.builder,condition,ROLE_OBJECT,target);
+            }
+            categories.definitions.insert(*category,terms);
+            return Ok(Val::Bool(true));
+        }
+        let [Val::Ref(category),Val::Ref(subject)]=args else{return Err("invalid category match arguments".into());};
+        let categories=self.categories.as_ref().ok_or("category outside invocation")?;
+        if !categories.owners.contains_key(category)&&!self.created_durable.contains_key(category){
+            return Err("category outside granted collection".into());
+        }
+        let terms=categories.definitions.get(category).ok_or("object has no category definition")?;
+        if categories.owners.get(subject)!=Some(&categories.subject_type(terms)?){
+            return Err("category subject outside granted type or collection".into());
+        }
+        self.calls=self.calls.checked_sub(terms.len()).ok_or("reference call budget")?;
+        let mut matches=true;
+        // Validate even a later term after an earlier false result; the
+        // definition cannot become a side channel for an ungranted property.
+        for &(predicate,target) in terms{
+            let contract=categories.contracts.get(&predicate).ok_or("category predicate outside scope")?;
+            let condition=if contract.relation{
+                self.relations.get(&(*subject,predicate,target)).ok_or("category relation outside scope")?.current
+            }else{
+                self.slots.get(&(*subject,predicate)).ok_or("category property outside scope")?.current==target
+            };
+            matches &= condition;
+        }
+        Ok(Val::Bool(matches))
+    }
+
     fn invoke_checked(&mut self, import: &Import, args: &[Val]) -> R<Val> {
         match (import.name.as_str(), args) {
             ("create", [Val::Bytes(fields)]) => self.create(fields.as_slice()),
@@ -971,7 +1093,7 @@ pub(crate) fn run_prepared_with_session(
     policy: Option<&mut dyn TargetPolicy>,
     session: Option<&mut SessionMemory>,
 ) -> R<ReferenceRun> {
-    run_prepared_with_values(program,store,handles,ids,slots,slot_ids,max_calls,max_writes,constructor,policy,session,None,None)
+    run_prepared_with_values(program,store,handles,ids,slots,slot_ids,max_calls,max_writes,constructor,policy,session,None,None,RelationSlots::new(),None)
 }
 pub(crate) fn run_prepared_with_values(
     program:&Program,store:&mut Store,handles:&[NodeId],ids:BTreeMap<NodeId,i64>,
@@ -980,6 +1102,8 @@ pub(crate) fn run_prepared_with_values(
     policy:Option<&mut dyn TargetPolicy>,session:Option<&mut SessionMemory>,
     values:Option<crate::value_domain::PreparedValues>,
     input_prefix:Option<Vec<NodeId>>,
+    relations:RelationSlots,
+    categories:Option<CategoryContext>,
 )->R<ReferenceRun>{
     if values.is_some()&&(policy.is_some()||session.is_some()||constructor.as_ref().is_some_and(|c|c.scoped)){
         return Err("value binding requires ordinary root invocation".into());
@@ -1017,6 +1141,8 @@ pub(crate) fn run_prepared_with_values(
         constructor,
         ids,
         slots,
+        relations,
+        categories,
         query_index: None,
         calls: max_calls,
         writes: max_writes,
@@ -1049,6 +1175,16 @@ pub(crate) fn run_prepared_with_values(
         .filter(|((owner, _), _)| Some(*owner) != temporary)
         .map(|(_, field)| field)
         .collect();
+    for ((owner,predicate,target),slot) in effects.relations {
+        match (slot.initial,slot.current){
+            (None,true)=>{stage_plain_fact(&mut builder,owner,predicate,target);},
+            (Some(address),false)=>{
+                builder.remove_node(address.statement);
+                for binding in address.binders{builder.remove_node(binding);}
+            }
+            _=>{}
+        }
+    }
     let mut policy = effects.policy.take();
     match policy.as_mut() {
         Some(p) => stage_replacements(&mut builder, &fields, Some(&mut **p))?,

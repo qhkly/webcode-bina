@@ -13,7 +13,7 @@ fn plain_local(app: &App) -> bool {
         && app.interface_versions.is_empty()
         && app.interface_command.is_none()
         && app.artifacts.is_empty()
-        && app.value_uses.values().all(|usage|usage.mode==ValueUseMode::Exact)
+        && app.value_uses.values().all(|usage|matches!(usage.mode,ValueUseMode::Exact|ValueUseMode::ExactRead))
 }
 
 fn output_compatible(old: &Output, new: &Output) -> bool {
@@ -41,6 +41,9 @@ fn plan(old: &App, new: &App, shared_defaults:bool) -> R<Vec<Addition>> {
     if old.operations.keys().any(|name|old.value_uses.get(name)!=new.value_uses.get(name)){
         return Err("existing operation value binding changed".into());
     }
+    if old.relations.iter().any(|(name,types)|new.relations.get(name)!=Some(types)){
+        return Err("existing standalone relation removed or changed type".into());
+    }
     let mut additions = Vec::new();
     for (class, fields) in &old.classes {
         let next = new.classes.get(class).ok_or("existing class removed")?;
@@ -67,6 +70,9 @@ fn plan(old: &App, new: &App, shared_defaults:bool) -> R<Vec<Addition>> {
     }
     if additions.is_empty()
         && new.classes.len() == old.classes.len()
+        && new.objects.len() == old.objects.len()
+        && new.collections.len() == old.collections.len()
+        && new.relations.len() == old.relations.len()
         && new.point_operations == old.point_operations
     {
         return Err("no additive schema changes".into());
@@ -112,22 +118,28 @@ fn plan(old: &App, new: &App, shared_defaults:bool) -> R<Vec<Addition>> {
     if !shared_defaults && filled > MAX_DEFAULTS {
         return Err("evolution default budget".into());
     }
-    for (name, object) in &new.objects {
-        if !old.objects.contains_key(name) && old.classes.contains_key(&object.class) {
-            return Err("new seed objects must belong to a new class".into());
+    // A nominal class defines a type, not a closed list of seed identities.
+    // Existing roots retain their class and every declared member. Only names
+    // introduced by this transition may gain membership; an old uncollected
+    // seed must not acquire new scope authority as a side effect of evolution.
+    for (name, collection) in &old.collections {
+        let next = new.collections.get(name).ok_or("existing collection removed")?;
+        if collection.class != next.class
+            || collection.members.iter().any(|member| !next.members.contains(member))
+        {
+            return Err("existing collection identity or membership removed".into());
         }
     }
-    if old.collections.iter().any(|(name, collection)| {
-        new.collections
-            .get(name)
-            .is_none_or(|next| collection.class != next.class || collection.members != next.members)
-    }) {
-        return Err("existing collection identity or membership changed".into());
-    }
-    if new.collections.iter().any(|(name, collection)| {
-        !old.collections.contains_key(name) && old.classes.contains_key(&collection.class)
-    }) {
-        return Err("new collections must belong to a new class".into());
+    for (name, collection) in &new.collections {
+        let previous = old.collections.get(name);
+        for member in &collection.members {
+            if previous.is_some_and(|root| root.members.contains(member)) {
+                continue;
+            }
+            if old.objects.contains_key(member) {
+                return Err("new collection membership requires a new seed object".into());
+            }
+        }
     }
     for (name, operation) in &old.operations {
         let next = new
@@ -208,7 +220,8 @@ fn live_instances(world:&mut World, instance:NodeId)->R<BTreeMap<NodeId,NodeId>>
 
 fn default_targets(old:&App,store:&Store,world:&mut World,instance:NodeId,
     additions:&[Addition],shared_defaults:bool)->R<BTreeMap<NodeId,Vec<NodeId>>>{
-    if additions.is_empty(){return Ok(BTreeMap::new());}
+    // Membership-only or named-object-only evolution must validate the live
+    // pre-upgrade graph too, even when no required field is being added.
     let instances=live_instances(world,instance)?;
     // Old source objects and actual durable membership must still mean the
     // same thing; newly created members are ordinary typed identities.
@@ -345,6 +358,7 @@ pub fn evolve_cli_with_defaults(old_path: &Path, new_path: &Path, dir: &Path,sha
                 .flat_map(|(_, fields)| fields.keys()),
         )
         .chain(additions.iter().map(|(_, field, _, _)| field))
+        .chain(new.relations.keys().filter(|r|!old.relations.contains_key(*r)))
     {
         if store.symbols().resolve(name).is_some() {
             return Err("new schema symbol already present".into());
@@ -362,6 +376,21 @@ pub fn evolve_cli_with_defaults(old_path: &Path, new_path: &Path, dir: &Path,sha
             }
         }
     }
+    if new.relations.len()!=old.relations.len(){
+        let source_label=crate::typed_reference_io::APP_RELATION_SOURCE;
+        if old.relations.is_empty()&&store.symbols().resolve(source_label).is_some(){
+            return Err("standalone relation vocabulary collision".into());
+        }
+        let source=world.intern(source_label);
+        for (predicate,(owner,target)) in &new.relations {
+            if old.relations.contains_key(predicate){continue;}
+            let p=world.intern(predicate);
+            let a=world.intern(owner);
+            let b=world.intern(target);
+            world.assert_fact_raw(FactSpec::new(p,source,a));
+            world.assert_fact_raw(FactSpec::new(p,value_type,b));
+        }
+    }
     for (name, object) in &new.objects {
         if !old.objects.contains_key(name) {
             let o = world.intern(name);
@@ -375,12 +404,14 @@ pub fn evolve_cli_with_defaults(old_path: &Path, new_path: &Path, dir: &Path,sha
         }
     }
     for (name, collection) in &new.collections {
-        if !old.collections.contains_key(name) {
-            let root = world.intern(name);
-            for member in &collection.members {
-                let m = world.intern(member);
-                world.graph.connect(root, m).map_err(|e| e.to_string())?;
+        let root = world.intern(name);
+        let previous = old.collections.get(name);
+        for member in &collection.members {
+            if previous.is_some_and(|decl| decl.members.contains(member)) {
+                continue;
             }
+            let m = world.intern(member);
+            world.graph.connect(root, m).map_err(|e| e.to_string())?;
         }
     }
     for (class, field, ty, default) in &additions {

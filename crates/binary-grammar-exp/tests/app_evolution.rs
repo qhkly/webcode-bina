@@ -1645,3 +1645,453 @@ fn overlapping_dynamic_registration_and_evolution_preserve_every_acknowledged_id
         assert_eq!(store.graph().outgoing(store.symbols().resolve(root).unwrap()).len(),3);
     }
 }
+
+// Declaration-added names and ordinary constructor-created members deliberately
+// coexist in the same typed collection. Neither is a different business class.
+fn named_growth(f: &Fixture) -> (String, String) {
+    let old = OLD.to_owned() + "op make make-device.bina Borrower - equipment:r equipment 0 created\n";
+    let new = old.replace("collection borrowers Borrower unheld alice bob",
+        "object Borrower carol membership=staff\ncollection borrowers Borrower unheld alice bob carol")
+        .replace("collection equipment Device camera projector",
+        "object Device lens held-by=unheld\nobject Device spare held-by=carol\ncollection equipment Device camera projector lens\ncollection reserve-equipment Device spare")
+        + "class Assignment assignment-old:Borrower assignment-new:Borrower\nobject Assignment pairing assignment-old=alice assignment-new=carol\ncollection assignments Assignment pairing\nop pair pair.bina Assignment,Borrower,Borrower - assignments:r,borrowers:r - 0 matched\n";
+    fs::write(f.0.join("named-v1.bapp"), &old).unwrap();
+    fs::write(f.0.join("named-v2.bapp"), &new).unwrap();
+    fs::write(f.0.join("pair.bina"), r#"import refs.input(index:Int)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+fn main()->Int {let pair:Ref=refs.input(1);if refs.get(pair,"assignment-old")==refs.input(2) && refs.get(pair,"assignment-new")==refs.input(3) {1}else{0}}"#).unwrap();
+    fs::write(f.0.join("make-device.bina"), r#"import refs.input(index:Int)->Ref;
+import refs.create(field:Bytes,value:Ref)->Ref;
+fn main()->Int {let device:Ref=refs.create("held-by",refs.input(1));1}"#).unwrap();
+    (old, new)
+}
+
+fn named_store(f: &Fixture) {
+    named_growth(f);
+    fs::create_dir(f.0.join("named-store")).unwrap();
+    f.expect(&["app","named-v1.bapp","named-store","init"],r#"{"result":"initialized"}"#);
+    f.expect(&["app","named-v1.bapp","named-store","borrow","camera","alice"],r#"{"result":"borrowed"}"#);
+    f.expect(&["app","named-v1.bapp","named-store","make","bob"],r#"{"created":1}"#);
+}
+
+#[test]
+fn named_evolution_objects_only_are_an_additive_change() {
+    let f=Fixture::new();
+    fs::write(f.0.join("names-only.bapp"), OLD.replace("objects Tag staff","objects Tag staff contractor")).unwrap();
+    let (staff, camera, revision)={let s=f.store();(s.symbols().resolve("staff").unwrap(),s.symbols().resolve("camera").unwrap(),s.commits())};
+    f.expect(&["app-evolve","old.bapp","names-only.bapp","store"],r#"{"result":"evolved"}"#);
+    {let s=f.store();
+        assert_eq!(s.symbols().resolve("staff"),Some(staff));
+        assert_eq!(s.symbols().resolve("camera"),Some(camera));
+        assert_ne!(s.symbols().resolve("contractor").unwrap(),staff);
+        assert_eq!(s.commits(),revision+1);
+    }
+    f.expect(&["app","names-only.bapp","store","held","camera","alice"],r#"{"held":1}"#);
+    let after=fs::read(f.wal()).unwrap();
+    f.expect(&["app-evolve","old.bapp","names-only.bapp","store"],r#"{"result":"already-evolved"}"#);
+    assert_eq!(fs::read(f.wal()).unwrap(),after);
+}
+
+#[test]
+fn named_evolution_preserves_identity_live_members_and_existing_operations() {
+    let f=Fixture::new();
+    named_store(&f);
+    let path=f.0.join("named-store");
+    let (ids,members,edges,revision)={
+        let s=Store::open(&path).unwrap();
+        let ids=["staff","alice","bob","camera","projector","borrowers","equipment"].map(|n|s.symbols().resolve(n).unwrap());
+        let members=s.graph().outgoing(ids[6]);
+        assert_eq!(members.len(),3);
+        (ids,members,s.graph().links().collect::<std::collections::BTreeSet<_>>(),s.commits())
+    };
+    f.expect(&["app-evolve","named-v1.bapp","named-v2.bapp","named-store"],r#"{"result":"evolved"}"#);
+    {
+        let s=Store::open(&path).unwrap();
+        assert_eq!(ids,["staff","alice","bob","camera","projector","borrowers","equipment"].map(|n|s.symbols().resolve(n).unwrap()));
+        assert!(edges.is_subset(&s.graph().links().collect()));
+        let carol=s.symbols().resolve("carol").unwrap();
+        let lens=s.symbols().resolve("lens").unwrap();
+        let spare=s.symbols().resolve("spare").unwrap();
+        let reserve=s.symbols().resolve("reserve-equipment").unwrap();
+        assert!(s.graph().exists(ids[5],carol));
+        assert_eq!(s.graph().out_degree(ids[5]),4);
+        assert_eq!(s.graph().out_degree(ids[6]),4);
+        assert!(members.iter().all(|&m|s.graph().exists(ids[6],m)));
+        assert!(s.graph().exists(ids[6],lens));
+        assert_eq!(s.graph().outgoing(reserve),vec![spare]);
+        assert_eq!(s.commits(),revision+1);
+    }
+    f.expect(&["app","named-v2.bapp","named-store","held","camera","alice"],r#"{"held":1}"#);
+    f.expect(&["app","named-v2.bapp","named-store","borrow","lens","carol"],r#"{"result":"borrowed"}"#);
+    f.expect(&["app","named-v2.bapp","named-store","held","lens","carol"],r#"{"held":1}"#);
+    f.expect(&["app","named-v2.bapp","named-store","pair","pairing","alice","carol"],r#"{"matched":1}"#);
+    f.reject(&["app","named-v1.bapp","named-store","held","camera","alice"]);
+    let after=fs::read(path.join("wal/current.log")).unwrap();
+    f.expect(&["app-evolve","named-v1.bapp","named-v2.bapp","named-store"],r#"{"result":"already-evolved"}"#);
+    assert_eq!(fs::read(path.join("wal/current.log")).unwrap(),after);
+}
+
+#[test]
+fn named_evolution_rejects_rewrites_moves_wrong_types_and_collision_atomically() {
+    let f=Fixture::new();
+    let (old,new)=named_growth(&f);
+    let path=f.0.join("named-store");
+    fs::create_dir(&path).unwrap();
+    f.expect(&["app","named-v1.bapp","named-store","init"],r#"{"result":"initialized"}"#);
+    let snapshot=||[fs::read(path.join("kernel.bin")).unwrap(),fs::read(path.join("wal/current.log")).unwrap()];
+    let before=snapshot();
+    for bad in [
+        new.replace("object Borrower alice membership=staff\n","").replace("unheld alice bob carol","unheld bob carol").replace("assignment-old=alice","assignment-old=bob"),
+        new.replace("object Borrower alice membership=staff","objects Tag alice").replace("unheld alice bob carol","unheld bob carol").replace("assignment-old=alice","assignment-old=bob"),
+        new.replace("objects Tag staff","objects Tag staff contractor").replace("alice membership=staff","alice membership=contractor"),
+        new.replace("unheld alice bob carol","unheld bob carol").replace("collection reserve-equipment Device spare","collection reserve-equipment Device spare\ncollection other-borrowers Borrower alice"),
+        new.replace("unheld alice bob carol","unheld alice bob carol staff"),
+        new.replace("equipment:w - 1","equipment:w - 2"),
+        new.replace("collection borrowers Borrower unheld alice bob carol","collection borrowers Borrower unheld alice bob carol\ncollection duplicate Borrower carol"),
+    ] {
+        fs::write(f.0.join("named-bad.bapp"),bad).unwrap();
+        f.reject(&["app-evolve","named-v1.bapp","named-bad.bapp","named-store"]);
+        assert_eq!(snapshot(),before);
+    }
+    // An old seed that was not previously a member must not be newly granted access.
+    fs::write(f.0.join("uncollected-v1.bapp"),old.replace("collection borrowers Borrower unheld alice bob","object Borrower detached membership=staff\ncollection borrowers Borrower unheld alice bob")).unwrap();
+    fs::create_dir(f.0.join("uncollected-store")).unwrap();
+    f.expect(&["app","uncollected-v1.bapp","uncollected-store","init"],r#"{"result":"initialized"}"#);
+    fs::write(f.0.join("uncollected-v2.bapp"),old.replace("collection borrowers Borrower unheld alice bob","object Borrower detached membership=staff\nobject Borrower carol membership=staff\ncollection borrowers Borrower unheld alice bob detached carol")).unwrap();
+    let detached=fs::read(f.0.join("uncollected-store/wal/current.log")).unwrap();
+    f.reject(&["app-evolve","uncollected-v1.bapp","uncollected-v2.bapp","uncollected-store"]);
+    assert_eq!(fs::read(f.0.join("uncollected-store/wal/current.log")).unwrap(),detached);
+    {
+        let mut s=Store::open(&path).unwrap();
+        let mut b=s.builder();
+        let node=b.create_node();
+        b.bind_symbol("carol",node);
+        s.commit(&b.build()).unwrap();
+    }
+    let collision=snapshot();
+    f.reject(&["app-evolve","named-v1.bapp","named-v2.bapp","named-store"]);
+    assert_eq!(snapshot(),collision);
+}
+
+#[test]
+fn named_evolution_torn_wal_restores_old_membership_and_binding() {
+    let f=Fixture::new();
+    named_store(&f);
+    let path=f.0.join("named-store");
+    let wal=path.join("wal/current.log");
+    let before=fs::read(&wal).unwrap();
+    let members={let s=Store::open(&path).unwrap();s.graph().outgoing(s.symbols().resolve("equipment").unwrap())};
+    f.expect(&["app-evolve","named-v1.bapp","named-v2.bapp","named-store"],r#"{"result":"evolved"}"#);
+    let after=fs::read(&wal).unwrap();
+    assert!(after.len()>before.len()+1);
+    fs::OpenOptions::new().write(true).open(&wal).unwrap().set_len((before.len()+(after.len()-before.len())/2)as u64).unwrap();
+    f.expect(&["app","named-v1.bapp","named-store","held","camera","alice"],r#"{"held":1}"#);
+    {let s=Store::open(&path).unwrap();
+        assert!(s.symbols().resolve("carol").is_none());
+        assert_eq!(s.graph().outgoing(s.symbols().resolve("equipment").unwrap()),members);
+    }
+    assert_eq!(fs::read(&wal).unwrap(),before);
+    f.reject(&["app","named-v2.bapp","named-store","held","camera","alice"]);
+    f.expect(&["app-evolve","named-v1.bapp","named-v2.bapp","named-store"],r#"{"result":"evolved"}"#);
+    f.expect(&["app","named-v2.bapp","named-store","borrow","lens","carol"],r#"{"result":"borrowed"}"#);
+}
+
+#[test]
+fn named_evolution_checks_live_membership_even_without_new_fields() {
+    let f=Fixture::new();
+    fs::write(f.0.join("names-only.bapp"),OLD.replace("objects Tag staff","objects Tag staff contractor")).unwrap();
+    {
+        let mut s=f.store();
+        let root=s.symbols().resolve("borrowers").unwrap();
+        let alice=s.symbols().resolve("alice").unwrap();
+        let mut b=s.builder();
+        b.disconnect(root,alice);
+        s.commit(&b.build()).unwrap();
+    }
+    let before=fs::read(f.wal()).unwrap();
+    let kernel=fs::read(f.0.join("store/kernel.bin")).unwrap();
+    let result=f.run(&["app-evolve","old.bapp","names-only.bapp","store"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("existing seed collection membership mismatch"));
+    assert_eq!(fs::read(f.wal()).unwrap(),before);
+    assert_eq!(fs::read(f.0.join("store/kernel.bin")).unwrap(),kernel);
+}
+
+#[test]
+fn named_evolution_new_seed_and_required_field_have_distinct_initialization() {
+    for shared in [false,true] {
+        let f=Fixture::new();
+        let new=upgraded().replace("collection equipment Device camera projector",
+            "object Device lens held-by=unheld condition=damaged\ncollection equipment Device camera projector lens");
+        fs::write(f.0.join("new-seed-field.bapp"),new).unwrap();
+        let mut args=vec!["app-evolve","old.bapp","new-seed-field.bapp","store"];
+        if shared {args.push("--shared-defaults");}
+        f.expect(&args,r#"{"result":"evolved"}"#);
+        f.expect(&["app","new-seed-field.bapp","store","held","camera","alice"],r#"{"held":1}"#);
+        f.expect(&["app","new-seed-field.bapp","store","inspect-condition","camera","normal"],r#"{"matches":1}"#);
+        f.expect(&["app","new-seed-field.bapp","store","inspect-condition","lens","damaged"],r#"{"matches":1}"#);
+        f.expect(&args,r#"{"result":"already-evolved"}"#);
+    }
+}
+
+const EXACT_READ_DEVICE: &str = r#"bapp 1
+class TextValue
+class DomainScope
+class DeviceGroup
+class Device serial:TextValue measurement:TextValue device-group:DeviceGroup
+objects DomainScope public-scope private-scope
+objects DeviceGroup public-group private-group
+collection devices Device
+collection private-devices Device
+text-domain public-values TextValue public-scope
+text-domain private-values TextValue private-scope
+op register register-device.bina TextValue,TextValue public-group devices:r devices 0 created
+value-use register public-values 2 serial,measurement
+op register-private register-device.bina TextValue,TextValue private-group private-devices:r private-devices 0 created
+value-use register-private private-values 2 serial,measurement
+op read read-device.bina TextValue,TextValue - devices:r - 0 matched
+value-use read public-values 0 -
+value-read read public-values
+op read-reverse read-device.bina TextValue,TextValue - devices:r - 0 matched
+value-read read-reverse public-values
+value-use read-reverse public-values 0 -
+op read-one read-one-device.bina TextValue - devices:r - 0 length
+value-use read-one public-values 0 -
+value-read read-one public-values
+op wrong-domain wrong-domain-device.bina TextValue private-group private-devices:r - 0 matched
+value-use wrong-domain public-values 0 -
+value-read wrong-domain public-values
+op wrong-type wrong-type-device.bina TextValue public-group devices:r - 0 matched
+value-use wrong-type public-values 0 -
+value-read wrong-type public-values
+op unreachable wrong-domain-device.bina TextValue private-group devices:r - 0 matched
+value-use unreachable public-values 0 -
+value-read unreachable public-values
+op ungranted ungranted-device.bina TextValue - devices:r - 0 matched
+value-use ungranted public-values 0 -
+value-read ungranted public-values
+op cannot-intern intern-device.bina TextValue - devices:r - 0 matched
+value-use cannot-intern public-values 0 -
+value-read cannot-intern public-values
+op legacy-query ungranted-device.bina TextValue - devices:r - 0 matched
+value-query legacy-query public-values
+op legacy-exact read-device.bina TextValue,TextValue - devices:r - 0 matched
+value-use legacy-exact public-values 0 -
+"#;
+
+fn exact_read_device_sources(f: &Fixture) {
+    fs::write(f.0.join("device.bapp"),EXACT_READ_DEVICE).unwrap();
+    for (name,source) in [
+        ("register-device.bina",r#"import keys.input(index:Int)->Bytes;
+import keys.intern(value:Bytes)->Ref;
+import refs.input(index:Int)->Ref;
+import refs.create(f1:Bytes,v1:Ref,f2:Bytes,v2:Ref,f3:Bytes,v3:Ref)->Ref;
+fn main()->Int {let device:Ref=refs.create("serial",keys.intern(keys.input(1)),"measurement",keys.intern(keys.input(2)),"device-group",refs.input(1));1}"#),
+        ("read-device.bina",r#"import keys.input(index:Int)->Bytes;
+import keys.exists(value:Bytes)->Bool;
+import keys.lookup(value:Bytes)->Ref;
+import keys.bytes(value:Ref)->Bytes;
+import refs.named(name:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.find(field:Ref,value:Ref)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+fn main()->Int {
+    let serial:Bytes=keys.input(1);
+    if !keys.exists(serial){0}else{
+        let identity:Ref=keys.lookup(serial);
+        let field:Ref=refs.named("serial");
+        let count:Int=refs.count(field,identity);
+        if count!=1 {0}else{
+            let device:Ref=refs.find(field,identity);
+            if keys.bytes(refs.get(device,"measurement"))==keys.input(2) {1}else{2}
+        }
+    }
+}"#),
+        ("wrong-domain-device.bina",r#"import refs.named(name:Bytes)->Ref;
+import refs.find(field:Ref,value:Ref)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import keys.bytes(value:Ref)->Bytes;
+fn main()->Int {byte_len(keys.bytes(refs.get(refs.find(refs.named("device-group"),refs.named("private-group")),"measurement")))}"#),
+        ("wrong-type-device.bina",r#"import refs.named(name:Bytes)->Ref;
+import keys.bytes(value:Ref)->Bytes;
+fn main()->Int {byte_len(keys.bytes(refs.named("public-group")))}"#),
+        ("ungranted-device.bina",r#"import keys.exists(value:Bytes)->Bool;
+fn main()->Int {if keys.exists("000007"){1}else{0}}"#),
+        ("intern-device.bina",r#"import keys.input(index:Int)->Bytes;
+import keys.intern(value:Bytes)->Ref;
+fn main()->Int {let value:Ref=keys.intern(keys.input(1));1}"#),
+    ]{fs::write(f.0.join(name),source).unwrap();}
+    let single=fs::read_to_string(f.0.join("read-device.bina")).unwrap().replace(
+        "if keys.bytes(refs.get(device,\"measurement\"))==keys.input(2) {1}else{2}",
+        "byte_len(keys.bytes(refs.get(device,\"measurement\")))");
+    fs::write(f.0.join("read-one-device.bina"),single).unwrap();
+}
+
+#[test]
+fn exact_read_value_relation_locates_and_reads_full_device_endpoint() {
+    let f=Fixture::new();
+    exact_read_device_sources(&f);
+    let path=f.0.join("device-store");
+    fs::create_dir(&path).unwrap();
+    f.expect(&["app","device.bapp","device-store","init"],r#"{"result":"initialized"}"#);
+    let serial="设备-".to_owned()+&"s 空格".repeat(45);
+    let serial2=serial.clone()+"乙";
+    let measurement="测量-".to_owned()+&"完整读数".repeat(27);
+    let wrong=measurement.clone()+"!";
+    assert!(serial.len()>256 && measurement.len()>256);
+    for id in [&serial,&serial2]{
+        f.expect(&["app-current","device-store","register","--raw-text","device.bapp","--",id,&measurement],r#"{"created":1}"#);
+    }
+    f.expect(&["app-current","device-store","register","--raw-text","device.bapp","--","numeric-text","000007"],r#"{"created":1}"#);
+    f.expect(&["app-current","device-store","register-private","--raw-text","device.bapp","--",&serial,"private measurement"],r#"{"created":1}"#);
+    let snapshot=||[fs::read(path.join("kernel.bin")).unwrap(),fs::read(path.join("wal/current.log")).unwrap()];
+    let before=snapshot();
+    for op in ["read","read-reverse"]{
+        f.expect(&["app-current","device-store",op,"--raw-text","device.bapp","--",&serial,&measurement],r#"{"matched":1}"#);
+        f.expect(&["app-current","device-store",op,"--raw-text","device.bapp","--",&serial2,&measurement],r#"{"matched":1}"#);
+        f.expect(&["app-current","device-store",op,"--raw-text","device.bapp","--",&serial,&wrong],r#"{"matched":2}"#);
+        f.expect(&["app-current","device-store",op,"--raw-text","device.bapp","--","unknown",&measurement],r#"{"matched":0}"#);
+        f.expect(&["app-current","device-store",op,"--raw-text","device.bapp","--","numeric-text","000007"],r#"{"matched":1}"#);
+        f.expect(&["app-current","device-store",op,"--raw-text","device.bapp","--","numeric-text","7"],r#"{"matched":2}"#);
+    }
+    // The measurement is not an invocation input; it is actually read by
+    // following a granted relation from the exactly located device.
+    f.expect(&["app-current","device-store","read-one","--raw-text","device.bapp","--",&serial],
+        &format!(r#"{{"length":{}}}"#,measurement.len()));
+    f.expect(&["app-current","device-store","read-one","--raw-text","device.bapp","--","numeric-text"],r#"{"length":6}"#);
+    for op in ["wrong-domain","wrong-type","unreachable","ungranted","cannot-intern","legacy-query"]{
+        let result=f.run(&["app-current","device-store",op,"--raw-text","device.bapp","--","numeric-text"]);
+        assert!(!result.status.success(),"{op} unexpectedly accepted");
+        let message=String::from_utf8_lossy(&result.stderr);
+        eprintln!("{op}: {message}");
+        if matches!(op,"wrong-domain"|"wrong-type"){assert!(message.contains("value not in granted domain"),"{message}");}
+        if op=="ungranted"{assert!(message.contains("key not granted as an input"),"{message}");}
+        assert_eq!(snapshot(),before);
+    }
+    f.reject(&["app-current","device-store","legacy-exact","--raw-text","device.bapp","--",&serial,&measurement]);
+    assert_eq!(snapshot(),before);
+    // Shared values do not merge distinct real device identities. The read
+    // contract refuses ambiguity rather than selecting an arbitrary record.
+    {
+        let s=Store::open(&path).unwrap();
+        let root=s.symbols().resolve("devices").unwrap();
+        assert_eq!(s.graph().out_degree(root),3);
+    }
+    f.expect(&["app-current","device-store","register","--raw-text","device.bapp","--",&serial,"other reading"],r#"{"created":1}"#);
+    let duplicate=snapshot();
+    f.expect(&["app-current","device-store","read","--raw-text","device.bapp","--",&serial,&measurement],r#"{"matched":0}"#);
+    assert_eq!(snapshot(),duplicate);
+}
+
+#[test]
+fn exact_read_value_relation_composition_is_explicit_same_domain_and_read_only() {
+    let f=Fixture::new();
+    exact_read_device_sources(&f);
+    for (i,bad) in [
+        EXACT_READ_DEVICE.replace("value-read read public-values","value-read read private-values"),
+        EXACT_READ_DEVICE.replace("value-use read public-values 0 -","value-use read public-values 1 serial"),
+        EXACT_READ_DEVICE.replace("op read read-device.bina TextValue,TextValue - devices:r - 0 matched","op read read-device.bina TextValue,TextValue - devices:w - 1 matched"),
+        EXACT_READ_DEVICE.replace("value-read read public-values","value-read read public-values\nvalue-read read public-values"),
+        EXACT_READ_DEVICE.replace("value-use read public-values 0 -","slice-use read public-values 0 -"),
+        EXACT_READ_DEVICE.replace("text-domain public-values","value-domain public-values").replace("text-domain private-values","value-domain private-values"),
+    ].into_iter().enumerate(){
+        let file=format!("device-invalid-{i}.bapp");
+        let dir=format!("device-invalid-{i}");
+        fs::write(f.0.join(&file),bad).unwrap();
+        fs::create_dir(f.0.join(&dir)).unwrap();
+        f.reject(&["app",&file,&dir,"init"]);
+        assert!(!f.0.join(dir).join("kernel.bin").exists());
+    }
+}
+
+#[test]
+fn exact_read_value_relation_evolution_preserves_bindings_and_live_identities() {
+    let f=Fixture::new();
+    exact_read_device_sources(&f);
+    // Only existing exact and combined modes are allowed for additive
+    // declaration evolution; this fixture intentionally excludes old query.
+    let old=EXACT_READ_DEVICE.replace("op legacy-query ungranted-device.bina TextValue - devices:r - 0 matched\nvalue-query legacy-query public-values\n","");
+    fs::write(f.0.join("device-evo-old.bapp"),&old).unwrap();
+    let path=f.0.join("device-evo-store");
+    fs::create_dir(&path).unwrap();
+    f.expect(&["app","device-evo-old.bapp","device-evo-store","init"],r#"{"result":"initialized"}"#);
+    let serial="设备".repeat(70);
+    let reading="完整值".repeat(45);
+    f.expect(&["app-current","device-evo-store","register","--raw-text","device-evo-old.bapp","--",&serial,&reading],r#"{"created":1}"#);
+    let ids={let s=Store::open(&path).unwrap();(s.graph().outgoing(s.symbols().resolve("devices").unwrap()),s.graph().outgoing(s.symbols().resolve("bval-members-public-values").unwrap()))};
+    let new=old.replace("objects DeviceGroup public-group private-group","objects DeviceGroup public-group private-group new-group");
+    fs::write(f.0.join("device-evo-new.bapp"),&new).unwrap();
+    fs::write(f.0.join("device-evo-widen.bapp"),new.replace("value-use legacy-exact public-values 0 -","value-use legacy-exact public-values 0 -\nvalue-read legacy-exact public-values")).unwrap();
+    let before=fs::read(path.join("wal/current.log")).unwrap();
+    f.reject(&["app-evolve","device-evo-old.bapp","device-evo-widen.bapp","device-evo-store"]);
+    assert_eq!(fs::read(path.join("wal/current.log")).unwrap(),before);
+    f.expect(&["app-evolve","device-evo-old.bapp","device-evo-new.bapp","device-evo-store"],r#"{"result":"evolved"}"#);
+    f.expect(&["app-current","device-evo-store","read","--raw-text","device-evo-new.bapp","--",&serial,&reading],r#"{"matched":1}"#);
+    {let s=Store::open(&path).unwrap();
+        assert_eq!(s.graph().outgoing(s.symbols().resolve("devices").unwrap()),ids.0);
+        assert_eq!(s.graph().outgoing(s.symbols().resolve("bval-members-public-values").unwrap()),ids.1);
+    }
+    f.expect(&["app-evolve","device-evo-old.bapp","device-evo-new.bapp","device-evo-store"],r#"{"result":"already-evolved"}"#);
+}
+
+#[test]
+fn integrated_named_growth_relations_and_exact_readback_share_one_store() {
+    let f=Fixture::new();
+    exact_read_device_sources(&f);
+    let old=EXACT_READ_DEVICE.replace(
+        "op legacy-query ungranted-device.bina TextValue - devices:r - 0 matched\nvalue-query legacy-query public-values\n","")
+        +"class GroupRole\nobjects GroupRole active\ncollection groups DeviceGroup public-group private-group\n";
+    let new=old.replace("objects DeviceGroup public-group private-group","objects DeviceGroup public-group private-group added-group")
+        .replace("collection groups DeviceGroup public-group private-group","collection groups DeviceGroup public-group private-group added-group")
+        +"relation has-role DeviceGroup GroupRole\nop activate activate.bina DeviceGroup active,has-role groups:w - 1 changed\nop eligible eligible.bina DeviceGroup active,has-role groups:r - 0 matched\n";
+    fs::write(f.0.join("cross-v1.bapp"),&old).unwrap();
+    fs::write(f.0.join("cross-v2.bapp"),&new).unwrap();
+    fs::write(f.0.join("activate.bina"),r#"import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.link(owner:Ref,predicate:Ref,target:Ref)->Bool;
+fn main()->Int {let linked:Bool=assert(refs.link(refs.input(1),refs.named("has-role"),refs.named("active")),"link failed");1}"#).unwrap();
+    fs::write(f.0.join("eligible.bina"),r#"import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.related(owner:Ref,predicate:Ref,target:Ref)->Bool;
+fn main()->Int {if refs.related(refs.input(1),refs.named("has-role"),refs.named("active")){1}else{0}}"#).unwrap();
+    let path=f.0.join("cross-store");
+    fs::create_dir(&path).unwrap();
+    f.expect(&["app","cross-v1.bapp","cross-store","init"],r#"{"result":"initialized"}"#);
+    let serial="设备编号".repeat(30);
+    let reading="完整读数".repeat(30);
+    f.expect(&["app-current","cross-store","register","--raw-text","cross-v1.bapp","--",&serial,&reading],r#"{"created":1}"#);
+    f.expect(&["app-current","cross-store","read-one","--raw-text","cross-v1.bapp","--",&serial],&format!(r#"{{"length":{}}}"#,reading.len()));
+    let ids={
+        let s=Store::open(&path).unwrap();
+        (s.symbols().resolve("public-group").unwrap(),
+         s.graph().outgoing(s.symbols().resolve("devices").unwrap()),
+         s.graph().outgoing(s.symbols().resolve("bval-members-public-values").unwrap()))
+    };
+    // Every individual candidate retains its grant boundary. The merged
+    // declaration must not dispatch a mixed relation/value operation down
+    // only one route and silently discard the other grant.
+    fs::write(f.0.join("cross-invalid.bapp"),new.replace(
+        "op read-one read-one-device.bina TextValue - devices:r - 0 length",
+        "op read-one read-one-device.bina TextValue has-role devices:r - 0 length")).unwrap();
+    let before=fs::read(path.join("wal/current.log")).unwrap();
+    f.reject(&["app-evolve","cross-v1.bapp","cross-invalid.bapp","cross-store"]);
+    assert_eq!(fs::read(path.join("wal/current.log")).unwrap(),before);
+    f.expect(&["app-evolve","cross-v1.bapp","cross-v2.bapp","cross-store"],r#"{"result":"evolved"}"#);
+    f.expect(&["app","cross-v2.bapp","cross-store","eligible","public-group"],r#"{"matched":0}"#);
+    f.expect(&["app","cross-v2.bapp","cross-store","eligible","added-group"],r#"{"matched":0}"#);
+    f.expect(&["app","cross-v2.bapp","cross-store","activate","public-group"],r#"{"changed":1}"#);
+    f.expect(&["app","cross-v2.bapp","cross-store","activate","added-group"],r#"{"changed":1}"#);
+    for group in ["public-group","added-group"]{
+        f.expect(&["app","cross-v2.bapp","cross-store","eligible",group],r#"{"matched":1}"#);
+    }
+    f.expect(&["app-current","cross-store","read-one","--raw-text","cross-v2.bapp","--",&serial],&format!(r#"{{"length":{}}}"#,reading.len()));
+    f.expect(&["app-current","cross-store","read","--raw-text","cross-v2.bapp","--",&serial,&reading],r#"{"matched":1}"#);
+    {let s=Store::open(&path).unwrap();
+        assert_eq!(s.symbols().resolve("public-group"),Some(ids.0));
+        assert_eq!(s.graph().outgoing(s.symbols().resolve("devices").unwrap()),ids.1);
+        assert_eq!(s.graph().outgoing(s.symbols().resolve("bval-members-public-values").unwrap()),ids.2);
+    }
+    let recheck=fs::read(path.join("wal/current.log")).unwrap();
+    f.expect(&["app-evolve","cross-v1.bapp","cross-v2.bapp","cross-store"],r#"{"result":"already-evolved"}"#);
+    assert_eq!(fs::read(path.join("wal/current.log")).unwrap(),recheck);
+}

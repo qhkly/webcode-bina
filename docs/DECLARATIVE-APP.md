@@ -204,8 +204,18 @@ types, scopes and write budgets must remain compatible. New required fields
 need a typed explicit `default Class field object` declaration; omitted
 seed values are filled from that declaration (not guessed). New classes can
 have their own typed fields, seed objects and collections. Existing classes
-can receive new fields, but existing collections keep their members; adding
-new seed objects to old classes is not supported by this pilot.
+can receive new fields and new named seed objects of their existing exact
+type. An existing collection keeps its class and every existing member; it
+can append only newly declared seed objects of its type. New collections
+can use an existing class, but also only admit new seed objects. Moving old
+objects between collections or newly granting collection membership to an
+old uncollected seed is rejected. Actual runtime-created members remain
+unchanged; the live graph and seed bindings are checked even when no field
+is added. A new name must not collide with an existing graph symbol.
+Existing operations can accept a newly declared object of the same input
+type under their unchanged scopes and budgets. This is declaration evolution
+for named initialization facts, distinct from ordinary runtime constructors
+that add data without changing the declaration.
 One WAL change set installs the new definition, seed, membership and default
 relations and retargets the current fingerprint alias on the same application
 identity. Existing object IDs and stored values are not replaced. Default targets
@@ -249,6 +259,28 @@ read the new extended representation. The current bounded domain traversal
 budget and nonempty non-NUL UTF-8 contract still apply; this removes the fixed
 15-byte identifier limit, not the need for resource limits. Explicit slice and
 segmented sequence operations retain their 15-byte chunk contract.
+
+### Exact lookup and authorized value readback together
+
+For a local read-only text-domain operation, compose the existing records
+`value-use operation domain 0 -` and `value-read operation domain`.
+Both must name the same domain; their order does not matter. This explicitly
+grants the ordinary (one to four) exact inputs and their lookup, plus
+`keys.bytes(Ref)->Bytes` of already visible references within that domain.
+For example, locate a device by its exact serial relation and read its
+measurement value via a granted field in the same operation. The measurement
+need not be an input. The complete text value uses the existing exact value
+limit, not the 256-byte slice-input limit. The guest need not scan records
+or split the value into fixed chunks. Unknown or ambiguous object lookups
+remain subject to the ordinary relation query rules.
+
+No ordinary writes, interning, constructors, slice operations, remote
+interface, other domain, or invisible reference become authorized. Existing
+standalone `value-use`, `value-read`, and `value-query` grants retain their
+previous behavior. A combined binding can survive additive schema evolution
+only unchanged; adding readback to a previously exact-only operation is not
+silently granted by evolution. This is exact text, not a new scalar numeric
+storage representation.
 
 ### Additive evolution with exact dynamic identities
 

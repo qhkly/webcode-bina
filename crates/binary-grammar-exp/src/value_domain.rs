@@ -426,8 +426,8 @@ pub(crate) struct PreparedValues {
 impl PreparedValues {
     pub(crate) fn prepare(store: &Store, binding: ValueBinding, instance_of: NodeId) -> R<Self> {
         let is_slice=binding.slice_input.is_some();
-        if (is_slice || binding.readback) && (!binding.inputs.is_empty() || binding.encoding!=ValueEncoding::Text)
-            || binding.readback && binding.grant.quota!=0
+        if is_slice && (!binding.inputs.is_empty() || binding.encoding!=ValueEncoding::Text)
+            || binding.readback && (binding.encoding!=ValueEncoding::Text || binding.grant.quota!=0)
             || !is_slice && !binding.readback && binding.inputs.is_empty()
             || binding.inputs.len() > MAX_INPUTS
             || (binding.grant.quota == 0 && !binding.fields.is_empty())
@@ -497,7 +497,9 @@ impl PreparedValues {
         if i.alias!="keys" {return false;}
         if self.readback {
             return matches!((i.name.as_str(),i.parameters.as_slice(),i.returns),("bytes",[Ty::Ref],Ty::Bytes))
-                || self.slice_input.is_some() && matches!((i.name.as_str(),i.parameters.as_slice(),i.returns),("input",[Ty::Int],Ty::Bytes));
+                || (self.slice_input.is_some() || !self.inputs.is_empty()) && matches!((i.name.as_str(),i.parameters.as_slice(),i.returns),("input",[Ty::Int],Ty::Bytes))
+                || !self.inputs.is_empty() && matches!((i.name.as_str(),i.parameters.as_slice(),i.returns),
+                    ("exists",[Ty::Bytes],Ty::Bool)|("lookup",[Ty::Bytes],Ty::Ref));
         }
         if self.slice_input.is_some(){
             return match (i.name.as_str(),i.parameters.as_slice(),i.returns){

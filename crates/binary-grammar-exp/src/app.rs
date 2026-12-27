@@ -10,7 +10,7 @@ pub use evolution::{evolve_cli,evolve_cli_with_defaults};
 mod interface;
 pub mod publication;
 use crate::reference_io::SessionMemory;
-use crate::typed_reference_io::{run_typed_collection_impl,run_typed_collection_with_values,run_typed_point_collection,run_scalar_count,scalar_count_program,AuthorityCache};
+use crate::typed_reference_io::{run_typed_collection_impl,run_typed_point_collection,run_scalar_count,scalar_count_program,AuthorityCache};
 use crate::value_domain::{ValueBinding,ValueGrant,ValueEncoding,SequenceBinding,MAX_SEQUENCE_RANGES,install_layout};
 use crate::{
     compiler::{self, Ty, Val},
@@ -73,11 +73,26 @@ struct ArtifactIdentity{receipt_anchor:NodeId,key:String,dependency_hash:Vec<u8>
 #[derive(Debug,PartialEq,Eq)]
 struct ValueDomainDecl{kind:String,scope:String,encoding:ValueEncoding}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum ValueUseMode{Exact,Slice,Read,Sequence,Query}
+enum ValueUseMode{Exact,Slice,Read,Sequence,Query,ExactRead}
 #[derive(Debug,PartialEq,Eq)]
 struct SequenceDecl{ordered_fields:Vec<String>,extent_field:String,extents:Vec<String>}
 #[derive(Debug,PartialEq,Eq)]
 struct ValueUseDecl{domain:String,quota:usize,fields:BTreeSet<String>,mode:ValueUseMode,sequence:Option<SequenceDecl>}
+// An explicit read-only exact grant and a readback grant may compose for
+// the same domain. Other duplicates remain invalid; old grants are unchanged.
+fn put_value_binding(uses:&mut BTreeMap<String,ValueUseDecl>,operation:String,next:ValueUseDecl)->R<()>{
+    if let Some(previous)=uses.get_mut(&operation){
+        if !matches!((previous.mode,next.mode),(ValueUseMode::Exact,ValueUseMode::Read)|(ValueUseMode::Read,ValueUseMode::Exact))
+            || previous.domain!=next.domain || previous.quota!=0 || next.quota!=0
+            || !previous.fields.is_empty() || !next.fields.is_empty(){
+            return Err("duplicate or incompatible value declaration".into());
+        }
+        previous.mode=ValueUseMode::ExactRead;
+        Ok(())
+    }else{
+        put(uses,operation,next)
+    }
+}
 fn value_members(root:&str)->String{format!("bval-members-{root}")}
 #[derive(Debug)]
 pub struct App {
@@ -89,6 +104,7 @@ pub struct App {
     value_domains:BTreeMap<String,ValueDomainDecl>,
     value_uses:BTreeMap<String,ValueUseDecl>,
     classes: BTreeMap<String, Fields>,
+    relations: BTreeMap<String, (String,String)>,
     objects: BTreeMap<String, Object>,
     collections: BTreeMap<String, Collection>,
     operations: BTreeMap<String, Operation>,
@@ -177,6 +193,7 @@ impl App {
             value_domains:BTreeMap::new(),
             value_uses:BTreeMap::new(),
             classes: BTreeMap::new(),
+            relations: BTreeMap::new(),
             objects: BTreeMap::new(),
             collections: BTreeMap::new(),
             operations: BTreeMap::new(),
@@ -219,9 +236,9 @@ impl App {
                         let listed=list(targets)?;
                         let fields=listed.iter().cloned().collect::<BTreeSet<_>>();
                         if fields.len()!=listed.len()||quota>4{return Err("invalid value quota or duplicate field".into());}
-                        put(&mut app.value_uses,name(operation)?,ValueUseDecl{domain:name(domain)?,quota,fields,mode:if *mode=="slice-use"{ValueUseMode::Slice}else{ValueUseMode::Exact},sequence:None})
+                        put_value_binding(&mut app.value_uses,name(operation)?,ValueUseDecl{domain:name(domain)?,quota,fields,mode:if *mode=="slice-use"{ValueUseMode::Slice}else{ValueUseMode::Exact},sequence:None})
                     },
-                    ["value-read",operation,domain] => put(&mut app.value_uses,name(operation)?,ValueUseDecl{domain:name(domain)?,quota:0,fields:BTreeSet::new(),mode:ValueUseMode::Read,sequence:None}),
+                    ["value-read",operation,domain] => put_value_binding(&mut app.value_uses,name(operation)?,ValueUseDecl{domain:name(domain)?,quota:0,fields:BTreeSet::new(),mode:ValueUseMode::Read,sequence:None}),
                     ["value-query",operation,domain] => put(&mut app.value_uses,name(operation)?,ValueUseDecl{domain:name(domain)?,quota:0,fields:BTreeSet::new(),mode:ValueUseMode::Query,sequence:None}),
                     ["sequence-use",operation,domain,ordered,extent_field,extents] => {
                         let ordered_fields=list(ordered)?;
@@ -256,6 +273,7 @@ impl App {
                         }
                         Ok(())
                     }
+                    ["relation", label, subject, target] => put(&mut app.relations,name(label)?,(name(subject)?,name(target)?)),
                     ["collection", label, class, members @ ..] => put(
                         &mut app.collections,
                         name(label)?,
@@ -345,6 +363,7 @@ impl App {
         }
         unique(&self.fingerprint)?;
         unique(crate::typed_reference_io::APP_DEFAULT_RELATION)?;
+        if !self.relations.is_empty(){unique(crate::typed_reference_io::APP_RELATION_SOURCE)?;}
         for (class, fields) in &self.classes {
             unique(class)?;
             for (field, ty) in fields {
@@ -352,6 +371,12 @@ impl App {
                 if !self.classes.contains_key(ty) {
                     return Err(format!("unknown field type {ty}"));
                 }
+            }
+        }
+        for (predicate,(source,target)) in &self.relations {
+            unique(predicate)?;
+            if !self.classes.contains_key(source)||!self.classes.contains_key(target){
+                return Err("unknown standalone relation endpoint type".into());
             }
         }
         for (label, obj) in &self.objects {
@@ -439,6 +464,7 @@ impl App {
             let dynamic=op.args.iter().filter(|c|value_kinds.contains(c.as_str())).collect::<Vec<_>>();
             let valid_mode=match u.mode{
                 ValueUseMode::Exact=>!dynamic.is_empty()&&dynamic.len()<=4,
+                ValueUseMode::ExactRead=>!dynamic.is_empty()&&dynamic.len()<=4&&domain.encoding==ValueEncoding::Text&&u.quota==0&&self.interface.is_none(),
                 ValueUseMode::Slice|ValueUseMode::Sequence=>dynamic.len()==1&&domain.encoding==ValueEncoding::Text,
                 ValueUseMode::Read=>dynamic.is_empty()&&domain.encoding==ValueEncoding::Text&&u.quota==0,
                 ValueUseMode::Query=>dynamic.len()==1&&domain.encoding==ValueEncoding::Text&&u.quota==0,
@@ -491,8 +517,13 @@ impl App {
             if op.args.iter().any(|a| !self.classes.contains_key(a)) {
                 return Err("unknown input class".into());
             }
-            if op.constants.iter().any(|a| !self.objects.contains_key(a)) {
+            if op.constants.iter().any(|a| !self.objects.contains_key(a) && !self.relations.contains_key(a)) {
                 return Err("unknown constant object".into());
+            }
+            if op.constants.iter().any(|a|self.relations.contains_key(a)) &&
+                (self.point_operations.contains(label)||self.artifacts.contains_key(label)
+                    ||self.value_uses.get(label).is_some_and(|u|u.mode!=ValueUseMode::Exact)) {
+                return Err("standalone relation operations require ordinary collection scope".into());
             }
             let mut roots = BTreeSet::new();
             for (root, _) in &op.scopes {
@@ -563,6 +594,16 @@ impl App {
                 let t = world.intern(ty);
                 world.assert_fact_raw(FactSpec::new(c, has_field, f));
                 world.assert_fact_raw(FactSpec::new(f, value_type, t));
+            }
+        }
+        if !self.relations.is_empty(){
+            let source=world.intern(crate::typed_reference_io::APP_RELATION_SOURCE);
+            for (predicate,(owner,target)) in &self.relations {
+                let p=world.intern(predicate);
+                let a=world.intern(owner);
+                let b=world.intern(target);
+                world.assert_fact_raw(FactSpec::new(p,source,a));
+                world.assert_fact_raw(FactSpec::new(p,value_type,b));
             }
         }
         for (label, obj) in &self.objects {
@@ -734,13 +775,17 @@ impl App {
         let revision = store.commits();
         // This is an automatic execution optimization, not a new language
         // declaration. Only a pure scalar count can avoid object projection.
-        let scalar=if !self.point_operations.contains(operation)&&op.writes==0&&op.create.is_none()
+        let scalar=if !op.constants.iter().any(|a|self.relations.contains_key(a))
+            && !self.point_operations.contains(operation)&&op.writes==0&&op.create.is_none()
             && scopes.iter().all(|s|!s.writable)&&!scopes.is_empty()
             && self.interface.is_none()&&self.value_domains.is_empty()&&self.artifacts.is_empty()
             && scalar_count_program(program){
             run_scalar_count(program,store,revision,vocabulary,&extra,&scopes,4096,authority.as_deref_mut())
                 .map_err(|message|format!("app {operation}: {message}"))?
         }else{None};
+        let relations=op.constants.iter().filter_map(|name|self.relations.get(name).map(|(source,target)|
+            Ok(crate::typed_reference_io::RelationSpec{predicate:Self::id(store,name)?,
+                subject:Self::id(store,source)?,target:Self::id(store,target)?}))).collect::<R<Vec<_>>>()?;
         let value = if let Some(value)=scalar { value } else if self.point_operations.contains(operation) {
             let create=op.create.as_ref().map(|root| -> R<CreateGrant>{Ok(CreateGrant{root:Self::id(store,root)?,class:Self::id(store,&self.collections[root].class)?})}).transpose()?;
             let result = run_typed_point_collection(program, store, revision, vocabulary,
@@ -750,15 +795,22 @@ impl App {
             result.value
         } else if let Some(u)=use_values {
             let binding=ValueBinding{grant:self.resolve_value_grant(store,u)?,encoding:domain.ok_or("missing value domain")?.encoding,
-                inputs:key_inputs,slice_input,readback:matches!(u.mode,ValueUseMode::Read|ValueUseMode::Query),
+                inputs:key_inputs,slice_input,readback:matches!(u.mode,ValueUseMode::Read|ValueUseMode::Query|ValueUseMode::ExactRead),
                 sequence:u.sequence.as_ref().map(|s|->R<SequenceBinding>{Ok(SequenceBinding{
                     ordered_fields:s.ordered_fields.iter().map(|f|Self::id(store,f)).collect::<R<_>>()?,
                     extent_field:Self::id(store,&s.extent_field)?,
                     extents:s.extents.iter().map(|e|Self::id(store,e)).collect::<R<_>>()?,
                 })}).transpose()?,fields:u.fields.iter().map(|f|Self::id(store,f)).collect::<R<_>>()?};
             let create=op.create.as_ref().map(|root| -> R<CreateGrant>{Ok(CreateGrant{root:Self::id(store,root)?,class:Self::id(store,&self.collections[root].class)?})}).transpose()?;
-            let result=run_typed_collection_with_values(&program,store,revision,vocabulary,&extra,&scopes,create,op.create_limit,
-                16384,4096,op.writes,None,None,Some(binding),false,true).map_err(|message|format!("app {operation}: {message}"))?;
+            let result=crate::typed_reference_io::run_typed_collection_with_relations(&program,store,revision,vocabulary,&extra,&scopes,create,op.create_limit,
+                16384,4096,op.writes,None,None,Some(binding),false,true,&relations).map_err(|message|format!("app {operation}: {message}"))?;
+            if result.commit.is_some(){if let Some(banks)=session.as_deref_mut(){banks.clear();}}
+            result.value
+        } else if !relations.is_empty() || crate::reference_io::uses_categories(program) {
+            let create=op.create.as_ref().map(|root| -> R<CreateGrant>{Ok(CreateGrant{root:Self::id(store,root)?,class:Self::id(store,&self.collections[root].class)?})}).transpose()?;
+            let result=crate::typed_reference_io::run_typed_collection_with_relations(program,store,revision,vocabulary,
+                &extra,&scopes,create,op.create_limit,16384,4096,op.writes,None,None,None,false,true,&relations)
+                .map_err(|message|format!("app {operation}: {message}"))?;
             if result.commit.is_some(){if let Some(banks)=session.as_deref_mut(){banks.clear();}}
             result.value
         } else if let Some(banks)=session.as_deref_mut() {

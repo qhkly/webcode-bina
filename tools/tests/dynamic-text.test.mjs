@@ -36,7 +36,7 @@ test('fresh dynamic UTF-8 term identities are exact, scoped and durable; no look
 });
 test('canonical text boundaries, mixed encodings and remote exposure reject without persistent effects',t=>{
     const q=instance(t);q.ok({result:'initialized'},'init');const before=q.digest();
-    for(const invalid of ['text:','text:0','text:FF','text:ff','text:00','text:61zz',text('1234567890123456'),'00000000000000000000000000000001']){
+    for(const invalid of ['text:','text:0','text:FF','text:ff','text:00','text:61zz','00000000000000000000000000000001']){
         q.fail(/text input|text value/,'public-add',invalid,'tea');
     }
     assert.equal(q.digest(),before);
@@ -49,6 +49,15 @@ test('canonical text boundaries, mixed encodings and remote exposure reject with
     q.fail(/not bound/,'public-search','00000000000000000000000000000001');
     writeFileSync(q.decl,original);
     assert.equal(q.digest(),before);
+    // Crossing the legacy compact 15-byte representation boundary is valid
+    // exact text, not an invalid wire value.
+    const extended='1234567890123456';
+    q.ok({result:'added'},'public-add',text(extended),'tea');
+    const after=q.digest();
+    q.ok({length:16},'length',text(extended));
+    q.ok({matches:1},'public-search',text(extended));
+    q.ok({matches:0},'public-search',text(extended.slice(0,15)));
+    assert.equal(q.digest(),after);
 });
 test('after failed staged new text and tag both disappear; same text can be retried',t=>{
     const q=instance(t),p=join(q.src,'add.bina'),body=readFileSync(p,'utf8');

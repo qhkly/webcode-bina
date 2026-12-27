@@ -4,10 +4,12 @@ use crate::compiler::{Bytes, Program, Ty, Val};
 use crate::value_domain::{ValueBinding,PreparedValues};
 use crate::grammar::{is_experiment_kernel, is_statement};
 use crate::reference_io::{
-    run_prepared_with_values, SessionMemory, Constructor, ReferenceRun, Slot, SlotLocation, FactAddress, MAX_CALLS, MAX_HANDLES,
+    run_prepared_with_values, SessionMemory, Constructor, ReferenceRun, Slot, SlotLocation, FactAddress, RelationSlots, RelationSlot, CategoryContext, ConditionContract,
+    uses_categories, MAX_CATEGORY_TERMS, MAX_CALLS, MAX_HANDLES,
 };
 use binary_core::{Graph, NodeId};
-use binary_pattern::kernel::{MARKER_STATEMENT, ROLE_OBJECT, ROLE_PREDICATE, ROLE_SUBJECT};
+use binary_pattern::{kernel::{MARKER_STATEMENT, ROLE_CONDITION, ROLE_OBJECT, ROLE_PREDICATE, ROLE_SUBJECT},
+    statement::decode_binding, visit::VisitLog};
 use binary_storage::{CommitInfo, Store};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,6 +19,12 @@ const MAX_EDGES: usize = 262_144;
 const MAX_TAG_INDEX_LINKS: usize = 262_144;
 /// Reserved app graph predicate: field -> declared default value.
 pub(crate) const APP_DEFAULT_RELATION:&str="bapp-field-default-v1";
+pub(crate) const APP_RELATION_SOURCE:&str="bapp-standalone-relation-source-v1";
+pub(crate) struct RelationSpec {
+    pub(crate) predicate:NodeId,
+    pub(crate) subject:NodeId,
+    pub(crate) target:NodeId,
+}
 
 /// Ordinary vocabulary nodes, chosen by the trusted host. These are not
 /// new kernel roles. Their declarations and values live in the same graph.
@@ -778,8 +786,26 @@ pub(crate) fn run_typed_collection_with_values(
     program:&Program,store:&mut Store,revision:u64,vocabulary:Vocabulary,extra_handles:&[NodeId],
     scopes:&[CollectionGrant],create:Option<CreateGrant>,create_limit:usize,
     max_edges:usize,max_calls:usize,max_writes:usize,session:Option<&mut SessionMemory>,
-    mut authority:Option<&mut AuthorityCache>,binding:Option<ValueBinding>,point:bool,app_aliases:bool,
+    authority:Option<&mut AuthorityCache>,binding:Option<ValueBinding>,point:bool,app_aliases:bool,
 )->R<ReferenceRun>{
+    run_typed_collection_with_relations(program,store,revision,vocabulary,extra_handles,scopes,create,
+        create_limit,max_edges,max_calls,max_writes,session,authority,binding,point,app_aliases,&[])
+}
+pub(crate) fn run_typed_collection_with_relations(
+    program:&Program,store:&mut Store,revision:u64,vocabulary:Vocabulary,extra_handles:&[NodeId],
+    scopes:&[CollectionGrant],create:Option<CreateGrant>,create_limit:usize,
+    max_edges:usize,max_calls:usize,max_writes:usize,session:Option<&mut SessionMemory>,
+    mut authority:Option<&mut AuthorityCache>,binding:Option<ValueBinding>,point:bool,app_aliases:bool,
+    specs:&[RelationSpec],
+)->R<ReferenceRun>{
+    let wants_categories=uses_categories(program);
+    if wants_categories&&(point||session.is_some()||
+        binding.as_ref().is_some_and(|b|b.readback||b.sequence.is_some()||b.slice_input.is_some())){
+        return Err("category operations require ordinary collection scope".into());
+    }
+    // Derived category definitions and relation grants are revision-bound and
+    // not part of the existing field-only cached projection.
+    if wants_categories||!specs.is_empty(){authority=None;}
     if revision != store.commits()
         || extra_handles.len() > MAX_HANDLES
         || max_edges > MAX_EDGES
@@ -820,7 +846,7 @@ pub(crate) fn run_typed_collection_with_values(
     }else{None};
     if let Some(prepared)=authority.as_deref_mut().and_then(|cache|cache.find(&key)){
         return run_prepared_with_values(program,store,&prepared.handles,prepared.ids,prepared.slots,
-            prepared.fields,max_calls,max_writes,prepared.constructor,None,session,None,input_prefix);
+            prepared.fields,max_calls,max_writes,prepared.constructor,None,session,None,input_prefix,RelationSlots::new(),None);
     }
     let mut include = |node| -> R<()> {
         if seen.insert(node) {
@@ -844,6 +870,9 @@ pub(crate) fn run_typed_collection_with_values(
     let mut roots = BTreeSet::new();
     let mut owners = BTreeSet::new();
     let mut grants = Vec::new();
+    let mut relation_owners=BTreeMap::new();
+    let mut categories=wants_categories.then(CategoryContext::default);
+    let mut scoped_classes=BTreeSet::new();
     let mut constructor_defaults=BTreeSet::new();
     for &grant in scopes {
         if grant.class == grant.root || !roots.insert(grant.root) {
@@ -851,6 +880,7 @@ pub(crate) fn run_typed_collection_with_values(
         }
         reader.semantic_node(grant.root)?;
         reader.semantic_node(grant.class)?;
+        if wants_categories{scoped_classes.insert(grant.class);}
         let mut fields = BTreeSet::new();
         for fact in reader.facts(grant.class)? {
             if fact.predicate == vocabulary.has_field && !fields.insert(fact.value) {
@@ -873,6 +903,12 @@ pub(crate) fn run_typed_collection_with_values(
                 return Err("collection field is a schema predicate".into());
             }
             let ty=reader.required(field, vocabulary.value_type)?.value;
+            if let Some(context)=categories.as_mut(){
+                let contract=ConditionContract{subject:grant.class,target:ty,relation:false};
+                if context.contracts.insert(field,contract).is_some_and(|old|old!=contract){
+                    return Err("ambiguous category field contract".into());
+                }
+            }
             include(field)?;
             if create.is_some_and(|g|g.root==grant.root&&g.class==grant.class){
                 if let Some(default)=reader.declared_default(vocabulary,field,ty)?{
@@ -909,6 +945,10 @@ pub(crate) fn run_typed_collection_with_values(
                 return Err("collection contains a member of the wrong class".into());
             }
             include(owner)?;
+            if let Some(context)=categories.as_mut(){context.owners.insert(owner,grant.class);}
+            if !specs.is_empty() && relation_owners.insert(owner,(grant.class,grant.writable)).is_some(){
+                return Err("overlapping standalone relation scope".into());
+            }
             for &field in &fields {
                 let (view, _) = reader.property(vocabulary, owner, field)?;
                 include(view.value)?;
@@ -929,6 +969,20 @@ pub(crate) fn run_typed_collection_with_values(
     // the new objects, never as newly granted property owners. Append after
     // ordinary discovery so existing explicit argument ordinals are stable.
     for default in constructor_defaults{include(default)?;}
+    let relations=if specs.is_empty(){RelationSlots::new()}else{
+        let source=store.symbols().resolve(APP_RELATION_SOURCE).ok_or("missing standalone relation vocabulary")?;
+        prepare_relations(&mut reader,vocabulary,source,specs,&handles,&relation_owners)?
+    };
+    if let Some(context)=categories.as_mut(){
+        for spec in specs{
+            if !scoped_classes.contains(&spec.subject){continue;}
+            let contract=ConditionContract{subject:spec.subject,target:spec.target,relation:true};
+            if context.contracts.insert(spec.predicate,contract).is_some(){
+                return Err("ambiguous category relation contract".into());
+            }
+        }
+        prepare_categories(&mut reader,vocabulary,&handles,context)?;
+    }
     let remaining = reader.remaining;
     // The graph has not changed; transfer facts and semantic checks already
     // paid for during collection discovery instead of querying them twice.
@@ -936,8 +990,104 @@ pub(crate) fn run_typed_collection_with_values(
     drop(reader);
     run_typed_creation_impl(
         program, store, revision, vocabulary, &handles, &grants, create, false, create_limit,
-        remaining, max_calls, max_writes, None, session, Some(prepared), authority.map(|a|(a,key)), values,input_prefix,
+        remaining, max_calls, max_writes, None, session, Some(prepared), authority.map(|a|(a,key)), values,input_prefix,relations,categories,
     )
+}
+
+// Decode only the scoped objects' condition descriptors. The same graph
+// role-binding primitive is used here as for ordinary statement internals,
+// but these descriptors have no statement marker or member/subject link.
+// The existing Reader budget accounts for every traversed adjacency.
+fn prepare_categories(reader:&mut Reader<'_, '_>,vocab:Vocabulary,handles:&[NodeId],
+    context:&mut CategoryContext,
+)->R<()>{
+    reader.charge(handles.len())?;
+    for &node in handles{
+        reader.semantic_node(node)?;
+        if let Some(fact)=reader.single(node,vocab.instance_of)?{context.types.insert(node,fact.value);}
+    }
+    let mut visit=VisitLog::new();
+    for &owner in context.owners.keys(){
+        let mut terms=Vec::new();
+        for binding in reader.outgoing(owner)?{
+            if !reader.graph.exists(binding,ROLE_CONDITION){continue;}
+            if terms.len()>=MAX_CATEGORY_TERMS{return Err("category condition budget".into());}
+            reader.charge(reader.graph.out_degree(binding))?;
+            let condition=decode_binding(reader.graph,binding,&mut visit).ok_or("invalid category condition binding")?;
+            if condition.role!=ROLE_CONDITION||reader.graph.in_degree(binding)!=1
+                ||is_experiment_kernel(condition.value)||is_statement(reader.graph,condition.value)
+                ||reader.graph.in_degree(condition.value)!=1{
+                return Err("invalid category condition descriptor".into());
+            }
+            let children=reader.outgoing(condition.value)?;
+            if children.len()!=2{return Err("invalid category condition shape".into());}
+            let mut predicate=None;
+            let mut target=None;
+            for child in children{
+                reader.charge(reader.graph.out_degree(child))?;
+                let part=decode_binding(reader.graph,child,&mut visit).ok_or("invalid category condition term")?;
+                if reader.graph.in_degree(child)!=1||is_experiment_kernel(part.value)||is_statement(reader.graph,part.value){
+                    return Err("invalid category condition endpoint".into());
+                }
+                match part.role{
+                    ROLE_PREDICATE if predicate.is_none()=>predicate=Some(part.value),
+                    ROLE_OBJECT if target.is_none()=>target=Some(part.value),
+                    _=>return Err("ambiguous category condition".into()),
+                }
+            }
+            terms.push((predicate.ok_or("missing category predicate")?,target.ok_or("missing category target")?));
+        }
+        if !terms.is_empty(){
+            terms.sort_unstable();
+            context.definitions.insert(owner,terms);
+        }
+    }
+    Ok(())
+}
+
+// Ordinary semantic facts are selected by the exact declared endpoints and
+// existing owner collection scope; no relation is inferred from an absent field.
+fn prepare_relations(reader:&mut Reader<'_, '_>,vocab:Vocabulary,source_predicate:NodeId,
+    specs:&[RelationSpec],handles:&[NodeId],owners:&BTreeMap<NodeId,(NodeId,bool)>,
+)->R<RelationSlots>{
+    let mut slots=RelationSlots::new();
+    let mut seen=BTreeSet::new();
+    reader.semantic_node(source_predicate)?;
+    for spec in specs{
+        for node in [spec.predicate,spec.subject,spec.target]{reader.semantic_node(node)?;}
+        if !seen.insert(spec.predicate)||!handles.contains(&spec.predicate)
+            ||reader.required(spec.predicate,source_predicate)?.value!=spec.subject
+            ||reader.required(spec.predicate,vocab.value_type)?.value!=spec.target{
+            return Err("invalid standalone relation contract".into());
+        }
+        let mut targets=BTreeSet::new();
+        for &node in handles{
+            if reader.single(node,vocab.instance_of)?.is_some_and(|f|f.value==spec.target){
+                targets.insert(node);
+            }
+        }
+        for (&owner,&(class,writable)) in owners{
+            if class!=spec.subject{continue;}
+            reader.charge(targets.len())?;
+            if slots.len().saturating_add(targets.len())>MAX_HANDLES{return Err("standalone relation scope budget".into());}
+            let facts:Vec<_>=reader.facts(owner)?.iter().filter(|f|f.predicate==spec.predicate).copied().collect();
+            let mut existing=BTreeMap::new();
+            for fact in facts{
+                reader.semantic_node(fact.value)?;
+                if reader.required(fact.value,vocab.instance_of)?.value!=spec.target{
+                    return Err("standalone relation target type mismatch".into());
+                }
+                if existing.insert(fact.value,reader.override_address(fact.binding)?).is_some(){
+                    return Err("duplicate standalone relation fact".into());
+                }
+            }
+            for &target in &targets{
+                let initial=existing.get(&target).copied();
+                slots.insert((owner,spec.predicate,target),RelationSlot{initial,current:initial.is_some(),writable});
+            }
+        }
+    }
+    Ok(slots)
 }
 
 /// As above, optionally allow one durable instance creation. The guest
@@ -958,7 +1108,7 @@ pub fn run_typed_creation(
 ) -> R<ReferenceRun> {
     run_typed_creation_impl(
         program, store, revision, vocabulary, handles, grants, create, false, usize::from(create.is_some()), max_edges, max_calls,
-        max_writes, None, None, None, None, None,None,
+        max_writes, None, None, None, None, None,None,RelationSlots::new(),None,
     )
 }
 
@@ -996,6 +1146,8 @@ pub fn run_typed_scoped_creation(
         None,
         None,
         None,
+        None,
+        RelationSlots::new(),
         None,
     )
 }
@@ -1106,6 +1258,8 @@ pub fn run_typed_creation_with_policy(
         None,
         None,
         None,
+        RelationSlots::new(),
+        None,
     )
 }
 
@@ -1189,6 +1343,8 @@ fn run_typed_creation_impl(
     authority: Option<(&mut AuthorityCache,AuthorityKey)>,
     values:Option<PreparedValues>,
     input_prefix:Option<Vec<NodeId>>,
+    relations:RelationSlots,
+    categories:Option<CategoryContext>,
 ) -> R<ReferenceRun> {
     if revision != store.commits()
         || handles.len() > MAX_HANDLES
@@ -1394,7 +1550,7 @@ fn run_typed_creation_impl(
             fields:field_ids.clone(),constructor:constructor.clone()});
     }
     run_prepared_with_values(
-        program,store,handles,ids,slots,field_ids,max_calls,max_writes,constructor,policy,session,values,input_prefix,
+        program,store,handles,ids,slots,field_ids,max_calls,max_writes,constructor,policy,session,values,input_prefix,relations,categories,
     )
 }
 

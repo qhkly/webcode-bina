@@ -767,6 +767,139 @@ fn dynamic_point_constructor_grows_data_without_source_declarations() {
     }
 }
 
+fn dynamic_evolution_sources(f:&Fixture){
+    fs::write(f.0.join("dynamic-v1.bapp"),DYNAMIC_DATA).unwrap();
+    let v2=DYNAMIC_DATA.replace("class Device condition:DeviceCondition",
+        "class DepotLocation\nclass Device condition:DeviceCondition location:DepotLocation")
+        .replace("objects DeviceCondition good bad","objects DeviceCondition good bad\nobjects DepotLocation home remote\ndefault Device location home")
+        .replace("append append.bina DeviceCondition -","append append-v2.bina DeviceCondition home")
+        +"op location-count location-count.bina DepotLocation - equipment:r - 0 matching\n";
+    fs::write(f.0.join("dynamic-v2.bapp"),v2).unwrap();
+    fs::write(f.0.join("append.bina"),dynamic_batch_program(64)).unwrap();
+    let new_program=dynamic_batch_program(64)
+        .replace("import refs.create(field:Bytes,value:Ref)->Ref;","import refs.create(field:Bytes,value:Ref,field2:Bytes,value2:Ref)->Ref;")
+        .replace("refs.create(\"condition\",value)","refs.create(\"condition\",value,\"location\",refs.input(2))");
+    fs::write(f.0.join("append-v2.bina"),new_program).unwrap();
+    fs::write(f.0.join("count-dynamic.bina"),SCALE_COUNT.replace("held-by","condition")).unwrap();
+    fs::write(f.0.join("location-count.bina"),SCALE_COUNT.replace("held-by","location")).unwrap();
+}
+
+fn dynamic_seed_session(f:&Fixture,dir:&str,batches:usize){
+    use std::io::Write;
+    use std::process::Stdio;
+    fs::create_dir(f.0.join(dir)).unwrap();
+    let mut child=Command::new(env!("CARGO_BIN_EXE_bina")).current_dir(&f.0)
+        .args(["app-session","dynamic-v1.bapp",dir])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let script="init\n".to_owned()+&"append good\n".repeat(batches-1)+"append bad\nquit\n";
+    child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    let output=child.wait_with_output().unwrap();
+    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout).unwrap().lines().filter(|l|*l==r#"{"created":64}"#).count(),batches);
+}
+
+#[test]
+fn evolve_live_dynamic_instances_not_source_seeds_and_keep_atomic_budget(){
+    let f=Fixture::new();
+    dynamic_evolution_sources(&f);
+    dynamic_seed_session(&f,"dynamic-evolve",16);
+    let (ids,edges,revision);
+    {
+        let store=Store::open(&f.0.join("dynamic-evolve")).unwrap();
+        ids=store.graph().outgoing(store.symbols().resolve("equipment").unwrap());
+        edges=store.graph().links().collect::<std::collections::BTreeSet<_>>();
+        revision=store.commits();
+        assert_eq!(ids.len(),1024);
+    }
+    let started=std::time::Instant::now();
+    f.expect(&["app-evolve","dynamic-v1.bapp","dynamic-v2.bapp","dynamic-evolve"],r#"{"result":"evolved"}"#);
+    eprintln!("1024 live instances additive field: {:?}",started.elapsed());
+    {
+        let store=Store::open(&f.0.join("dynamic-evolve")).unwrap();
+        assert_eq!(store.graph().outgoing(store.symbols().resolve("equipment").unwrap()),ids);
+        let new_edges=store.graph().links().collect::<std::collections::BTreeSet<_>>();
+        assert!(edges.is_subset(&new_edges));
+        assert_eq!(store.commits(),revision+1);
+    }
+    for (op,arg,expected) in [
+        ("count","good",r#"{"matching":960}"#),
+        ("count","bad",r#"{"matching":64}"#),
+        ("location-count","home",r#"{"matching":1024}"#),
+        ("location-count","remote",r#"{"matching":0}"#),
+    ]{f.expect(&["app","dynamic-v2.bapp","dynamic-evolve",op,arg],expected);}
+    let wal=f.0.join("dynamic-evolve/wal/current.log");
+    let upgraded=fs::read(&wal).unwrap();
+    f.expect(&["app-evolve","dynamic-v1.bapp","dynamic-v2.bapp","dynamic-evolve"],r#"{"result":"already-evolved"}"#);
+    assert_eq!(fs::read(&wal).unwrap(),upgraded);
+    f.reject(&["app","dynamic-v1.bapp","dynamic-evolve","count","good"]);
+    f.expect(&["app","dynamic-v2.bapp","dynamic-evolve","append","bad"],r#"{"created":64}"#);
+    f.expect(&["app","dynamic-v2.bapp","dynamic-evolve","location-count","home"],r#"{"matching":1088}"#);
+    f.expect(&["app","dynamic-v2.bapp","dynamic-evolve","count","bad"],r#"{"matching":128}"#);
+
+    // Actual dynamic cardinality, not source seed count, controls the
+    // original bounded atomic default-materialization budget.
+    dynamic_seed_session(&f,"dynamic-over-budget",17);
+    let wal=f.0.join("dynamic-over-budget/wal/current.log");
+    let before=fs::read(&wal).unwrap();
+    let fail=f.run(&["app-evolve","dynamic-v1.bapp","dynamic-v2.bapp","dynamic-over-budget"]);
+    assert!(!fail.status.success());
+    assert!(String::from_utf8_lossy(&fail.stderr).contains("evolution live default budget"));
+    assert_eq!(fs::read(&wal).unwrap(),before);
+    f.expect(&["app","dynamic-v1.bapp","dynamic-over-budget","count","good"],r#"{"matching":1024}"#);
+}
+
+#[test]
+fn torn_dynamic_upgrade_recovers_live_instances_and_old_declaration(){
+    let f=Fixture::new();
+    dynamic_evolution_sources(&f);
+    dynamic_seed_session(&f,"dynamic-torn",2);
+    let wal=f.0.join("dynamic-torn/wal/current.log");
+    let before=fs::read(&wal).unwrap();
+    let members={
+        let store=Store::open(&f.0.join("dynamic-torn")).unwrap();
+        store.graph().outgoing(store.symbols().resolve("equipment").unwrap())
+    };
+    f.expect(&["app-evolve","dynamic-v1.bapp","dynamic-v2.bapp","dynamic-torn"],r#"{"result":"evolved"}"#);
+    let after=fs::read(&wal).unwrap();
+    fs::OpenOptions::new().write(true).open(&wal).unwrap()
+        .set_len((before.len()+(after.len()-before.len())/2) as u64).unwrap();
+    f.expect(&["app","dynamic-v1.bapp","dynamic-torn","count","good"],r#"{"matching":64}"#);
+    f.expect(&["app","dynamic-v1.bapp","dynamic-torn","count","bad"],r#"{"matching":64}"#);
+    f.reject(&["app","dynamic-v2.bapp","dynamic-torn","location-count","home"]);
+    assert_eq!(fs::read(&wal).unwrap(),before);
+    {
+        let store=Store::open(&f.0.join("dynamic-torn")).unwrap();
+        assert_eq!(store.graph().outgoing(store.symbols().resolve("equipment").unwrap()),members);
+        assert!(store.symbols().resolve("location").is_none());
+    }
+    f.expect(&["app-evolve","dynamic-v1.bapp","dynamic-v2.bapp","dynamic-torn"],r#"{"result":"evolved"}"#);
+    f.expect(&["app","dynamic-v2.bapp","dynamic-torn","location-count","home"],r#"{"matching":128}"#);
+}
+
+#[test]
+fn evolution_rejects_ambiguous_live_nominal_relation(){
+    use binary_grammar_exp::{grammar::FactSpec,persist};
+    let f=Fixture::new();
+    dynamic_evolution_sources(&f);
+    dynamic_seed_session(&f,"dynamic-invalid",1);
+    let wal=f.0.join("dynamic-invalid/wal/current.log");
+    {
+        let mut store=Store::open(&f.0.join("dynamic-invalid")).unwrap();
+        let id=|s:&str|store.symbols().resolve(s).unwrap();
+        let root=id("equipment");
+        let owner=store.graph().outgoing(root)[0];
+        let mut world=persist::load(&store).unwrap();
+        // Duplicate nominal fact on a runtime-created object.
+        world.assert_fact_raw(FactSpec::new(owner,id("instance-of"),id("Device")));
+        persist::sync(&mut store,&world).unwrap();
+    }
+    let before=fs::read(&wal).unwrap();
+    let failed=f.run(&["app-evolve","dynamic-v1.bapp","dynamic-v2.bapp","dynamic-invalid"]);
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("ambiguous live instance class"));
+    assert_eq!(fs::read(&wal).unwrap(),before);
+}
+
 #[test]
 fn ten_thousand_dynamic_devices_persist_without_growing_declaration() {
     use std::io::Write;

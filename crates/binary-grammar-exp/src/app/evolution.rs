@@ -14,7 +14,6 @@ fn plain_local(app: &App) -> bool {
         && app.value_domains.is_empty()
         && app.value_uses.is_empty()
         && app.artifacts.is_empty()
-        && app.operations.values().all(|op| op.create.is_none())
 }
 
 fn output_compatible(old: &Output, new: &Output) -> bool {
@@ -31,7 +30,7 @@ fn output_compatible(old: &Output, new: &Output) -> bool {
 /// are never inferred from changed initialization values.
 fn plan(old: &App, new: &App) -> R<Vec<Addition>> {
     if !plain_local(old) || !plain_local(new) {
-        return Err("additive evolution supports plain local apps without constructors".into());
+        return Err("additive evolution supports plain local apps".into());
     }
     let mut additions = Vec::new();
     for (class, fields) in &old.classes {
@@ -156,6 +155,83 @@ fn receipt(old: &App, new: &App) -> String {
     )
 }
 
+/// Census of *live graph instances*, including objects created after init.
+fn live_instances(world:&mut World, instance:NodeId)->R<BTreeMap<NodeId,NodeId>>{
+    use binary_pattern::kernel::{MARKER_STATEMENT,ROLE_PREDICATE};
+    use crate::grammar::{decode_fact,is_experiment_kernel,is_statement};
+    world.graph.prepare_incoming_tag(MARKER_STATEMENT,262144);
+    let mut checked=BTreeSet::new();
+    let mut instances=BTreeMap::new();
+    for stmt in world.statements_with_role(instance,ROLE_PREDICATE){
+        // Same plain-fact contract as the typed relation path: no shared or
+        // qualified bindings, no incoming references to the statement.
+        let children=world.graph.outgoing(stmt);
+        if children.len()!=4||world.graph.in_degree(stmt)!=0
+            ||children.iter().any(|&b|b!=MARKER_STATEMENT
+                &&(is_experiment_kernel(b)||world.graph.in_degree(b)!=1)){
+            return Err("invalid live instance statement shape".into());
+        }
+        let fact=decode_fact(&world.graph,stmt).map_err(|e|e.to_string())?;
+        if fact.predicate!=instance||fact.is_negated()||fact.forgotten{
+            return Err("invalid live nominal relation".into());
+        }
+        for n in [fact.subject,fact.object] {
+            if !checked.insert(n){continue;}
+            if !world.graph.node_exists(n)||is_experiment_kernel(n)||is_statement(&world.graph,n)
+                ||world.graph.incoming_tagged(n,MARKER_STATEMENT)
+                    .unwrap_or_else(||world.graph.incoming(n))
+                    .into_iter().any(|owner|is_statement(&world.graph,owner)){
+                return Err("invalid semantic live instance endpoint".into());
+            }
+        }
+        if instances.insert(fact.subject,fact.object).is_some(){
+            return Err("ambiguous live instance class".into());
+        }
+    }
+    Ok(instances)
+}
+
+fn default_targets(old:&App,store:&Store,world:&mut World,instance:NodeId,
+    additions:&[Addition])->R<BTreeMap<NodeId,Vec<NodeId>>>{
+    if additions.is_empty(){return Ok(BTreeMap::new());}
+    let instances=live_instances(world,instance)?;
+    // Old source objects and actual durable membership must still mean the
+    // same thing; newly created members are ordinary typed identities.
+    for (name,object) in &old.objects{
+        let id=App::id(store,name)?;
+        if instances.get(&id)!=Some(&App::id(store,&object.class)?){
+            return Err("existing object class binding mismatch".into());
+        }
+    }
+    let mut seen=BTreeSet::new();
+    for (name,collection) in &old.collections{
+        let root=App::id(store,name)?;
+        let class=App::id(store,&collection.class)?;
+        for member in &collection.members{
+            if !world.graph.exists(root,App::id(store,member)?){
+                return Err("existing seed collection membership mismatch".into());
+            }
+        }
+        for member in world.graph.outgoing(root){
+            if !seen.insert(member)||instances.get(&member)!=Some(&class){
+                return Err("invalid live collection membership".into());
+            }
+        }
+    }
+    let classes=additions.iter().map(|(class,_,_,_)|App::id(store,class)).collect::<R<BTreeSet<_>>>()?;
+    let mut targets:BTreeMap<NodeId,Vec<NodeId>>=BTreeMap::new();
+    for (object,class) in instances{
+        if classes.contains(&class){targets.entry(class).or_default().push(object);}
+    }
+    let mut filled=0usize;
+    for (class,_,_,_) in additions{
+        filled=filled.checked_add(targets.get(&App::id(store,class)?).map_or(0,Vec::len))
+            .ok_or("evolution default budget")?;
+        if filled>MAX_DEFAULTS{return Err("evolution live default budget".into());}
+    }
+    Ok(targets)
+}
+
 pub fn evolve_cli(old_path: &Path, new_path: &Path, dir: &Path) -> R<String> {
     let old = App::parse(&read_bounded(old_path, MAX_DECLARATION)?)?;
     let new = App::parse(&read_bounded(new_path, MAX_DECLARATION)?)?;
@@ -186,6 +262,7 @@ pub fn evolve_cli(old_path: &Path, new_path: &Path, dir: &Path) -> R<String> {
     let instance = App::id(&store, VOCAB[0])?;
     let has_field = App::id(&store, VOCAB[1])?;
     let value_type = App::id(&store, VOCAB[2])?;
+    let targets=default_targets(&old,&store,&mut world,instance,&additions)?;
     // A colliding existing symbol cannot be interpreted as a new definition.
     for name in new
         .classes
@@ -249,13 +326,9 @@ pub fn evolve_cli(old_path: &Path, new_path: &Path, dir: &Path) -> R<String> {
         let d = world.intern(default);
         world.assert_fact_raw(FactSpec::new(c, has_field, f));
         world.assert_fact_raw(FactSpec::new(f, value_type, t));
-        for (name, object) in &old.objects {
-            if object.class == *class {
-                let o = App::id(&store, name)?;
-                if crate::semantics::related(&world, instance, o, c) != Some(1) {
-                    return Err("existing object class binding mismatch".into());
-                }
-                world.assert_fact_raw(FactSpec::new(o, f, d));
+        if let Some(objects)=targets.get(&c){
+            for &object in objects{
+                world.assert_fact_raw(FactSpec::new(object,f,d));
             }
         }
     }

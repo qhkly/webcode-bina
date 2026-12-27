@@ -186,8 +186,8 @@ locking, or a throughput benchmark. No runtime changes were required.
 
 ### Experimental additive schema evolution (locally validated candidate)
 
-For a plain local app without constructors, published interfaces, value
-domains or optimization artifacts, `bina app-evolve old.bapp new.bapp STORE`
+For a plain local app (including declared durable constructors), without
+published interfaces, value domains or optimization artifacts, `bina app-evolve old.bapp new.bapp STORE`
 is an explicit operator-requested transition, not ordinary app startup.
 Existing class fields, seed identities, collection membership, operation input
 types, scopes and write budgets must remain compatible. New required fields
@@ -198,7 +198,12 @@ can receive new fields, but existing collections keep their members; adding
 new seed objects to old classes is not supported by this pilot.
 One WAL change set installs the new definition, seed, membership and default
 relations and retargets the current fingerprint alias on the same application
-identity. Existing object IDs and stored values are not replaced.
+identity. Existing object IDs and stored values are not replaced. Default targets
+are discovered from validated live instance relations and actual collection
+membership, not only the declaration seeds. The existing 1024-default-fact
+atomic materialization budget applies to the actual population; an oversized
+transition refuses before any durable changes.
+See [dynamic-object evolution](LIVE-DYNAMIC-EVOLUTION-PILOT.md).
 A repeated exact transition is a no-op; an old declaration cannot be used as
 the current one. No optional-field semantics, general schema migration,
 permission subsystem, distributed migration, or source-code signing is added.
@@ -236,8 +241,8 @@ for exact role/marker relationships; it is rebuilt from the graph, not stored
 as another data format.
 
 See [10,000 durable dynamic records](DYNAMIC-RELATION-DATA-PILOT.md).
-Additive evolution of apps with constructors remains unsupported at this
-stage; the dynamic records are not seed declarations.
+Additive evolution also supports these runtime-created records within the
+existing bounded default-materialization budget (see the evolution section).
 
 A point marker can be added through `app-evolve` without changing a class or
 rewriting old data; an existing marker cannot be removed by additive evolution.

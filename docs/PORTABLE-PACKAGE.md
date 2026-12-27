@@ -25,7 +25,12 @@ Linux/Windows packages it is a compatibility stub, not native-image support.
 ## Candidate packaging (developer)
 
 The Portable CLI packages workflow creates artifacts for
-Linux x86_64 GNU, macOS ARM64, Windows x86_64 MSVC on matching CI hosts.
+Linux x86_64 GNU, Linux ARM64 GNU (aarch64-unknown-linux-gnu), macOS ARM64,
+and Windows x86_64 MSVC on matching CI hosts. Linux ARM64 is built on a native
+Ubuntu 24.04 ARM64 runner and validated by the Language CI matrix, as well as
+archive and unpacked CLI smoke tests. Choose the Linux archive matching
+`uname -m` (x86_64 or aarch64); the GNU builds require a compatible glibc
+Linux userspace. Older distribution compatibility is not promised.
 It builds both locked release binaries and calls the Python 3.11+ standard
 library packager; no GitHub release, tag, publication or deployment is made.
 It runs for packaging-path changes on candidate PRs and by explicit manual

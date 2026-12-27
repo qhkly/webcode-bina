@@ -77,3 +77,9 @@ op public-available-search available-search.bina CatalogWord tea,cup,available p
 value-use public-available-search public-words 0 -
 op private-available-search available-search.bina CatalogWord tea,cup,available private-tags:r,private-stock:r - 0 matches
 value-use private-available-search private-words 0 -
+
+interface combined-mall
+interface-version public-search 1
+interface-text-read public-search
+interface-version public-available-search 1
+interface-text-read public-available-search

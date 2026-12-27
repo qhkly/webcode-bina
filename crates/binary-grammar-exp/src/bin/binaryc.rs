@@ -112,6 +112,25 @@ fn cli() -> R<()> {
         binary_grammar_exp::app::run_session_with_native_cache(Path::new(declaration),Path::new(dir),std::io::stdin().lock(),std::io::stdout().lock(),shadow,hot,cache,compile)?;
         return Ok(());
     }
+    if a[0] == "app-evolve" {
+        let (old,new,dir,shared)=match a.as_slice(){
+            [_,old,new,dir]=>(old,new,dir,false),
+            [_,old,new,dir,flag] if flag=="--shared-defaults"=>(old,new,dir,true),
+            _=>return Err("usage: bina app-evolve <old.bapp> <new.bapp> <store-dir> [--shared-defaults]".into()),
+        };
+        println!("{}", binary_grammar_exp::app::evolve_cli_with_defaults(Path::new(old),Path::new(new),Path::new(dir),shared)?);
+        return Ok(());
+    }
+    if a[0] == "app-current" {
+        let [_,dir,operation,tail @ ..]=a.as_slice() else {
+            return Err("usage: bina app-current <store-dir> <operation> [--raw-text] <declaration.bapp>... -- [inputs]".into());
+        };
+        let split=tail.iter().position(|s|s=="--").ok_or("app-current requires -- before inputs")?;
+        let raw_text=tail.first().is_some_and(|arg|arg=="--raw-text");
+        let declarations=tail[usize::from(raw_text)..split].iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
+        println!("{}",binary_grammar_exp::app::run_current_cli(&declarations,Path::new(dir),operation,&tail[split+1..],raw_text)?);
+        return Ok(());
+    }
     if a[0] == "app" {
         let [_, declaration, dir, operation, args @ ..] = a.as_slice() else {
             return Err("usage: bina app <declaration.bapp> <store-dir> <operation> [inputs]".into());

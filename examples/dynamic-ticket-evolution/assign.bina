@@ -1,0 +1,14 @@
+import keys.input(index:Int)->Bytes;
+import keys.exists(value:Bytes)->Bool;
+import keys.lookup(value:Bytes)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.find(field:Ref,value:Ref)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+fn main()->Int {
+    let id:Bytes=keys.input(1);
+    if keys.exists(id){
+        let t:Ref=refs.find(refs.named("printed-id"),keys.lookup(id));
+        let changed:Bool=assert(refs.set(t,"status",refs.named("assigned")),"assignment failed");
+        1
+    }else{0}
+}

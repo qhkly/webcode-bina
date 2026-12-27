@@ -927,6 +927,103 @@ impl Parser<'_> {
         }
         })
     }
+    // A sequence of lexical bindings is not a recursive parser workload.
+    // Keep the original graph order, lexical visibility, trace ranges and
+    // logical syntax-depth budget while storing pending bindings explicitly.
+    fn let_prefix(&mut self) -> R<(String, String)> {
+        let name = self.take()?;
+        if !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            || [
+                "let", "if", "else", "true", "false", "fn", "main", "Int", "Bool",
+            ]
+            .contains(&name.as_str())
+        {
+            self.mark_last_token();
+            return Err("invalid variable name".into());
+        }
+        // Limited constructor sugar only: let v=vec.new().
+        // The existing lowerer still verifies the actual initializer
+        // is Ref and the host still verifies the collection kind.
+        let ty = if self.peek() == "=" {
+            let constructor = self.tokens.get(self.pos+1..self.pos+5).and_then(|tokens| {
+                if tokens[1] == "." && tokens[2] == "new" && tokens[3] == "(" {
+                    crate::collections::standard_import(&format!("{}.new", tokens[0]))
+                } else { None }
+            });
+            if constructor.as_ref().is_some_and(|import| import.returns == super::Ty::Ref) {
+                "type_ref"
+            } else {
+                self.mark_last_token();
+                return Err("omitting a let type is only supported for a direct standard collection constructor".into());
+            }
+        } else {
+            self.expect(":")?;
+            match self.take()?.as_str() {
+                "Int" => "type_int", "Bool" => "type_bool",
+                "Bytes" => "type_bytes", "Ref" => "type_ref",
+                _ => { self.mark_last_token(); return Err("unknown variable type".into()); },
+            }
+        };
+        self.expect("=")?;
+        let init = self.expr(0)?;
+        self.expect(";")?;
+        let binding = format!("binding{}", self.nodes.len());
+        self.nodes
+            .push(format!("node {binding} label \"variable:{name}\""));
+        self.facts.push(format!("{binding} type_role {ty}"));
+        if ty=="type_ref" {
+            if let Some(kind)=self.iteration_kinds.get(&init).copied(){self.iteration_kinds.insert(binding.clone(),kind);}
+        }
+        self.bindings.push((name, binding.clone()));
+        Ok((binding, init))
+    }
+    fn let_chain(&mut self, start: usize) -> R<String> {
+        let base_depth = self.depth;
+        let base_bindings = self.bindings.len();
+        let mut frames = Vec::new();
+        let mut current = start;
+        let result = (|| -> R<String> {
+            loop {
+                let (binding, init) = self.let_prefix()?;
+                frames.push((current, binding, init));
+                if self.peek() != "let" {
+                    return self.expr(0);
+                }
+                // Same budget and optional-production dispatch as expr(0).
+                if self.depth >= 100 {
+                    return Err("syntax depth exceeded".into());
+                }
+                self.depth += 1;
+                current = self.pos;
+                if let Some(root) = self.arithmetic_expr()? {
+                    if self.audit.is_some() { self.report.bina_expressions += 1; }
+                    if let Some(trace) = self.trace.as_deref_mut() {
+                        trace.nodes.entry(root.clone()).or_insert((current, self.pos));
+                    }
+                    return Ok(root);
+                }
+                self.reference_fallback("expression")?;
+                self.take()?;
+            }
+        })();
+        self.depth = base_depth;
+        self.bindings.truncate(base_bindings);
+        let mut body = match result {
+            Ok(body) => body,
+            Err(error) => {
+                self.mark_error(current, self.pos);
+                return Err(error);
+            }
+        };
+        for (start, binding, init) in frames.into_iter().rev() {
+            body = self.node("letop", &[("binding_role", binding), ("init_role", init), ("body", body)]);
+            if let Some(trace) = self.trace.as_deref_mut() {
+                trace.nodes.entry(body.clone()).or_insert((start, self.pos));
+            }
+        }
+        Ok(body)
+    }
     fn inner(&mut self, min: u8) -> R<String> {
         if min == 0 {
             if let Some(root) = self.arithmetic_expr()? {
@@ -945,63 +1042,7 @@ impl Parser<'_> {
                 self.expect(")")?;
                 n
             }
-            "let" => {
-                let name = self.take()?;
-                if !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-                    || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    || [
-                        "let", "if", "else", "true", "false", "fn", "main", "Int", "Bool",
-                    ]
-                    .contains(&name.as_str())
-                {
-                    self.mark_last_token();
-                    return Err("invalid variable name".into());
-                }
-                // Limited constructor sugar only: let v=vec.new().
-                // The existing lowerer still verifies the actual initializer
-                // is Ref and the host still verifies the collection kind.
-                let ty = if self.peek() == "=" {
-                    let constructor = self.tokens.get(self.pos+1..self.pos+5).and_then(|tokens| {
-                        if tokens[1] == "." && tokens[2] == "new" && tokens[3] == "(" {
-                            crate::collections::standard_import(&format!("{}.new", tokens[0]))
-                        } else { None }
-                    });
-                    if constructor.as_ref().is_some_and(|import| import.returns == super::Ty::Ref) {
-                        "type_ref"
-                    } else {
-                        self.mark_last_token();
-                        return Err("omitting a let type is only supported for a direct standard collection constructor".into());
-                    }
-                } else {
-                    self.expect(":")?;
-                    match self.take()?.as_str() {
-                        "Int" => "type_int", "Bool" => "type_bool",
-                        "Bytes" => "type_bytes", "Ref" => "type_ref",
-                        _ => { self.mark_last_token(); return Err("unknown variable type".into()); },
-                    }
-                };
-                self.expect("=")?;
-                let init = self.expr(0)?;
-                self.expect(";")?;
-                let binding = format!("binding{}", self.nodes.len());
-                self.nodes
-                    .push(format!("node {binding} label \"variable:{name}\""));
-                self.facts.push(format!("{binding} type_role {ty}"));
-                if ty=="type_ref" {
-                    if let Some(kind)=self.iteration_kinds.get(&init).copied(){self.iteration_kinds.insert(binding.clone(),kind);}
-                }
-                self.bindings.push((name, binding.clone()));
-                let body = self.expr(0);
-                self.bindings.pop();
-                self.node(
-                    "letop",
-                    &[
-                        ("binding_role", binding),
-                        ("init_role", init),
-                        ("body", body?),
-                    ],
-                )
-            }
+            "let" => self.let_chain(start)?,
             "for" if self.tokens.get(self.pos+1).is_some_and(|t| t=="in") => self.array_iteration()?,
             "while" if self.tokens.get(self.pos + 1).is_some_and(|t| t == ":")
                 || (self.peek()=="(" && self.tokens.get(self.pos + 2).is_some_and(|t| t==":")) => {

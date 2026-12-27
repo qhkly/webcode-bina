@@ -1,3 +1,5 @@
+#[path = "support/unique_temp_dir.rs"]
+mod unique_temp_dir;
 use binary_grammar_exp::{
     compiler::{self, HostImports, Import, Val},
     host_io::{run_io_file, StreamEffects},
@@ -91,14 +93,7 @@ fn capability_validation_precedes_effects() -> Result<(), String> {
 
 #[test]
 fn actual_file_atomic_publication() -> Result<(), Box<dyn std::error::Error>> {
-    let root = std::env::temp_dir().join(format!(
-        "bina-io-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_nanos()
-    ));
-    std::fs::create_dir(&root)?;
+    let root = unique_temp_dir::try_create("bina-io")?;
     let input = root.join("input");
     let out = root.join("output");
     let data: Vec<u8> = (0..40000).map(|i| (i % 256) as u8).collect();

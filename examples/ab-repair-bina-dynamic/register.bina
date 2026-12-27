@@ -1,0 +1,13 @@
+import keys.input(index:Int)->Bytes;
+import keys.exists(value:Bytes)->Bool;
+import keys.intern(value:Bytes)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.create(f1:Bytes,v1:Ref,f2:Bytes,v2:Ref,f3:Bytes,v3:Ref)->Ref;
+fn main()->Int {
+    let input:Bytes=keys.input(1);
+    if keys.exists(input){2}else{
+        let id:Ref=keys.intern(input);
+        let t:Ref=refs.create("printed-id",id,"status",refs.named("pending"),"assignee",refs.named("nobody"));
+        1
+    }
+}

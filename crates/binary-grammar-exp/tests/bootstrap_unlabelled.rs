@@ -3,6 +3,8 @@
 //! input graph. The evaluator itself uses the current stage-0 toolchain. The only
 //! contract is the shape of a function, a reference, an ordered call and a root.
 //! No symbols, reserved node numbers, arithmetic opcodes or literal payloads.
+#[path = "support/unique_temp_dir.rs"]
+mod unique_temp_dir;
 use binary_core::{Graph, NodeId};
 use binary_storage::{ChangeSet, Op, Store};
 use std::{collections::BTreeMap, rc::Rc};
@@ -275,15 +277,7 @@ fn second(g: &mut Graph, m: Id, n: Id) -> Id {
 }
 
 fn scratch_dir() -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "bina-binary-proof-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir(&dir).unwrap();
+    let dir = unique_temp_dir::create("bina-binary-proof");
     dir
 }
 

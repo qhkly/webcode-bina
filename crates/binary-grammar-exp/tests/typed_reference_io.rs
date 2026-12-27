@@ -1,3 +1,5 @@
+#[path = "support/unique_temp_dir.rs"]
+mod unique_temp_dir;
 use binary_core::NodeId;
 use binary_grammar_exp::{
     compiler::{self, Val},
@@ -1619,12 +1621,7 @@ fn property_query_create_update_and_restart() -> Result<(), String> {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    let path = std::env::temp_dir().join(format!(
-        "bina-property-query-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir(&path).map_err(|e| e.to_string())?;
+    let path = unique_temp_dir::try_create("bina-property-query").map_err(|e| e.to_string())?;
     let temp = Temp(path);
     let mut f = fixture_in(Store::open(&temp.0).map_err(|e| e.to_string())?, None);
     let root = durable_root(&mut f.store);
@@ -1725,6 +1722,102 @@ fn property_query_scope_budget_and_type_checks() -> Result<(), String> {
         assert_eq!(f.store.export_checkpoint().unwrap(), before);
     }
     assert_eq!(inspect_property(&f.store, rev, f.vocabulary, owner, field, 1000)?.value, old);
+    Ok(())
+}
+
+#[test]
+fn indexed_collection_counts_and_staged_changes_at_scale() -> Result<(), String> {
+    use binary_grammar_exp::typed_reference_io::{run_typed_collection_references, CollectionGrant};
+    let mut w = World::new();
+    let vocabulary = Vocabulary {
+        instance_of: w.intern("instance-of"),
+        has_field: w.intern("has-field"),
+        value_type: w.intern("value-type"),
+    };
+    let class = w.intern("Device");
+    let kind = w.intern("Condition");
+    let field = w.intern("condition");
+    let good = w.intern("good");
+    let bad = w.intern("bad");
+    let root = w.intern("equipment");
+    for (s,p,o) in [(class,vocabulary.has_field,field),(field,vocabulary.value_type,kind),
+        (good,vocabulary.instance_of,kind),(bad,vocabulary.instance_of,kind)] {
+        w.assert_fact_raw(FactSpec::new(s,p,o));
+    }
+    let mut owners = Vec::new();
+    for n in 0..=1000 {
+        let owner = w.intern(&format!("device-{n:04}"));
+        w.assert_fact_raw(FactSpec::new(owner,vocabulary.instance_of,class));
+        w.assert_fact_raw(FactSpec::new(owner,field,good));
+        owners.push(owner);
+    }
+    let mut store = Store::in_memory();
+    persist::install(&mut store,&w).unwrap();
+    let mut builder = store.builder();
+    for &owner in &owners[..1000] { builder.connect(root,owner); }
+    store.commit(&builder.build()).unwrap();
+    let revision=store.commits();
+    let scope=CollectionGrant{root,class,writable:true};
+    let handles=[field,good,bad,owners[0],owners[1000]];
+    let imports="import refs.input(index:Int)->Ref; import refs.count(field:Ref,value:Ref)->Int; import refs.select(field:Ref,value:Ref,ordinal:Int)->Ref; import refs.find(field:Ref,value:Ref)->Ref; import refs.set(owner:Ref,field:Ref,value:Ref)->Bool;";
+    let sum=(0..8).map(|_| "refs.count(f,g)").collect::<Vec<_>>().join("+");
+    let program=compiler::check_source(&format!("{imports} fn main()->Int{{let f:Ref=refs.input(1);let g:Ref=refs.input(2);{sum}}}"))?;
+    let before=store.export_checkpoint().unwrap();
+    let started=std::time::Instant::now();
+    let (result,commit)=run_typed_collection_references(&program,&mut store,revision,vocabulary,&handles,scope,262144,4096,0)?;
+    eprintln!("1000 members, 8 counts: {:?}",started.elapsed());
+    assert_eq!(result,Val::Int(8000));
+    assert!(commit.is_none());
+    assert_eq!(store.export_checkpoint().unwrap(),before);
+    let program=compiler::check_source(&format!(r#"{imports} fn main()->Int{{
+        let f:Ref=refs.input(1);let g:Ref=refs.input(2);let b:Ref=refs.input(3);
+        let first:Ref=refs.select(f,g,0);let prior:Int=refs.count(f,g);
+        let changed:Bool=refs.set(first,f,b);
+        let remaining:Int=refs.count(f,g);let moved:Ref=refs.find(f,b);
+        let next:Ref=refs.select(f,g,0);
+        if first==refs.input(4) && moved==first && next!=first && prior==1000 && remaining==999 {{1}}else{{0}}
+    }}"#))?;
+    let (result,commit)=run_typed_collection_references(&program,&mut store,revision,vocabulary,&handles,scope,262144,4096,1)?;
+    assert_eq!(result,Val::Int(1));
+    assert_eq!(commit.unwrap().commit_id,revision+1);
+    assert_eq!(inspect_property(&store,revision+1,vocabulary,owners[0],field,20000)?.value,bad);
+    assert_eq!(inspect_property(&store,revision+1,vocabulary,owners[1000],field,20000)?.value,good);
+    Ok(())
+}
+
+#[test]
+fn indexed_query_observes_new_instance_and_rollback() -> Result<(), String> {
+    let mut f = fixture(None);
+    let root = durable_root(&mut f.store);
+    let [owner, field, _, new, _] = f.handles;
+    let grant = [FieldGrant{owner,field,writable:true}];
+    let source = r#"import refs.named(name:Bytes)->Ref;
+        import refs.count(field:Bytes,value:Ref)->Int;
+        import refs.find(field:Bytes,value:Ref)->Ref;
+        import refs.create(field:Bytes,value:Ref)->Ref;
+        fn main()->Int{
+            let value:Ref=refs.named("200");
+            let before:Int=refs.count("amount",value);
+            let made:Ref=refs.create("amount",value);
+            let after:Int=refs.count("amount",value);
+            let found:Ref=refs.find("amount",value);
+            if before==0 && after==1 && found==made {1}else{0}
+        }"#;
+    let revision=f.store.commits();
+    let program=compiler::check_source(source)?;
+    let r=run_typed_creation(&program,&mut f.store,revision,f.vocabulary,&f.handles,&grant,
+        Some(CreateGrant{root,class:f.class}),2000,50,1)?;
+    assert_eq!(r.value,Val::Int(1));
+    let created=r.handles[5];
+    assert!(f.store.graph().exists(root,created));
+    assert_eq!(inspect_property(&f.store,revision+1,f.vocabulary,created,field,2000)?.value,new);
+    let before=f.store.export_checkpoint().unwrap();
+    let error_source=source.replace("if before==0 && after==1 && found==made {1}else{0}",
+        "byte_at(bytes(0x),0)");
+    let fail=compiler::check_source(&error_source)?;
+    assert!(run_typed_creation(&fail,&mut f.store,revision+1,f.vocabulary,&f.handles,&grant,
+        Some(CreateGrant{root,class:f.class}),2000,50,1).is_err());
+    assert_eq!(f.store.export_checkpoint().unwrap(),before);
     Ok(())
 }
 

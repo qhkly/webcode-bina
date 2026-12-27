@@ -25,9 +25,23 @@ pub struct SlotGrant<'a> {
     pub targets: &'a [NodeId],
 }
 
+#[derive(Clone,Copy)]
+pub(crate) struct FactAddress {
+    pub(crate) statement:NodeId,
+    pub(crate) binders:[NodeId;3],
+    pub(crate) value_binding:NodeId,
+}
+#[derive(Clone,Copy)]
+pub(crate) enum SlotLocation {
+    Stored(NodeId),
+    Override{address:FactAddress,default:NodeId},
+    // A checked class default is a logical value, not an existing edge.
+    Deferred { owner: NodeId, field: NodeId },
+}
+
 #[derive(Clone)]
 pub(crate) struct Slot {
-    pub(crate) binding: NodeId,
+    pub(crate) location: SlotLocation,
     pub(crate) initial: NodeId,
     pub(crate) current: NodeId,
     pub(crate) writable: bool,
@@ -46,6 +60,7 @@ pub(crate) struct Constructor {
     pub(crate) scoped: bool,
     pub(crate) remaining:usize,
     pub(crate) fields: BTreeMap<NodeId, BTreeSet<NodeId>>,
+    pub(crate) defaults:BTreeMap<NodeId,NodeId>,
 }
 
 /// Only a successful invocation returns new, committed object identities.
@@ -59,7 +74,7 @@ pub struct ReferenceRun {
 
 // An ephemeral view of only the granted identities. The existing symbol
 // codec is authoritative for display-name lookup, never for type checking.
-fn visible_names(store: &Store, handles: &[NodeId]) -> R<BTreeMap<String, BTreeSet<NodeId>>> {
+pub(crate) fn visible_names(store: &Store, handles: &[NodeId]) -> R<BTreeMap<String, BTreeSet<NodeId>>> {
     let mut remaining = MAX_NAME_BINDINGS;
     let mut names: BTreeMap<String, BTreeSet<NodeId>> = BTreeMap::new();
     for &id in handles {
@@ -88,6 +103,17 @@ fn visible_names(store: &Store, handles: &[NodeId]) -> R<BTreeMap<String, BTreeS
         }
     }
     Ok(names)
+}
+
+pub(crate) fn resolve_visible_name(names:&BTreeMap<String,BTreeSet<NodeId>>,bytes:&[u8],allowed:impl Fn(NodeId)->bool)->R<NodeId>{
+    if bytes.is_empty() || bytes.len()>MAX_NAME_BYTES{return Err("invalid semantic name length".into());}
+    let label=std::str::from_utf8(bytes).map_err(|_|"invalid UTF-8 semantic name")?;
+    if label.chars().any(char::is_control){return Err("invalid semantic name".into());}
+    let key=normalize(label);
+    let mut candidates=names.get(&key).into_iter().flatten().copied().filter(|id|allowed(*id));
+    let first=candidates.next().ok_or("unknown or ungranted semantic name")?;
+    if candidates.next().is_some(){return Err("ambiguous semantic name in granted scope".into());}
+    Ok(first)
 }
 
 /// Volatile memory owned by one trusted, exclusive-store session. Bina chooses
@@ -155,6 +181,8 @@ struct ReferenceEffects<'a,'m> {
     values:Option<crate::value_domain::PreparedValues>,
     policy: Option<&'a mut dyn TargetPolicy>,
     handles: Vec<NodeId>,
+    // App argument positions can alias one canonical identity.
+    input_prefix: Option<(Vec<NodeId>, usize)>,
     names: BTreeMap<String, BTreeSet<NodeId>>,
     builder: ChangeSetBuilder,
     constructor: Option<Constructor>,
@@ -163,6 +191,8 @@ struct ReferenceEffects<'a,'m> {
     allow_retain: bool,
     ids: BTreeMap<NodeId, i64>,
     slots: BTreeMap<(NodeId, NodeId), Slot>,
+    // Derived only from validated invocation slots, never persisted.
+    query_index: Option<BTreeMap<NodeId, BTreeMap<NodeId, BTreeSet<NodeId>>>>,
     calls: usize,
     writes: usize,
     native_read_only:bool,
@@ -181,6 +211,16 @@ impl ReferenceEffects<'_,'_> {
             .copied()
             .ok_or_else(|| "invalid reference handle".into())
     }
+    fn input_node(&self, index: i64) -> R<NodeId> {
+        if let Some((positions, duplicates)) = &self.input_prefix {
+            if let Some(node) = usize::try_from(index).ok().and_then(|n|n.checked_sub(1)).and_then(|n|positions.get(n)) {
+                return Ok(*node);
+            }
+            if index <= 0 { return Err("invalid reference handle".into()); }
+            return self.node(index - *duplicates as i64);
+        }
+        self.node(index)
+    }
     fn reference_index(&self, n: NodeId) -> R<i64> {
         self.ids
             .get(&n)
@@ -193,28 +233,7 @@ impl ReferenceEffects<'_,'_> {
         })
     }
     fn resolve_name(&self, bytes: &[u8], allowed: impl Fn(NodeId) -> bool) -> R<NodeId> {
-        if bytes.is_empty() || bytes.len() > MAX_NAME_BYTES {
-            return Err("invalid semantic name length".into());
-        }
-        let label = std::str::from_utf8(bytes).map_err(|_| "invalid UTF-8 semantic name")?;
-        if label.chars().any(char::is_control) {
-            return Err("invalid semantic name".into());
-        }
-        let key = normalize(label);
-        let mut candidates = self
-            .names
-            .get(&key)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|id| allowed(*id));
-        let first = candidates
-            .next()
-            .ok_or("unknown or ungranted semantic name")?;
-        if candidates.next().is_some() {
-            return Err("ambiguous semantic name in granted scope".into());
-        }
-        Ok(first)
+        resolve_visible_name(&self.names,bytes,allowed)
     }
     fn create(&mut self, bytes: &[u8]) -> R<Val> {
         let plan = self
@@ -240,8 +259,9 @@ impl ReferenceEffects<'_,'_> {
             .constructor
             .as_ref()
             .ok_or("constructor absent or already used")?;
-        if args.len() != plan.fields.len() * 2 {
-            return Err("constructor requires every declared field exactly once".into());
+        if args.len()%2!=0||args.len()>plan.fields.len()*2
+            ||args.len()/2<plan.fields.len()-plan.defaults.len(){
+            return Err("constructor requires each non-default field exactly once".into());
         }
         let pairs = args
             .chunks_exact(2)
@@ -272,8 +292,8 @@ impl ReferenceEffects<'_,'_> {
             .take()
             .ok_or("constructor absent or already used")?;
         if plan.remaining>1&&(plan.scoped||self.policy.is_some()){return Err("multi-creation requires ordinary durable grant".into());}
-        if plan.remaining==0||pairs.len() != plan.fields.len() || self.handles.len() >= MAX_HANDLES {
-            return Err("constructor requires every declared field exactly once".into());
+        if plan.remaining==0||pairs.len()>plan.fields.len()||self.handles.len()>=MAX_HANDLES{
+            return Err("constructor requires each non-default field exactly once".into());
         }
         let mut values = BTreeMap::new();
         for (field, value) in pairs {
@@ -286,26 +306,36 @@ impl ReferenceEffects<'_,'_> {
                 return Err("invalid constructor field or value type".into());
             }
         }
+        for (&field,&default) in &plan.defaults{
+            values.entry(field).or_insert(default);
+        }
+        if values.len()!=plan.fields.len(){return Err("constructor requires each non-default field exactly once".into());}
         if let Some(v)=self.values.as_mut(){v.check_sequence_constructor(&values)?;}
         let needed = 1 + 4 * (1 + plan.fields.len()) as u64;
         if self.builder.peek_next_id().checked_add(needed).is_none() {
             return Err("node identity exhausted".into());
         }
-        let (owner, bindings) = if let Some(policy) = self.policy.as_deref_mut() {
+        let (owner, locations) = if let Some(policy) = self.policy.as_deref_mut() {
             let layout = policy.construction_plan(plan.fields.len(), !plan.scoped)?;
-            stage_construction(&mut self.builder, &plan, &values, layout.as_slice())?
+            let (owner,bindings)=stage_construction(&mut self.builder,&plan,&values,layout.as_slice())?;
+            (owner,bindings.into_iter().map(SlotLocation::Stored).collect::<Vec<_>>())
         } else {
             let owner = self.builder.create_node();
             stage_plain_fact(&mut self.builder, owner, plan.instance_of, plan.class);
             if !plan.scoped {
                 self.builder.connect(plan.root, owner);
             }
-            let bindings = plan
-                .fields
-                .keys()
-                .map(|field| stage_plain_fact(&mut self.builder, owner, *field, values[field]))
-                .collect::<Vec<_>>();
-            (owner, bindings)
+            let locations=plan.fields.keys().map(|&field|{
+                let value=values[&field];
+                match plan.defaults.get(&field).copied(){
+                    Some(default) if value==default=>SlotLocation::Deferred{owner,field},
+                    Some(default)=>SlotLocation::Override{
+                        address:stage_plain_fact_address(&mut self.builder,owner,field,value),default,
+                    },
+                    None=>SlotLocation::Stored(stage_plain_fact(&mut self.builder,owner,field,value)),
+                }
+            }).collect::<Vec<_>>();
+            (owner,locations)
         };
         if plan.scoped {
             self.pending = Some((owner, plan.root));
@@ -315,12 +345,15 @@ impl ReferenceEffects<'_,'_> {
         // bounded durable creation is explicitly granted. The final use
         // moves the target sets, preserving the old single-create path.
         let fields=if plan.remaining>0{plan.fields.clone()}else{std::mem::take(&mut plan.fields)};
-        for ((field, targets), binding) in fields.into_iter().zip(bindings) {
+        for ((field, targets), location) in fields.into_iter().zip(locations) {
             let value = values[&field];
+            if let Some(index) = &mut self.query_index {
+                index.entry(field).or_default().entry(value).or_default().insert(owner);
+            }
             self.slots.insert(
                 (owner, field),
                 Slot {
-                    binding,
+                    location,
                     initial: value,
                     current: value,
                     writable: !self.values.as_ref().is_some_and(|v|v.fields.contains(&field)),
@@ -414,21 +447,19 @@ fn stage_plain_fact(
     predicate: NodeId,
     object: NodeId,
 ) -> NodeId {
-    let stmt = builder.create_node();
-    builder.connect(stmt, MARKER_STATEMENT);
-    let mut binding = stmt;
-    for (role, value) in [
-        (ROLE_SUBJECT, subject),
-        (ROLE_PREDICATE, predicate),
-        (ROLE_OBJECT, object),
-    ] {
-        binding = builder.create_node();
-        builder
-            .connect(stmt, binding)
-            .connect(binding, role)
-            .connect(binding, value);
+    stage_plain_fact_address(builder,subject,predicate,object).value_binding
+}
+
+fn stage_plain_fact_address(builder:&mut ChangeSetBuilder,subject:NodeId,predicate:NodeId,object:NodeId)->FactAddress{
+    let statement=builder.create_node();
+    builder.connect(statement,MARKER_STATEMENT);
+    let mut binders=[statement;3];
+    for (i,(role,value)) in [(ROLE_SUBJECT,subject),(ROLE_PREDICATE,predicate),(ROLE_OBJECT,object)].into_iter().enumerate(){
+        let binding=builder.create_node();
+        binders[i]=binding;
+        builder.connect(statement,binding).connect(binding,role).connect(binding,value);
     }
-    binding
+    FactAddress{statement,binders,value_binding:binders[2]}
 }
 
 impl ReferenceEffects<'_,'_>{
@@ -441,19 +472,19 @@ impl ReferenceEffects<'_,'_>{
                 if !self.ids.contains_key(node){return Err("value reference not visible".into());}
                 return Ok(Val::Bytes(v.bytes_for(*node)?));
             },
-            ("exists",[Val::Bytes(bytes)])=>return Ok(Val::Bool(v.lookup(v.key(bytes)?).is_some())),
+            ("exists",[Val::Bytes(bytes)])=>return Ok(Val::Bool(v.lookup(&v.key(bytes)?).is_some())),
             ("lookup",[Val::Bytes(bytes)])=>(v.key(bytes)?,false),
             ("intern",[Val::Bytes(bytes)])=>(v.key(bytes)?,true),
             ("slice_exists",[Val::Int(start),Val::Int(end)])=>{
                 let key=v.slice_key(*start,*end)?;
-                return Ok(Val::Bool(v.lookup(key).is_some()));
+                return Ok(Val::Bool(v.lookup(&key).is_some()));
             },
             ("slice_lookup",[Val::Int(start),Val::Int(end)])=>(v.slice_key(*start,*end)?,false),
             ("slice_intern",[Val::Int(start),Val::Int(end)])=>(v.slice_key(*start,*end)?,true),
             _=>return Err("invalid key invocation".into()),
         };
         let node=if intern{
-            let existed=v.lookup(key).is_some();
+            let existed=v.lookup(&key).is_some();
             if !existed && self.builder.peek_next_id().checked_add(5).is_none(){
                 return Err("node identity exhausted".into());
             }
@@ -461,7 +492,7 @@ impl ReferenceEffects<'_,'_>{
             if !existed {stage_plain_fact(&mut self.builder,node,v.instance_of,v.kind());}
             node
         }else{
-            v.lookup(key).ok_or("unknown key")?
+            v.lookup(&key).ok_or("unknown key")?
         };
         if !self.ids.contains_key(&node){
             if self.handles.len()>=MAX_HANDLES {return Err("reference handle budget".into());}
@@ -517,8 +548,8 @@ impl HostImports for ReferenceEffects<'_,'_> {
             ("rows", [Ty::Ref], Ty::Int) | ("snapshot", [Ty::Ref, Ty::Int, Ty::Int], Ty::Int) => true,
             ("create", [Ty::Bytes], Ty::Int | Ty::Ref) => self.constructor.is_some(),
             ("create", parameters, Ty::Ref) => self.constructor.as_ref().is_some_and(|plan| {
-                parameters.len() == plan.fields.len() * 2
-                    && parameters.len() <= 32
+                parameters.len()%2==0&&parameters.len()/2>=plan.fields.len()-plan.defaults.len()
+                    && parameters.len()<=plan.fields.len()*2&&parameters.len()<=32
                     && parameters
                         .chunks_exact(2)
                         .all(|pair| matches!(pair[0], Ty::Bytes | Ty::Ref) && pair[1] == Ty::Ref)
@@ -649,7 +680,7 @@ impl HostImports for ReferenceEffects<'_,'_> {
             let [Val::Int(index)] = args else {
                 return Err("invalid input selector".into());
             };
-            return Ok(Val::Ref(self.node(*index)?));
+            return Ok(Val::Ref(self.input_node(*index)?));
         }
         if import.name == "named" {
             let [Val::Bytes(name)] = args else {
@@ -667,44 +698,53 @@ impl HostImports for ReferenceEffects<'_,'_> {
                 _ => return Err("invalid reference query".into()),
             };
             self.reference_index(*value)?;
-            // Charge bounded work against the same invocation budget. Only
-            // already-authorized slots participate, including staged edits.
-            self.calls = self
-                .calls
-                .checked_sub(self.slots.len())
-                .ok_or("reference query budget")?;
+            // The first query pays for one bounded traversal of the
+            // already-authorized slots. Repeated queries use the same
+            // relation index, including this invocation's staged writes.
+            let built = self.query_index.is_none();
+            if built {
+                self.calls = self.calls.checked_sub(self.slots.len())
+                    .ok_or("reference query budget")?;
+                let mut index: BTreeMap<NodeId, BTreeMap<NodeId, BTreeSet<NodeId>>> = BTreeMap::new();
+                for (&(owner, field), slot) in &self.slots {
+                    index.entry(field).or_default().entry(slot.current).or_default().insert(owner);
+                }
+                self.query_index = Some(index);
+            }
+            let index = self.query_index.as_ref().unwrap();
             let field = match selector {
                 Val::Ref(field) => {
                     self.reference_index(*field)?;
                     *field
                 }
-                Val::Bytes(name) => {
-                    let fields: BTreeSet<_> = self.slots.keys().map(|(_, field)| *field).collect();
-                    self.resolve_name(name.as_slice(), |id| fields.contains(&id))?
-                }
+                Val::Bytes(name) => self.resolve_name(name.as_slice(), |id| index.contains_key(&id))?,
                 _ => return Err("invalid reference query field".into()),
             };
-            let mut matches = self.slots.iter().filter_map(|((owner, key), slot)| {
-                (*key == field && slot.current == *value).then_some(*owner)
-            });
+            let matches = index.get(&field).and_then(|values| values.get(value));
+            let len = matches.map_or(0, BTreeSet::len);
             if import.name == "count" {
-                return Ok(Val::Int(matches.count() as i64));
+                return Ok(Val::Int(len as i64));
             }
             if let Some(ordinal) = ordinal {
-                let owner = matches.nth(ordinal).ok_or("query ordinal out of range")?;
+                if ordinal >= len { return Err("query ordinal out of range".into()); }
+                // BTreeSet iteration is ascending owner ID, just like the
+                // old slot scan. Charge actual traversal after the first
+                // build (which already paid for every slot).
+                if !built {
+                    self.calls = self.calls.checked_sub(ordinal + 1)
+                        .ok_or("reference query budget")?;
+                }
+                let owner = *matches.unwrap().iter().nth(ordinal).unwrap();
                 self.reference_index(owner)?;
                 return Ok(Val::Ref(owner));
             }
-            let owner = matches
-                .next()
-                .ok_or("no matching object in granted scope")?;
-            if matches.next().is_some() {
-                return Err("ambiguous object query in granted scope".into());
-            }
+            if len == 0 { return Err("no matching object in granted scope".into()); }
+            if len > 1 { return Err("ambiguous object query in granted scope".into()); }
+            let owner = *matches.unwrap().first().unwrap();
             self.reference_index(owner)?;
             return Ok(Val::Ref(owner));
         }
-        if import.name == "create" && import.parameters.len() > 1 {
+        if import.name == "create" && import.parameters.len() != 1 {
             return self.create_named(args);
         }
         // Resolve a field name only in the granted slots of this object.
@@ -785,7 +825,17 @@ impl ReferenceEffects<'_,'_> {
                     return Err("reference slot is read-only".into());
                 }
                 self.writes = self.writes.checked_sub(1).ok_or("reference write budget")?;
+                let previous = field.current;
                 field.current = value;
+                if previous != value {
+                    if let Some(index) = &mut self.query_index {
+                        let values = index.get_mut(&key.1).expect("indexed field");
+                        let owners = values.get_mut(&previous).expect("indexed value");
+                        owners.remove(&key.0);
+                        if owners.is_empty() { values.remove(&previous); }
+                        values.entry(value).or_default().insert(key.0);
+                    }
+                }
                 Ok(Val::Bool(true))
             }
             _ => Err("invalid reference operation".into()),
@@ -861,7 +911,7 @@ pub fn run_references(
         slots.insert(
             (grant.owner, grant.slot),
             Slot {
-                binding: grant.slot,
+                location:SlotLocation::Stored(grant.slot),
                 initial: value,
                 current: value,
                 writable: grant.writable,
@@ -921,7 +971,7 @@ pub(crate) fn run_prepared_with_session(
     policy: Option<&mut dyn TargetPolicy>,
     session: Option<&mut SessionMemory>,
 ) -> R<ReferenceRun> {
-    run_prepared_with_values(program,store,handles,ids,slots,slot_ids,max_calls,max_writes,constructor,policy,session,None)
+    run_prepared_with_values(program,store,handles,ids,slots,slot_ids,max_calls,max_writes,constructor,policy,session,None,None)
 }
 pub(crate) fn run_prepared_with_values(
     program:&Program,store:&mut Store,handles:&[NodeId],ids:BTreeMap<NodeId,i64>,
@@ -929,6 +979,7 @@ pub(crate) fn run_prepared_with_values(
     max_calls:usize,max_writes:usize,constructor:Option<Constructor>,
     policy:Option<&mut dyn TargetPolicy>,session:Option<&mut SessionMemory>,
     values:Option<crate::value_domain::PreparedValues>,
+    input_prefix:Option<Vec<NodeId>>,
 )->R<ReferenceRun>{
     if values.is_some()&&(policy.is_some()||session.is_some()||constructor.as_ref().is_some_and(|c|c.scoped)){
         return Err("value binding requires ordinary root invocation".into());
@@ -949,7 +1000,12 @@ pub(crate) fn run_prepared_with_values(
         BTreeMap::new()
     };
     let native_read_only=max_writes==0&&constructor.is_none();
+    let input_prefix=input_prefix.map(|positions|{
+        let duplicates=positions.len()-positions.iter().copied().collect::<BTreeSet<_>>().len();
+        (positions,duplicates)
+    });
     let mut effects = ReferenceEffects {
+        input_prefix,
         values,
         policy,
         handles: handles.to_vec(),
@@ -961,6 +1017,7 @@ pub(crate) fn run_prepared_with_values(
         constructor,
         ids,
         slots,
+        query_index: None,
         calls: max_calls,
         writes: max_writes,
         native_read_only,
@@ -1076,9 +1133,10 @@ fn stage_replacements(
                     {
                         return Err("missing or unauthorized replacement plan operation".into());
                     }
-                    builder
-                        .disconnect(field.binding, field.initial)
-                        .connect(field.binding, field.current);
+                    let SlotLocation::Stored(binding)=field.location else{
+                        return Err("replacement policy cannot materialize deferred field".into());
+                    };
+                    builder.disconnect(binding,field.initial).connect(binding,field.current);
                 }
             }
             if records.next().is_some() {
@@ -1088,9 +1146,25 @@ fn stage_replacements(
     } else {
         for field in fields {
             if field.initial != field.current {
-                builder
-                    .disconnect(field.binding, field.initial)
-                    .connect(field.binding, field.current);
+                match field.location {
+                    SlotLocation::Stored(binding)=>{
+                        builder.disconnect(binding,field.initial).connect(binding,field.current);
+                    }
+                    SlotLocation::Deferred{owner,field:predicate}=>{
+                        stage_plain_fact(builder,owner,predicate,field.current);
+                    }
+                    SlotLocation::Override{address,default}=>{
+                        if field.current==default{
+                            // Plain fact was checked exclusive and unreferenced.
+                            // Removing its statement/bindings restores the class default.
+                            builder.remove_node(address.statement);
+                            for binding in address.binders{builder.remove_node(binding);}
+                        }else{
+                            builder.disconnect(address.value_binding,field.initial)
+                                .connect(address.value_binding,field.current);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1128,6 +1202,7 @@ mod construction_tests {
                     scoped,
                     remaining:1,
                     fields,
+                    defaults:BTreeMap::new(),
                 };
                 let mut expected = ChangeSetBuilder::new(4000);
                 let owner = expected.create_node();

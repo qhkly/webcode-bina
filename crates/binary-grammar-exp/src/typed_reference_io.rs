@@ -1,10 +1,10 @@
 //! Graph-derived property contracts. Reuse the existing statement/role/binding
 //! grammar, not another persisted object or schema format.
-use crate::compiler::{Bytes, Program, Val};
+use crate::compiler::{Bytes, Program, Ty, Val};
 use crate::value_domain::{ValueBinding,PreparedValues};
 use crate::grammar::{is_experiment_kernel, is_statement};
 use crate::reference_io::{
-    run_prepared_with_session, run_prepared_with_values, SessionMemory, Constructor, ReferenceRun, Slot, MAX_CALLS, MAX_HANDLES,
+    run_prepared_with_values, SessionMemory, Constructor, ReferenceRun, Slot, SlotLocation, FactAddress, MAX_CALLS, MAX_HANDLES,
 };
 use binary_core::{Graph, NodeId};
 use binary_pattern::kernel::{MARKER_STATEMENT, ROLE_OBJECT, ROLE_PREDICATE, ROLE_SUBJECT};
@@ -13,6 +13,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type R<T> = Result<T, String>;
 const MAX_EDGES: usize = 262_144;
+// Separate bounded lifecycle work, not an increase to any invocation budget.
+const MAX_TAG_INDEX_LINKS: usize = 262_144;
+/// Reserved app graph predicate: field -> declared default value.
+pub(crate) const APP_DEFAULT_RELATION:&str="bapp-field-default-v1";
 
 /// Ordinary vocabulary nodes, chosen by the trusted host. These are not
 /// new kernel roles. Their declarations and values live in the same graph.
@@ -136,9 +140,13 @@ fn decode_rows(
 struct Reader<'a, 'p> {
     policy: Option<&'p mut dyn TargetPolicy>,
     graph: &'a Graph,
+    default_predicate:Option<NodeId>,
     remaining: usize,
     cache: BTreeMap<NodeId, Vec<Fact>>,
     semantic_cache: BTreeSet<NodeId>,
+    // Reuse the already-paid incoming adjacency when semantic validation
+    // is followed by fact decoding on the same immutable graph.
+    semantic_incoming: BTreeMap<NodeId, Vec<NodeId>>,
 }
 
 impl Reader<'_, '_> {
@@ -168,12 +176,22 @@ impl Reader<'_, '_> {
         {
             return Err("invalid semantic node".into());
         }
-        if self
-            .incoming(node)?
-            .into_iter()
-            .any(|owner| is_statement(self.graph, owner))
-        {
+        if let Some(degree) = self.graph.incoming_tagged_degree(node, MARKER_STATEMENT) {
+            self.charge(degree)?;
+            let owners=self.graph.incoming_tagged(node,MARKER_STATEMENT).unwrap();
+            if owners.into_iter().any(|owner|is_statement(self.graph,owner)) {
+                return Err("structural binding is not a semantic node".into());
+            }
+            self.semantic_cache.insert(node);
+            return Ok(());
+        }
+        let incident = self.incoming(node)?;
+        if incident.iter().any(|&owner| is_statement(self.graph, owner)) {
             return Err("structural binding is not a semantic node".into());
+        }
+        // When facts were already decoded there is no second read to avoid.
+        if !self.cache.contains_key(&node) {
+            self.semantic_incoming.insert(node, incident);
         }
         self.semantic_cache.insert(node);
         Ok(())
@@ -186,7 +204,17 @@ impl Reader<'_, '_> {
             let mut facts = Vec::new();
             let mut rows = Vec::new();
             let mut seen = BTreeSet::new();
-            for b in self.incoming(subject)? {
+            let incident = if let Some(degree)=self.graph.incoming_tagged_degree(subject,ROLE_SUBJECT){
+                self.charge(degree)?;
+                self.semantic_incoming.remove(&subject);
+                self.graph.incoming_tagged(subject,ROLE_SUBJECT).unwrap()
+            }else{
+                match self.semantic_incoming.remove(&subject) {
+                    Some(incident) => incident,
+                    None => self.incoming(subject)?,
+                }
+            };
+            for b in incident {
                 if !self.graph.exists(b, ROLE_SUBJECT) {
                     continue;
                 }
@@ -243,15 +271,43 @@ impl Reader<'_, '_> {
         self.single(subject, predicate)?
             .ok_or("missing graph property contract".into())
     }
+    fn declared_default(&mut self,vocab:Vocabulary,field:NodeId,value_type:NodeId)->R<Option<NodeId>>{
+        let Some(predicate)=self.default_predicate else{return Ok(None);};
+        let Some(fact)=self.single(field,predicate)? else{return Ok(None);};
+        self.semantic_node(fact.value)?;
+        if self.required(fact.value,vocab.instance_of)?.value!=value_type{
+            return Err("declared default has wrong graph type".into());
+        }
+        Ok(Some(fact.value))
+    }
+
+    fn override_address(&mut self,binding:NodeId)->R<FactAddress>{
+        let owners=self.incoming(binding)?;
+        if owners.len()!=1||!is_statement(self.graph,owners[0]){
+            return Err("invalid override statement owner".into());
+        }
+        let statement=owners[0];
+        let children=self.outgoing(statement)?;
+        if children.len()!=4||self.graph.in_degree(statement)!=0{
+            return Err("invalid override statement shape".into());
+        }
+        let binders:[NodeId;3]=children.into_iter().filter(|&n|n!=MARKER_STATEMENT)
+            .collect::<Vec<_>>().try_into().map_err(|_|"invalid override bindings")?;
+        if !binders.contains(&binding)||binders.iter().any(|&n|self.graph.in_degree(n)!=1){
+            return Err("shared override binding".into());
+        }
+        Ok(FactAddress{statement,binders,value_binding:binding})
+    }
+
     fn property(
         &mut self,
         vocab: Vocabulary,
         owner: NodeId,
         field: NodeId,
-    ) -> R<(PropertyView, Fact)> {
+    ) -> R<(PropertyView, Option<Fact>)> {
         self.semantic_node(owner)?;
         self.semantic_node(field)?;
-        if [vocab.instance_of, vocab.has_field, vocab.value_type].contains(&field) {
+        if [vocab.instance_of, vocab.has_field, vocab.value_type].contains(&field)||self.default_predicate==Some(field) {
             return Err("schema predicates are not writable properties".into());
         }
         let class = self.required(owner, vocab.instance_of)?.value;
@@ -266,9 +322,14 @@ impl Reader<'_, '_> {
         }
         let value_type = self.required(field, vocab.value_type)?.value;
         self.semantic_node(value_type)?;
-        let actual = self.required(owner, field)?;
-        self.semantic_node(actual.value)?;
-        if self.required(actual.value, vocab.instance_of)?.value != value_type {
+        // Missing is not an error only when this exact declared field has
+        // an explicit typed default relation. Duplicate/malformed explicit
+        // properties still fail; an override always wins.
+        let actual=self.single(owner,field)?;
+        let value=if let Some(f)=actual{f.value}
+        else{self.declared_default(vocab,field,value_type)?.ok_or("missing graph property contract")?};
+        self.semantic_node(value)?;
+        if self.required(value, vocab.instance_of)?.value != value_type {
             return Err("current property value has wrong graph type".into());
         }
         Ok((
@@ -277,7 +338,7 @@ impl Reader<'_, '_> {
                 class,
                 field,
                 value_type,
-                value: actual.value,
+                value,
             },
             actual,
         ))
@@ -332,9 +393,11 @@ fn inspect_property_impl(
     let mut reader = Reader {
         policy,
         graph: store.graph(),
+        default_predicate:store.symbols().resolve(APP_DEFAULT_RELATION),
         remaining: max_edges,
         cache: BTreeMap::new(),
         semantic_cache:BTreeSet::new(),
+        semantic_incoming:BTreeMap::new(),
     };
     validate_vocabulary(&mut reader, vocabulary)?;
     reader
@@ -349,6 +412,10 @@ fn validate_vocabulary(reader: &mut Reader<'_, '_>, vocab: Vocabulary) -> R<()> 
     }
     for node in nodes {
         reader.semantic_node(node)?;
+    }
+    if let Some(predicate)=reader.default_predicate{
+        if nodes.contains(&predicate){return Err("invalid default relation predicate".into());}
+        reader.semantic_node(predicate)?;
     }
     Ok(())
 }
@@ -413,7 +480,7 @@ pub fn run_typed_collections_references(
 ) -> R<(Val, Option<CommitInfo>)> {
     let result = run_typed_collection_impl(
         program, store, revision, vocabulary, extra_handles, scopes, None, 0,
-        max_edges, max_calls, max_writes, None, None,
+        max_edges, max_calls, max_writes, None, None, false,
     )?;
     Ok((result.value, result.commit))
 }
@@ -441,7 +508,7 @@ pub fn run_typed_collection_creation(
     }
     run_typed_collection_impl(
         program, store, revision, vocabulary, extra_handles, scopes, Some(create), 1,
-        max_edges, max_calls, max_writes, None, None,
+        max_edges, max_calls, max_writes, None, None, false,
     )
 }
 
@@ -462,9 +529,10 @@ struct PreparedAuthority {
 #[derive(Default)]
 pub(crate) struct AuthorityCache {
     entries:Vec<(AuthorityKey,PreparedAuthority)>,
+    count:Option<(CountKey,std::sync::Arc<CountIndex>)>,
 }
 impl AuthorityCache {
-    pub(crate) fn clear(&mut self){self.entries.clear();}
+    pub(crate) fn clear(&mut self){self.entries.clear();self.count=None;}
     fn find(&mut self,key:&AuthorityKey)->Option<PreparedAuthority>{
         self.entries.retain(|(k,_)|k.revision==key.revision);
         self.entries.iter().find(|(k,_)|k==key).map(|(_,p)|p.clone())
@@ -474,6 +542,191 @@ impl AuthorityCache {
         self.entries.push((key,prepared));
     }
 }
+/// A scalar aggregate is not an object projection. Its read-only host exposes
+/// only explicit input references and counts, not the identities of matches.
+#[derive(PartialEq,Eq)]
+struct CountKey {
+    revision:u64,
+    vocabulary:[NodeId;3],
+    scopes:Vec<(NodeId,NodeId)>,
+}
+struct CountIndex {
+    names:BTreeMap<String,BTreeSet<NodeId>>,
+    counts:BTreeMap<(NodeId,NodeId),usize>,
+}
+const MAX_COUNT_INDEX_ROWS:usize=16_384;
+
+pub(crate) fn scalar_count_program(program:&Program)->bool{
+    let imports=program.imports();
+    imports.iter().any(|i|i.alias=="refs"&&i.name=="count")
+        && imports.iter().all(|i|i.alias=="refs"&&matches!(
+            (i.name.as_str(),i.parameters.as_slice(),i.returns),
+            ("input",[Ty::Int],Ty::Ref)|("count",[Ty::Bytes,Ty::Ref],Ty::Int)))
+}
+
+fn build_count_index(store:&Store,vocab:Vocabulary,scopes:&[CollectionGrant])->R<CountIndex>{
+    let mut reader=Reader{policy:None,graph:store.graph(),default_predicate:store.symbols().resolve(APP_DEFAULT_RELATION),remaining:MAX_EDGES,
+        cache:BTreeMap::new(),semantic_cache:BTreeSet::new(),semantic_incoming:BTreeMap::new()};
+    validate_vocabulary(&mut reader,vocab)?;
+    let reserved=[vocab.instance_of,vocab.has_field,vocab.value_type];
+    let mut roots=BTreeSet::new();
+    let mut owners=BTreeSet::new();
+    let mut fields_all=BTreeSet::new();
+    let mut named_fields=BTreeSet::new();
+    let mut counts=BTreeMap::new();
+    let mut rows=0usize;
+    for &scope in scopes {
+        if scope.writable||scope.root==scope.class||!roots.insert(scope.root){
+            return Err("invalid or duplicate collection root".into());
+        }
+        reader.semantic_node(scope.root)?;
+        reader.semantic_node(scope.class)?;
+        let mut fields=BTreeSet::new();
+        for fact in reader.facts(scope.class)?{
+            if fact.predicate==vocab.has_field&&!fields.insert(fact.value){
+                return Err("ambiguous collection field declaration".into());
+            }
+        }
+        // Membership is meaningful even without any property slots.
+        if fields.len()>32{return Err("collection supports at most 32 declared fields".into());}
+        let mut defaults=BTreeMap::new();
+        for &field in &fields{
+            reader.semantic_node(field)?;
+            if reserved.contains(&field)||reader.default_predicate==Some(field){return Err("collection field is a schema predicate".into());}
+            let ty=reader.required(field,vocab.value_type)?.value;
+            reader.single(field,vocab.instance_of)?;
+            if let Some(default)=reader.declared_default(vocab,field,ty)?{
+                if reserved.contains(&default){return Err("invalid typed reference handles".into());}
+                defaults.insert(field,default);
+            }
+            fields_all.insert(field);
+        }
+        // The budget covers actual materialized property rows plus one
+        // shared default per field, not fictitious copies of that relation.
+        // Owner cardinality is separately bounded by the same existing limit;
+        // field count is already capped at 32. No per-owner grants are made.
+        let members=reader.outgoing(scope.root)?;
+        if owners.len().checked_add(members.len()).is_none_or(|n|n>MAX_COUNT_INDEX_ROWS){
+            return Err("count index member budget".into());
+        }
+        rows=rows.checked_add(defaults.len()).ok_or("count index row budget")?;
+        if rows>MAX_COUNT_INDEX_ROWS{return Err("count index row budget".into());}
+        if !members.is_empty(){
+            named_fields.extend(fields.iter().copied());
+            for (&field,&value) in &defaults{
+                *counts.entry((field,value)).or_insert(0)+=members.len();
+            }
+        }
+        for owner in members{
+            if !owners.insert(owner){return Err("overlapping collection membership".into());}
+            if reserved.contains(&owner){return Err("invalid typed reference handles".into());}
+            reader.semantic_node(owner)?;
+            if reader.required(owner,vocab.instance_of)?.value!=scope.class{
+                return Err("collection contains a member of the wrong class".into());
+            }
+            for &field in &fields{
+                if let Some(&default)=defaults.get(&field){
+                    // Owner's decoded facts already validate the actual
+                    // statement shapes; absent override inherits the one
+                    // validated field relation. Duplicate explicit facts fail.
+                    if reader.single(owner,field)?.is_none(){continue;}
+                    *counts.get_mut(&(field,default)).ok_or("missing count default")?-=1;
+                }
+                rows=rows.checked_add(1).ok_or("count index row budget")?;
+                if rows>MAX_COUNT_INDEX_ROWS{return Err("count index row budget".into());}
+                let (view,_)=reader.property(vocab,owner,field)?;
+                if reserved.contains(&view.value){return Err("invalid typed reference handles".into());}
+                *counts.entry((field,view.value)).or_insert(0)+=1;
+            }
+        }
+    }
+    // A schema field is never an ordinary owner or admissible value.
+    if owners.iter().any(|n|fields_all.contains(n))
+        ||counts.keys().any(|(_,v)|fields_all.contains(v)){
+        return Err("invalid typed property in count scope".into());
+    }
+    let names=crate::reference_io::visible_names(store,&named_fields.into_iter().collect::<Vec<_>>())?;
+    Ok(CountIndex{names,counts})
+}
+
+struct ScalarCountHost<'a>{
+    input:&'a[NodeId],
+    input_set:BTreeSet<NodeId>,
+    index:&'a CountIndex,
+    calls:usize,
+    implicit_input:bool,
+}
+impl crate::compiler::HostImports for ScalarCountHost<'_>{
+    fn supports(&self,i:&crate::compiler::Import)->bool{
+        i.alias=="refs"&&matches!((i.name.as_str(),i.parameters.as_slice(),i.returns),
+            ("input",[Ty::Int],Ty::Ref)|("count",[Ty::Bytes,Ty::Ref],Ty::Int))
+    }
+    fn invoke(&mut self,i:&crate::compiler::Import,args:&[Val])->R<Val>{
+        if !self.supports(i){return Err("ungranted reference capability".into());}
+        self.calls=self.calls.checked_sub(1).ok_or("reference call budget")?;
+        match(i.name.as_str(),args){
+            ("input",[Val::Int(n)])=>{
+                let pos=usize::try_from(*n).ok().and_then(|n|n.checked_sub(1));
+                if let Some(value)=pos.and_then(|p|self.input.get(p)){Ok(Val::Ref(*value))}
+                else{
+                    // Older programs can use input(Int) as an implicit full
+                    // projection ordinal. Do not change that old meaning.
+                    self.implicit_input=true;
+                    Err("implicit reference input requires ordinary projection".into())
+                }
+            }
+            ("count",[Val::Bytes(name),Val::Ref(value)])=>{
+                if !self.input_set.contains(value){return Err("reference outside invocation authority".into());}
+                let field=crate::reference_io::resolve_visible_name(&self.index.names,name.as_slice(),|_|true)?;
+                Ok(Val::Int(self.index.counts.get(&(field,*value)).copied().unwrap_or(0) as i64))
+            }
+            _=>Err("invalid reference query".into()),
+        }
+    }
+}
+
+/// Try the scalar-only execution path. A read-only program using an implicit
+/// legacy handle ordinal returns None so the normal projection runs unchanged.
+/// Validation/budget errors are errors, not fallback permission.
+pub(crate) fn run_scalar_count(
+    program:&Program,store:&mut Store,revision:u64,vocab:Vocabulary,extra:&[NodeId],
+    scopes:&[CollectionGrant],max_calls:usize,mut cache:Option<&mut AuthorityCache>,
+)->R<Option<Val>>{
+    if revision!=store.commits()||extra.len()>MAX_HANDLES||scopes.is_empty()||scopes.len()>32
+        ||max_calls>MAX_CALLS||scopes.iter().any(|s|s.writable)||!scalar_count_program(program){
+        return Err("stale revision or count scope budget".into());
+    }
+    let input_set=extra.iter().copied().collect::<BTreeSet<_>>();
+    // Scalar app inputs are positional; the authority set is unique.
+    store.prepare_incoming_tag(MARKER_STATEMENT,MAX_TAG_INDEX_LINKS);
+    store.prepare_incoming_tag(ROLE_SUBJECT,MAX_TAG_INDEX_LINKS);
+    // Explicit inputs have their own ordinary bounded validation, even when
+    // reusing an index of exactly the same revision and collection scopes.
+    let mut reader=Reader{policy:None,graph:store.graph(),default_predicate:store.symbols().resolve(APP_DEFAULT_RELATION),remaining:16_384,
+        cache:BTreeMap::new(),semantic_cache:BTreeSet::new(),semantic_incoming:BTreeMap::new()};
+    let reserved=[vocab.instance_of,vocab.has_field,vocab.value_type];
+    validate_vocabulary(&mut reader,vocab)?;
+    for &n in extra {
+        if reserved.contains(&n){return Err("invalid typed reference handles".into());}
+        reader.semantic_node(n)?;
+        reader.single(n,vocab.instance_of)?;
+    }
+    drop(reader);
+    let key=CountKey{revision,vocabulary:reserved,scopes:scopes.iter().map(|s|(s.root,s.class)).collect()};
+    let cached=cache.as_deref_mut().and_then(|a|{
+        if a.count.as_ref().is_some_and(|(k,_)|k.revision!=revision){a.count=None;}
+        a.count.as_ref().filter(|(k,_)|k==&key).map(|(_,index)|index.clone())
+    });
+    let index=if let Some(index)=cached{index}else{
+        let index=std::sync::Arc::new(build_count_index(store,vocab,scopes)?);
+        if let Some(a)=cache{a.count=Some((key,index.clone()));}
+        index
+    };
+    let mut host=ScalarCountHost{input:extra,input_set,index:&index,calls:max_calls,implicit_input:false};
+    let result=program.run_with_host(&mut host);
+    if host.implicit_input{Ok(None)}else{result.map(Some)}
+}
+
 // App roots may explicitly pass a bounded durable creation quota. Public
 // typed/scoped/policy wrappers above retain their historical 0/1 grants.
 pub(crate) fn run_typed_collection_impl(
@@ -490,15 +743,42 @@ pub(crate) fn run_typed_collection_impl(
     max_writes: usize,
     session: Option<&mut SessionMemory>,
     authority: Option<&mut AuthorityCache>,
+    app_aliases:bool,
 ) -> R<ReferenceRun> {
     run_typed_collection_with_values(program,store,revision,vocabulary,extra_handles,scopes,create,create_limit,
-        max_edges,max_calls,max_writes,session,authority,None)
+        max_edges,max_calls,max_writes,session,authority,None,false,app_aliases)
 }
+
+/// Point operations explicitly limit property owners to supplied references.
+/// Full-scope queries keep the existing collection projection and semantics.
+pub(crate) fn run_typed_point_collection(
+    program: &Program, store: &mut Store, revision: u64, vocabulary: Vocabulary,
+    extra_handles: &[NodeId], scopes: &[CollectionGrant],
+    create: Option<CreateGrant>, create_limit: usize,
+    max_edges: usize, max_calls: usize, max_writes: usize,
+) -> R<ReferenceRun> {
+    if program.imports().iter().any(|i| i.alias != "refs" || !(matches!(
+        (i.name.as_str(), i.parameters.as_slice(), i.returns),
+        ("input", [Ty::Int], Ty::Ref)
+            | ("named", [Ty::Bytes], Ty::Ref)
+            | ("get", [Ty::Ref, Ty::Ref | Ty::Bytes], Ty::Ref)
+            | ("set", [Ty::Ref, Ty::Ref | Ty::Bytes, Ty::Ref], Ty::Bool)
+    ) || (create.is_some() && i.name == "create" && i.returns == Ty::Ref
+        && i.parameters.len() <= 32
+        && i.parameters.len() % 2 == 0
+        && i.parameters.chunks_exact(2).all(|p|matches!(p[0],Ty::Bytes|Ty::Ref)&&p[1]==Ty::Ref))
+    )) {
+        return Err("point operation requires direct typed reference imports".into());
+    }
+    run_typed_collection_with_values(program, store, revision, vocabulary, extra_handles, scopes,
+        create, create_limit, max_edges, max_calls, max_writes, None, None, None, true,true)
+}
+
 pub(crate) fn run_typed_collection_with_values(
     program:&Program,store:&mut Store,revision:u64,vocabulary:Vocabulary,extra_handles:&[NodeId],
     scopes:&[CollectionGrant],create:Option<CreateGrant>,create_limit:usize,
     max_edges:usize,max_calls:usize,max_writes:usize,session:Option<&mut SessionMemory>,
-    mut authority:Option<&mut AuthorityCache>,binding:Option<ValueBinding>,
+    mut authority:Option<&mut AuthorityCache>,binding:Option<ValueBinding>,point:bool,app_aliases:bool,
 )->R<ReferenceRun>{
     if revision != store.commits()
         || extra_handles.len() > MAX_HANDLES
@@ -511,8 +791,18 @@ pub(crate) fn run_typed_collection_with_values(
         return Err("stale revision or collection budget".into());
     }
     if create.is_some()!=(create_limit>0)||create_limit>MAX_HANDLES||create_limit>1&&create_limit>max_calls||create.is_some_and(|g|!scopes.iter().any(|s|s.root==g.root&&s.class==g.class)){return Err("invalid collection creation grant or budget".into());}
+    if point && (binding.is_some() || session.is_some() || authority.is_some()) {
+        return Err("point operation cannot reuse full-scope authority".into());
+    }
     if binding.is_some()&&(session.is_some()||authority.is_some()){
         return Err("value binding cannot reuse existing session authority".into());
+    }
+    // Optional exact joins over the graph's existing edges. The Store
+    // maintains them across commits; oversized indexes remain unavailable.
+    // Never broaden scope or skip the original structural/type checks.
+    if binding.is_none() {
+        store.prepare_incoming_tag(MARKER_STATEMENT,MAX_TAG_INDEX_LINKS);
+        store.prepare_incoming_tag(ROLE_SUBJECT,MAX_TAG_INDEX_LINKS);
     }
     let values=binding.map(|b|PreparedValues::prepare(store,b,vocabulary.instance_of)).transpose()?;
     if values.as_ref().is_some_and(|v| v.quota()>0&&create.is_none()) {
@@ -522,14 +812,15 @@ pub(crate) fn run_typed_collection_with_values(
     let key=AuthorityKey{revision,vocabulary:[vocabulary.instance_of,vocabulary.has_field,vocabulary.value_type],
         extra:extra_handles.to_vec(),scopes:scopes.iter().map(|s|(s.root,s.class,s.writable)).collect(),
         create:create.map(|g|(g.root,g.class,create_limit)),budgets:[max_edges,max_calls,max_writes]};
+    let mut seen=BTreeSet::new();
+    let mut handles:Vec<_>=extra_handles.iter().copied().filter(|n|seen.insert(*n)).collect();
+    let input_prefix=if handles.len()!=extra_handles.len(){
+        if !app_aliases{return Err("duplicate collection handles".into());}
+        Some(extra_handles.to_vec())
+    }else{None};
     if let Some(prepared)=authority.as_deref_mut().and_then(|cache|cache.find(&key)){
-        return run_prepared_with_session(program,store,&prepared.handles,prepared.ids,prepared.slots,
-            prepared.fields,max_calls,max_writes,prepared.constructor,None,session);
-    }
-    let mut handles = extra_handles.to_vec();
-    let mut seen: BTreeSet<_> = handles.iter().copied().collect();
-    if seen.len() != handles.len() {
-        return Err("duplicate collection handles".into());
+        return run_prepared_with_values(program,store,&prepared.handles,prepared.ids,prepared.slots,
+            prepared.fields,max_calls,max_writes,prepared.constructor,None,session,None,input_prefix);
     }
     let mut include = |node| -> R<()> {
         if seen.insert(node) {
@@ -543,14 +834,17 @@ pub(crate) fn run_typed_collection_with_values(
     let mut reader = Reader {
         policy: None,
         graph: store.graph(),
+        default_predicate:store.symbols().resolve(APP_DEFAULT_RELATION),
         remaining: max_edges,
         cache: BTreeMap::new(),
         semantic_cache:BTreeSet::new(),
+        semantic_incoming:BTreeMap::new(),
     };
     validate_vocabulary(&mut reader, vocabulary)?;
     let mut roots = BTreeSet::new();
     let mut owners = BTreeSet::new();
     let mut grants = Vec::new();
+    let mut constructor_defaults=BTreeSet::new();
     for &grant in scopes {
         if grant.class == grant.root || !roots.insert(grant.root) {
             return Err("invalid or duplicate collection root".into());
@@ -563,8 +857,9 @@ pub(crate) fn run_typed_collection_with_values(
                 return Err("ambiguous collection field declaration".into());
             }
         }
-        if fields.is_empty() || fields.len() > 32 {
-            return Err("collection requires 1..32 declared fields".into());
+        // An empty field list still grants only the members, never a property.
+        if fields.len() > 32 {
+            return Err("collection supports at most 32 declared fields".into());
         }
         for &field in &fields {
             reader.semantic_node(field)?;
@@ -577,10 +872,26 @@ pub(crate) fn run_typed_collection_with_values(
             {
                 return Err("collection field is a schema predicate".into());
             }
-            reader.required(field, vocabulary.value_type)?;
+            let ty=reader.required(field, vocabulary.value_type)?.value;
             include(field)?;
+            if create.is_some_and(|g|g.root==grant.root&&g.class==grant.class){
+                if let Some(default)=reader.declared_default(vocabulary,field,ty)?{
+                    constructor_defaults.insert(default);
+                }
+            }
         }
-        let members = reader.outgoing(grant.root)?;
+        let members = if point {
+            // The graph's existing adjacency set answers each membership
+            // directly; an absent edge grants no property slots.
+            reader.charge(extra_handles.len())?;
+            let mut selected: Vec<_> = extra_handles.iter().copied()
+                .filter(|owner| reader.graph.exists(grant.root, *owner)).collect();
+            selected.sort_unstable();
+            selected.dedup();
+            selected
+        } else {
+            reader.outgoing(grant.root)?
+        };
         if members
             .len()
             .checked_mul(fields.len())
@@ -601,14 +912,23 @@ pub(crate) fn run_typed_collection_with_values(
             for &field in &fields {
                 let (view, _) = reader.property(vocabulary, owner, field)?;
                 include(view.value)?;
+                // Exact value lookups never confer authority to replace the
+                // record identity; normal typed fields retain their scope.
+                let immutable_identity=if let Some(v)=&values{
+                    v.kind()==reader.required(field,vocabulary.value_type)?.value
+                }else{false};
                 grants.push(FieldGrant {
                     owner,
                     field,
-                    writable: grant.writable,
+                    writable: grant.writable&&!immutable_identity,
                 });
             }
         }
     }
+    // Typed defaults of a granted constructor are visible as values of
+    // the new objects, never as newly granted property owners. Append after
+    // ordinary discovery so existing explicit argument ordinals are stable.
+    for default in constructor_defaults{include(default)?;}
     let remaining = reader.remaining;
     // The graph has not changed; transfer facts and semantic checks already
     // paid for during collection discovery instead of querying them twice.
@@ -616,7 +936,7 @@ pub(crate) fn run_typed_collection_with_values(
     drop(reader);
     run_typed_creation_impl(
         program, store, revision, vocabulary, &handles, &grants, create, false, create_limit,
-        remaining, max_calls, max_writes, None, session, Some(prepared), authority.map(|a|(a,key)), values,
+        remaining, max_calls, max_writes, None, session, Some(prepared), authority.map(|a|(a,key)), values,input_prefix,
     )
 }
 
@@ -638,7 +958,7 @@ pub fn run_typed_creation(
 ) -> R<ReferenceRun> {
     run_typed_creation_impl(
         program, store, revision, vocabulary, handles, grants, create, false, usize::from(create.is_some()), max_edges, max_calls,
-        max_writes, None, None, None, None, None,
+        max_writes, None, None, None, None, None,None,
     )
 }
 
@@ -671,6 +991,7 @@ pub fn run_typed_scoped_creation(
         max_edges,
         max_calls,
         max_writes,
+        None,
         None,
         None,
         None,
@@ -784,6 +1105,7 @@ pub fn run_typed_creation_with_policy(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -866,6 +1188,7 @@ fn run_typed_creation_impl(
     prepared: Option<(BTreeMap<NodeId,Vec<Fact>>,BTreeSet<NodeId>)>,
     authority: Option<(&mut AuthorityCache,AuthorityKey)>,
     values:Option<PreparedValues>,
+    input_prefix:Option<Vec<NodeId>>,
 ) -> R<ReferenceRun> {
     if revision != store.commits()
         || handles.len() > MAX_HANDLES
@@ -909,9 +1232,11 @@ fn run_typed_creation_impl(
     let mut reader = Reader {
         policy,
         graph,
+        default_predicate:store.symbols().resolve(APP_DEFAULT_RELATION),
         remaining: max_edges,
         cache,
         semantic_cache,
+        semantic_incoming:BTreeMap::new(),
     };
     validate_vocabulary(&mut reader, vocabulary)?;
     let mut types = BTreeMap::new();
@@ -985,15 +1310,31 @@ fn run_typed_creation_impl(
         remaining_targets = remaining_targets
             .checked_sub(targets.len())
             .ok_or("typed target budget")?;
-        if !targets.contains(&actual.value)
-            || !bindings.insert(actual.binding)
+        let location=if let Some(fact)=actual{
+            if !bindings.insert(fact.binding){return Err("duplicate typed property binding".into());}
+            if g.writable {
+                if let Some(default)=reader.declared_default(vocabulary,g.field,ty)? {
+                    if reader.policy.is_some(){return Err("typed policy cannot reset shared default".into());}
+                    let address=reader.override_address(fact.binding)?;
+                    if [address.statement,address.binders[0],address.binders[1],address.binders[2]]
+                        .iter().any(|&n|!store.symbols().labels_of(n).is_empty()){
+                        return Err("named structural override cannot be removed".into());
+                    }
+                    SlotLocation::Override{address,default}
+                }else{SlotLocation::Stored(fact.binding)}
+            }else{SlotLocation::Stored(fact.binding)}
+        }else{
+            if reader.policy.is_some(){return Err("typed policy cannot materialize deferred field".into());}
+            SlotLocation::Deferred{owner:g.owner,field:g.field}
+        };
+        if !targets.contains(&view.value)
             || slots
                 .insert(
                     (g.owner, g.field),
                     Slot {
-                        binding: actual.binding,
-                        initial: actual.value,
-                        current: actual.value,
+                        location,
+                        initial: view.value,
+                        current: view.value,
                         writable: g.writable,
                         targets,
                         target_class:reader.policy.is_none().then_some(ty),
@@ -1006,6 +1347,7 @@ fn run_typed_creation_impl(
     }
     let constructor = if let (Some(g), Some(declared)) = (create, declared) {
         let mut fields = BTreeMap::new();
+        let mut defaults=BTreeMap::new();
         for field in declared {
             reader.semantic_node(field)?;
             let ty = reader.required(field, vocabulary.value_type)?.value;
@@ -1022,6 +1364,11 @@ fn run_typed_creation_impl(
             if targets.is_empty()&&!dynamic {
                 return Err("constructor has no valid visible value".into());
             }
+            if reader.policy.is_none()&&!dynamic{
+                if let Some(default)=reader.declared_default(vocabulary,field,ty)?{
+                    if targets.contains(&default){defaults.insert(field,default);}
+                }
+            }
             fields.insert(field, targets);
         }
         if values.as_ref().is_some_and(|v|v.fields.iter().any(|f|!fields.contains_key(f))){
@@ -1034,6 +1381,7 @@ fn run_typed_creation_impl(
             scoped,
             remaining:create_limit,
             fields,
+            defaults,
         })
     } else {
         None
@@ -1046,7 +1394,7 @@ fn run_typed_creation_impl(
             fields:field_ids.clone(),constructor:constructor.clone()});
     }
     run_prepared_with_values(
-        program,store,handles,ids,slots,field_ids,max_calls,max_writes,constructor,policy,session,values,
+        program,store,handles,ids,slots,field_ids,max_calls,max_writes,constructor,policy,session,values,input_prefix,
     )
 }
 

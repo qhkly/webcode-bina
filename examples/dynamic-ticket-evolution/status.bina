@@ -1,0 +1,13 @@
+import keys.input(index:Int)->Bytes;
+import keys.exists(value:Bytes)->Bool;
+import keys.lookup(value:Bytes)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.find(field:Ref,value:Ref)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+fn main()->Int {
+    let input:Bytes=keys.input(1);
+    if keys.exists(input){
+        let state:Ref=refs.get(refs.find(refs.named("printed-id"),keys.lookup(input)),"status");
+        if state==refs.named("pending"){1}else{2}
+    }else{0}
+}

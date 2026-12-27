@@ -17,11 +17,18 @@ pub(super) struct Method {
     local_command: bool,
     key_slots: BTreeSet<usize>,
     key_domain: Option<String>,
+    value_encoding: Option<ValueEncoding>,
 }
 const KEY_ENCODING: &str = "key128-lower-hex";
 const KEY_ENCODING_NODE: &str = "biface-encoding-key128-lower-hex";
+const TEXT_ENCODING: &str = "text15-utf8-lower-hex";
+const TEXT_ENCODING_NODE: &str = "biface-encoding-text15-utf8-lower-hex";
+fn wire_encoding(encoding: ValueEncoding) -> (&'static str, &'static str) {
+    match encoding { ValueEncoding::Key128 => (KEY_ENCODING, KEY_ENCODING_NODE), ValueEncoding::Text => (TEXT_ENCODING, TEXT_ENCODING_NODE) }
+}
 struct ValueWire<'a> {
     domain: &'a str,
+    encoding: ValueEncoding,
     kind: &'a str,
     scope: &'a str,
     quota: usize,
@@ -33,6 +40,7 @@ impl App {
         let domain = self.value_domains.get(&usage.domain)?;
         Some(ValueWire {
             domain: &usage.domain,
+            encoding: domain.encoding,
             kind: &domain.kind,
             scope: &domain.scope,
             quota: usage.quota,
@@ -122,13 +130,14 @@ impl Method {
             .filter_map(|(i, t)| value_wire.as_ref().filter(|v| v.kind == t).map(|_| i))
             .collect();
         let key_domain = value_wire.as_ref().map(|v| {
-            hash_parts([
-                "biface-value-domain-v1".to_owned(),
-                service.to_owned(),
-                v.domain.to_owned(),
-                v.kind.to_owned(),
-                v.scope.to_owned(),
-            ])
+            let mut parts = vec![
+                "biface-value-domain-v1".to_owned(), service.to_owned(),
+                v.domain.to_owned(), v.kind.to_owned(), v.scope.to_owned(),
+            ];
+            // Preserve all existing Key128 public identities; a text domain
+            // must not be confused with another encoding of the same names.
+            if v.encoding == ValueEncoding::Text { parts.push(TEXT_ENCODING.into()); }
+            hash_parts(parts)
         });
         if let Some(v) = &value_wire {
             if key_slots.is_empty() {
@@ -136,7 +145,7 @@ impl Method {
             }
             parts.extend([
                 "value-wire-v1".into(),
-                KEY_ENCODING.into(),
+                wire_encoding(v.encoding).0.into(),
                 key_domain.clone().expect("value domain"),
                 v.domain.into(),
                 v.kind.into(),
@@ -163,7 +172,7 @@ impl Method {
             add(&mut edges, signature.clone(), param.clone());
             add(&mut edges, param.clone(), ty.clone());
             if key_slots.contains(&i) {
-                add(&mut edges, param.clone(), KEY_ENCODING_NODE.into());
+                add(&mut edges, param.clone(), wire_encoding(value_wire.as_ref().expect("value wire").encoding).1.into());
                 add(
                     &mut edges,
                     param,
@@ -191,7 +200,7 @@ impl Method {
         if let Some(v) = &value_wire {
             let use_node = format!("biface-value-use-{version}");
             add(&mut edges, authority.clone(), use_node.clone());
-            add(&mut edges, use_node.clone(), KEY_ENCODING_NODE.into());
+            add(&mut edges, use_node.clone(), wire_encoding(v.encoding).1.into());
             add(
                 &mut edges,
                 use_node.clone(),
@@ -286,6 +295,7 @@ impl Method {
             local_command: command_digest.is_some(),
             key_slots,
             key_domain,
+            value_encoding: value_wire.as_ref().map(|v|v.encoding),
         })
     }
     pub(super) fn graph_identity(&self) -> &str {
@@ -298,7 +308,8 @@ impl Method {
             .enumerate()
             .map(|(i, t)| {
                 if self.key_slots.contains(&i) {
-                    format!("{{\"position\":{i},\"type\":\"{t}\",\"encoding\":\"{KEY_ENCODING}\",\"value_domain\":\"{}\"}}",self.key_domain.as_deref().expect("key domain"))
+                    let encoding = wire_encoding(self.value_encoding.expect("value encoding")).0;
+                    format!("{{\"position\":{i},\"type\":\"{t}\",\"encoding\":\"{encoding}\",\"value_domain\":\"{}\"}}",self.key_domain.as_deref().expect("key domain"))
                 } else {
                     format!("{{\"position\":{i},\"type\":\"{t}\"}}")
                 }
@@ -364,12 +375,12 @@ impl Method {
             let slot = App::id(store, &format!("biface-param-{}-{i}", self.version))?;
             let targets = store.graph().outgoing(slot);
             let mut ty = None;
-            let mut encoded = false;
+            let mut encoded = None;
             let mut domain = None;
             for target in targets {
                 let text = label(target)?;
-                if text == KEY_ENCODING_NODE {
-                    encoded = true;
+                if text == KEY_ENCODING_NODE || text == TEXT_ENCODING_NODE {
+                    if encoded.replace(text).is_some(){return Err("interface graph ambiguous parameter encoding".into());}
                 } else if let Some(id) = text.strip_prefix("biface-value-domain-id-") {
                     if domain.replace(id).is_some() {
                         return Err("interface graph ambiguous value domain".into());
@@ -384,7 +395,7 @@ impl Method {
                 None
             };
             if ty != Some(self.params[i].as_str())
-                || encoded != self.key_slots.contains(&i)
+                || encoded != if self.key_slots.contains(&i) { self.value_encoding.map(|e|wire_encoding(e).1) } else { None }
                 || domain != expected_domain
             {
                 return Err("interface graph parameter type, encoding or domain mismatch".into());
@@ -476,6 +487,7 @@ impl App {
         let mut method_names = BTreeSet::new();
         let mut public_labels = BTreeMap::new();
         for (method, op) in &self.operations {
+            if !self.interface_text_reads.is_empty()&&!self.interface_text_reads.contains(method){continue;}
             if !method_names.insert(binary_symbol::normalize(method)) {
                 return Err("ambiguous public method names".into());
             }
@@ -504,6 +516,7 @@ impl App {
         }
         self.operations
             .iter()
+            .filter(|(n,_)|self.interface_text_reads.is_empty()||self.interface_text_reads.contains(*n))
             .map(|(n, o)| {
                 Method::make(
                     service,
@@ -547,6 +560,7 @@ impl App {
         Ok(())
     }
     pub(super) fn checked_public_method(&self, store: &Store, name: &str) -> R<Method> {
+        if !self.interface_text_reads.is_empty()&&!self.interface_text_reads.contains(name){return Err("method not declared for text read interface".into());}
         let service = self.interface.as_deref().ok_or("no native interface")?;
         let op = self.operations.get(name).ok_or("unknown method")?;
         let m = Method::make(

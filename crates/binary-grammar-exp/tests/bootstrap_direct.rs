@@ -1,5 +1,12 @@
 #[path="support/native_arm64.rs"]
 mod native_arm64_acceptance;
+#[path = "support/unique_temp_dir.rs"]
+mod unique_temp_dir;
+
+#[test]
+fn concurrent_fixtures_with_identical_timestamps_own_distinct_directories() {
+    unique_temp_dir::concurrent_fixtures_with_identical_timestamps_own_distinct_directories();
+}
 use binary_grammar_exp::{
     compiler::{self, Bytes, Program, Val},
     packages::{PackageLock, PackageStore},
@@ -34,8 +41,7 @@ fn compiler_sources() -> Vec<(&'static str,String)> {
     ]
 }
 fn linked() -> (Program, PathBuf) {
-    let dir=std::env::temp_dir().join(format!("bina-direct-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = unique_temp_dir::create("bina-direct");
     let mut store=PackageStore::open(&dir.join("cache")).unwrap();
     let mut spec=String::from("BINA-LOCK 1\n");
     for (name,src) in compiler_sources() {
@@ -771,8 +777,7 @@ fn wide_compile(policy:&Program,src:&str)->Result<Bytes,String> {
 
 #[test]
 fn direct_compiler_three_generations() -> Result<(),String> {
-    let dir=std::env::temp_dir().join(format!("bina-cli-bootstrap-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-    std::fs::create_dir(&dir).unwrap();
+    let dir = unique_temp_dir::create("bina-cli-bootstrap");
     let sources=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/bootstrap");
     let mut previous=dir.join("stage-0");
     let cli=env!("CARGO_BIN_EXE_bina");

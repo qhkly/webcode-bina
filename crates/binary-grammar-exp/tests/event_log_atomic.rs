@@ -1,5 +1,7 @@
+#[path = "support/unique_temp_dir.rs"]
+mod unique_temp_dir;
 use binary_storage::Store;
-use std::{fs, path::{Path,PathBuf}, process::{Command,Output}, time::{SystemTime,UNIX_EPOCH}};
+use std::{fs, path::{Path,PathBuf}, process::{Command,Output}};
 
 struct Temp(PathBuf);
 impl Drop for Temp {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
@@ -16,9 +18,7 @@ fn state(store:&Path)->(u64,usize,usize){
 }
 #[test]
 fn stock_and_event_commit_once_and_replay_never_advances_revision(){
-    let stamp=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let tmp=Temp(std::env::temp_dir().join(format!("bina-log-atomic-{}-{stamp}",std::process::id())));
-    fs::create_dir(&tmp.0).unwrap();
+    let tmp=Temp(unique_temp_dir::create("bina-log-atomic"));
     let fixture=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/event-log");
     for entry in fs::read_dir(fixture).unwrap(){
         let entry=entry.unwrap();

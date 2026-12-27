@@ -74,7 +74,17 @@ op count count.bina Shelf - library:r - 0 count
   classes and constant object names are ordered comma-separated lists or
   `-` for none. Inputs are named declared objects of their exact class,
   not arbitrary node IDs. Constants are appended to inputs in that order.
-  Existing runtime input references are **1-based**. SCOPES is a comma-separated
+  Existing runtime input references are **1-based**. In an application,
+  repeated argument/constant values occupy their own `refs.input` positions
+  but resolve to one canonical object identity, including in point operations.
+  This does not duplicate field access, write budgets, or durable identities;
+  business rules must reject duplicate requests if they are invalid.
+  During additive evolution, an appended constant may name an existing object
+  of an existing argument type. It was already admissible as that argument;
+  the operation signature, scopes, and budgets remain unchanged.
+  A collection may also contain members of a class without fields.
+  Such membership does not grant any property slot, and does not change
+  the constructor's existing field requirement. SCOPES is a comma-separated
   list of `collection:r` (read-only) or `collection:w` (writable).
   Duplicate/unknown scope roots fail. CREATE is one scoped collection root
   or `-`; a constructor grant does not enable edits to existing read-only
@@ -183,3 +193,125 @@ This verifies local process contention, lock release on death, and one
 deterministic torn-tail case. It is not a targeted interruption of a commit
 syscall, exhaustive power-loss testing, network-filesystem or distributed
 locking, or a throughput benchmark. No runtime changes were required.
+
+### Experimental additive schema evolution (locally validated candidate)
+
+For a plain local app (including declared durable constructors), without
+published interfaces, value domains or optimization artifacts, `bina app-evolve old.bapp new.bapp STORE`
+is an explicit operator-requested transition, not ordinary app startup.
+Existing class fields, seed identities, collection membership, operation input
+types, scopes and write budgets must remain compatible. New required fields
+need a typed explicit `default Class field object` declaration; omitted
+seed values are filled from that declaration (not guessed). New classes can
+have their own typed fields, seed objects and collections. Existing classes
+can receive new fields, but existing collections keep their members; adding
+new seed objects to old classes is not supported by this pilot.
+One WAL change set installs the new definition, seed, membership and default
+relations and retargets the current fingerprint alias on the same application
+identity. Existing object IDs and stored values are not replaced. Default targets
+are discovered from validated live instance relations and actual collection
+membership, not only the declaration seeds. The existing 1024-default-fact
+atomic materialization budget applies to the actual population; an oversized
+transition refuses before any durable changes.
+See [dynamic-object evolution](LIVE-DYNAMIC-EVOLUTION-PILOT.md).
+
+For a controlled experiment, the optional command flag `--shared-defaults`
+uses the same explicit `default Class field object` declaration but records
+one field-level default relation instead of a fact per existing instance.
+A typed read inherits it unless there is an explicit override. Constructors
+can omit a defaulted field, and setting an override back to the default
+removes its plain checked property statement. Raw graph traversal sees
+the single default relation and explicit overrides; typed queries resolve
+effective values. Existing declarations without this mode behave as before.
+See [10,000-instance shared defaults and SQL comparison](SHARED-DEFAULT-RELATION-PILOT.md).
+A repeated exact transition is a no-op; an old declaration cannot be used as
+the current one. No optional-field semantics, general schema migration,
+permission subsystem, distributed migration, or source-code signing is added.
+Mac ARM64 local acceptance on the isolated candidate: five
+`app_evolution` CLI tests passed, including original node identity/relations,
+two successive upgrades, new related entities with collection membership,
+a new subgraph referencing an existing value without modifying an old class,
+explicit defaults, old binding rejection, idempotence, persisted operation
+results and simulated torn-WAL recovery. Related existing language/service
+tests: 49 passed (one explicit child-process helper ignored); storage tests:
+15 passed. No failures. This is not full cross-platform validation or a release.
+See [the three-version comparison](RELATION-EVOLUTION-COMPARISON.md).
+
+### Exact text values are first-class relation endpoints
+
+`text-domain` keeps the historical compact graph layout for existing short
+text. Longer text uses a private ordered chain of compact byte chunks behind
+one value identity. Exact UTF-8 bytes, not a digest, determine equality within
+the declared domain. Distinct business objects may reference the same textual
+value; separate domains do not share value identities. No migration of existing
+short values or new source declaration is required. The older runtime cannot
+read the new extended representation. The current bounded domain traversal
+budget and nonempty non-NUL UTF-8 contract still apply; this removes the fixed
+15-byte identifier limit, not the need for resource limits. Explicit slice and
+segmented sequence operations retain their 15-byte chunk contract.
+
+### Additive evolution with exact dynamic identities
+
+Existing key/text-domain layouts and existing operations' value bindings
+must remain unchanged. Exact-value uses may coexist with an additive ordinary
+field upgrade. Static shared defaults also apply to constructors that bind
+dynamic identities; dynamic identity fields themselves remain explicit.
+An exact lookup with zero new-value quota may update ordinary properties
+under the existing writable collection scope. The dynamic identity slot
+remains read-only, including when another valid identity is supplied.
+Slice/sequence/readback-specific value-use modes are not covered.
+
+### Dispatch against the persisted declaration
+
+`bina app-current STORE OPERATION OLD.bapp NEW.bapp -- INPUTS...` accepts
+an explicit list of 1–16 candidate declarations. The runtime chooses the
+one already bound to the existing store and executes the operation once
+under the same exclusive store lock. No probing business query, automatic
+upgrade, or new store creation is performed. Missing or multiple matches
+fail closed. Initialization and evolution remain explicit.
+Add `--raw-text` before the declaration list to pass ordinary text arguments
+directly. The active declaration identifies their type; legacy hex-wire calls
+remain unchanged and a literal `text:` prefix is not interpreted as wire input.
+
+### Experimental point operations
+
+For a plain local operation that only reads/writes the supplied objects,
+add `point operation-name` to the declaration. Existing collection scopes
+still determine access: the runtime checks each explicit argument/constant
+against actual root membership and validates that member's field/type
+relationships. Values reached by a field can be returned, but do not become
+additional property owners unless explicitly supplied and in scope.
+
+Only typed `refs.input/named/get/set` and explicitly granted durable
+`refs.create(field,value,...)->Ref` imports are accepted. A point constructor
+creates new members under its declared collection without exposing preexisting
+members not explicitly supplied. The existing per-operation creation quota,
+field/target type checks and atomic commit remain in force. Full-collection
+`find/count/select/rows/snapshot`, positional numeric get/set, published
+interfaces, value domains and cached authority are not available in point mode.
+There is no silent fallback to a full grant. An ordinary operation without the
+marker retains the original complete-collection semantics and validation; point
+mode validates the selected subgraph, not unrelated rows. Edge and call budgets
+are unchanged. The graph maintains an optional bounded in-memory join index
+for exact role/marker relationships; it is rebuilt from the graph, not stored
+as another data format.
+
+See [10,000 durable dynamic records](DYNAMIC-RELATION-DATA-PILOT.md).
+Additive evolution also supports these runtime-created records within the
+existing bounded default-materialization budget (see the evolution section).
+
+A point marker can be added through `app-evolve` without changing a class or
+rewriting old data; an existing marker cannot be removed by additive evolution.
+See the [500-device proof and limitations](POINT-OPERATION-PILOT.md).
+
+### Scalar aggregate execution
+
+A plain local read-only full-collection operation whose program imports only
+`refs.input` and `refs.count(Bytes,Ref)` automatically uses a bounded,
+revision-specific relation count index. Every granted member and field is
+validated, but no per-row object grant is created. Repeated counts on the
+same revision reuse the index; successful writes invalidate it. Point
+operations cannot use full-collection counts. Legacy implicit input ordinals
+continue through the ordinary projection. Internally this is a scalar
+execution optimization, not a new language feature or a wider handle limit.
+See [10,000-member count evidence](SCALAR-RELATION-COUNT-PILOT.md).

@@ -1,0 +1,11 @@
+import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.create(f1:Bytes,v1:Ref,f2:Bytes,v2:Ref,f3:Bytes,v3:Ref)->Ref;
+fn main()->Int {
+    let id:Ref=refs.input(1);
+    if refs.count(refs.named("printed-id"),id)>0 { 2 } else {
+        let t:Ref=refs.create("printed-id",id,"status",refs.named("pending"),"assignee",refs.named("nobody"));
+        1
+    }
+}

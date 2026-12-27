@@ -5,17 +5,19 @@
 pub mod local_service;
 pub mod http_service;
 mod read_service;
+mod evolution;
+pub use evolution::{evolve_cli,evolve_cli_with_defaults};
 mod interface;
 pub mod publication;
 use crate::reference_io::SessionMemory;
-use crate::typed_reference_io::{run_typed_collection_impl,run_typed_collection_with_values,AuthorityCache};
+use crate::typed_reference_io::{run_typed_collection_impl,run_typed_collection_with_values,run_typed_point_collection,run_scalar_count,scalar_count_program,AuthorityCache};
 use crate::value_domain::{ValueBinding,ValueGrant,ValueEncoding,SequenceBinding,MAX_SEQUENCE_RANGES,install_layout};
 use crate::{
     compiler::{self, Ty, Val},
     grammar::{FactSpec, World},
     persist,
     typed_reference_io::{
-        run_typed_collections_references, CollectionGrant,
+        CollectionGrant,
         CreateGrant, Vocabulary,
     },
 };
@@ -68,13 +70,13 @@ struct ArtifactBinding{
 }
 #[derive(Clone)]
 struct ArtifactIdentity{receipt_anchor:NodeId,key:String,dependency_hash:Vec<u8>}
-#[derive(Debug)]
+#[derive(Debug,PartialEq,Eq)]
 struct ValueDomainDecl{kind:String,scope:String,encoding:ValueEncoding}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum ValueUseMode{Exact,Slice,Read,Sequence,Query}
-#[derive(Debug)]
+#[derive(Debug,PartialEq,Eq)]
 struct SequenceDecl{ordered_fields:Vec<String>,extent_field:String,extents:Vec<String>}
-#[derive(Debug)]
+#[derive(Debug,PartialEq,Eq)]
 struct ValueUseDecl{domain:String,quota:usize,fields:BTreeSet<String>,mode:ValueUseMode,sequence:Option<SequenceDecl>}
 fn value_members(root:&str)->String{format!("bval-members-{root}")}
 #[derive(Debug)]
@@ -83,13 +85,16 @@ pub struct App {
     interface:Option<String>,
     interface_versions:BTreeMap<String,String>,
     interface_command:Option<(String,String)>,
+    interface_text_reads:BTreeSet<String>,
     value_domains:BTreeMap<String,ValueDomainDecl>,
     value_uses:BTreeMap<String,ValueUseDecl>,
     classes: BTreeMap<String, Fields>,
     objects: BTreeMap<String, Object>,
     collections: BTreeMap<String, Collection>,
     operations: BTreeMap<String, Operation>,
+    point_operations: BTreeSet<String>,
     artifacts:BTreeMap<String,ArtifactBinding>,
+    defaults: BTreeMap<(String, String), String>,
 }
 fn name(s: &str) -> R<String> {
     if s.is_empty()
@@ -100,7 +105,7 @@ fn name(s: &str) -> R<String> {
     {
         return Err(format!("invalid declaration name {s}"));
     }
-    if ["bapp-v1-","bopt-receipt-","bopt-payload-","bopt-compiler-","biface-"].iter().any(|prefix|binary_symbol::normalize(s).starts_with(prefix)) {
+    if ["bapp-v1-","bapp-app-identity","bapp-evo-","bopt-receipt-","bopt-payload-","bopt-compiler-","biface-"].iter().any(|prefix|binary_symbol::normalize(s).starts_with(prefix)) {
         return Err("reserved application or artifact namespace".into());
     }
     Ok(s.into())
@@ -168,13 +173,16 @@ impl App {
             interface:None,
             interface_versions:BTreeMap::new(),
             interface_command:None,
+            interface_text_reads:BTreeSet::new(),
             value_domains:BTreeMap::new(),
             value_uses:BTreeMap::new(),
             classes: BTreeMap::new(),
             objects: BTreeMap::new(),
             collections: BTreeMap::new(),
             operations: BTreeMap::new(),
+            point_operations: BTreeSet::new(),
             artifacts:BTreeMap::new(),
+            defaults:BTreeMap::new(),
         };
         let mut lines = text
             .lines()
@@ -187,8 +195,16 @@ impl App {
             let tokens: Vec<_> = line.split_whitespace().collect();
             let parsed = (|| -> R<()> {
                 match tokens.as_slice() {
+                    ["default",class,field,value] => put(&mut app.defaults,(name(class)?,name(field)?),name(value)?),
+                    ["point", operation] => {
+                        if !app.point_operations.insert(name(operation)?) {
+                            return Err("duplicate point operation".into());
+                        }
+                        Ok(())
+                    },
                     ["interface",label] => {if app.interface.is_some(){return Err("duplicate interface identity".into());}app.interface=Some(name(label)?);Ok(())},
                     ["interface-version",operation,version] => put(&mut app.interface_versions,name(operation)?,name(version)?),
+                    ["interface-text-read",operation] => {if !app.interface_text_reads.insert(name(operation)?){return Err("duplicate interface text read".into());}Ok(())},
                     ["interface-command",operation,digest] => {
                         if app.interface_command.is_some() || digest.len()!=64 || !digest.bytes().all(|b|b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
                             return Err("one local command and lowercase sha256 source digest required".into());
@@ -197,7 +213,7 @@ impl App {
                         Ok(())
                     },
                     ["value-domain",root,kind,scope] => put(&mut app.value_domains,name(root)?,ValueDomainDecl{kind:name(kind)?,scope:name(scope)?,encoding:ValueEncoding::Key128}),
-                    ["text-domain",root,kind,scope] => put(&mut app.value_domains,name(root)?,ValueDomainDecl{kind:name(kind)?,scope:name(scope)?,encoding:ValueEncoding::Text15}),
+                    ["text-domain",root,kind,scope] => put(&mut app.value_domains,name(root)?,ValueDomainDecl{kind:name(kind)?,scope:name(scope)?,encoding:ValueEncoding::Text}),
                     [mode @ ("value-use"|"slice-use"),operation,domain,quota,targets] => {
                         let quota=quota.parse::<usize>().map_err(|_|"invalid value quota")?;
                         let listed=list(targets)?;
@@ -305,6 +321,14 @@ impl App {
             })();
             parsed.map_err(|e| format!("app line {}: {e}", index + 1))?;
         }
+        // Explicit defaults fill omitted seed relations; no default is inferred.
+        for object in app.objects.values_mut() {
+            for ((class, field), value) in &app.defaults {
+                if &object.class == class {
+                    object.values.entry(field.clone()).or_insert_with(|| value.clone());
+                }
+            }
+        }
         app.validate()?;
         Ok(app)
     }
@@ -320,6 +344,7 @@ impl App {
             unique(label)?;
         }
         unique(&self.fingerprint)?;
+        unique(crate::typed_reference_io::APP_DEFAULT_RELATION)?;
         for (class, fields) in &self.classes {
             unique(class)?;
             for (field, ty) in fields {
@@ -341,6 +366,13 @@ impl App {
                 }
             }
         }
+        for ((class, field), value) in &self.defaults {
+            let ty = self.classes.get(class).and_then(|fields| fields.get(field))
+                .ok_or("default must designate a declared field")?;
+            if self.objects.get(value).map(|obj| &obj.class) != Some(ty) {
+                return Err("default has wrong field value type".into());
+            }
+        }
         let mut members = BTreeSet::new();
         for (label, collection) in &self.collections {
             unique(label)?;
@@ -357,15 +389,29 @@ impl App {
             }
         }
         let value_kinds=self.value_domains.values().map(|d|d.kind.as_str()).collect::<BTreeSet<_>>();
-        // A value-domain interface is allowed only as an explicitly marked
-        // command pilot. Ordinary services still refuse it; every dynamic
-        // method requires an explicit semantic revision and typed wire shape.
-        if self.interface.is_some() && self.value_domains.values().any(|d|d.encoding==ValueEncoding::Text15){
-            return Err("text domains are local only; no remote interface".into());
+        // Explicitly marked exact-text methods form a separate read-only HTTP
+        // interface. All other value-domain methods remain local, including
+        // constructors and Key128 commands. Old command pilots are unchanged.
+        if !self.interface_text_reads.is_empty() {
+            if self.interface.is_none() || self.interface_command.is_some(){
+                return Err("text read interface requires an interface without a command".into());
+            }
+            for method in &self.interface_text_reads {
+                let op=self.operations.get(method).ok_or("unknown interface text read")?;
+                let u=self.value_uses.get(method).ok_or("text read requires explicit value use")?;
+                let d=self.value_domains.get(&u.domain).ok_or("unknown text read domain")?;
+                if !self.interface_versions.contains_key(method) || ["status","init","quit"].contains(&method.as_str())
+                    || d.encoding!=ValueEncoding::Text || !matches!(u.mode,ValueUseMode::Exact)
+                    || u.quota!=0 || !u.fields.is_empty() || op.create.is_some() || op.writes!=0 || op.scopes.iter().any(|(_,w)|*w){
+                    return Err("interface text read requires explicit version, exact text domain and zero write authority".into());
+                }
+            }
+        } else if self.interface.is_some() && self.value_domains.values().any(|d|d.encoding==ValueEncoding::Text){
+            return Err("text domains are local only; no remote interface without explicit text read".into());
         }
         if !self.value_domains.is_empty(){
             if !self.artifacts.is_empty(){return Err("value-domain native artifacts are not supported".into());}
-            if self.interface.is_some() {
+            if self.interface.is_some() && self.interface_text_reads.is_empty() {
                 let command=self.interface_command.as_ref().ok_or("dynamic interface requires explicit command pilot")?;
                 if !self.value_uses.get(&command.0).is_some_and(|u|u.quota>0) ||
                     self.value_uses.keys().any(|n|!self.interface_versions.contains_key(n)){
@@ -393,9 +439,9 @@ impl App {
             let dynamic=op.args.iter().filter(|c|value_kinds.contains(c.as_str())).collect::<Vec<_>>();
             let valid_mode=match u.mode{
                 ValueUseMode::Exact=>!dynamic.is_empty()&&dynamic.len()<=4,
-                ValueUseMode::Slice|ValueUseMode::Sequence=>dynamic.len()==1&&domain.encoding==ValueEncoding::Text15,
-                ValueUseMode::Read=>dynamic.is_empty()&&domain.encoding==ValueEncoding::Text15&&u.quota==0,
-                ValueUseMode::Query=>dynamic.len()==1&&domain.encoding==ValueEncoding::Text15&&u.quota==0,
+                ValueUseMode::Slice|ValueUseMode::Sequence=>dynamic.len()==1&&domain.encoding==ValueEncoding::Text,
+                ValueUseMode::Read=>dynamic.is_empty()&&domain.encoding==ValueEncoding::Text&&u.quota==0,
+                ValueUseMode::Query=>dynamic.len()==1&&domain.encoding==ValueEncoding::Text&&u.quota==0,
             };
             if !valid_mode||dynamic.iter().any(|c|c.as_str()!=domain.kind)||
                 op.writes+op.create_limit+u.quota>MAX_APP_EFFECTS {
@@ -412,7 +458,8 @@ impl App {
                 }
             }
             if u.quota==0 {
-                if !u.fields.is_empty()||op.create.is_some()||op.writes>0||op.scopes.iter().any(|(_,w)|*w){
+                if !u.fields.is_empty()||op.create.is_some()
+                    ||(u.mode!=ValueUseMode::Exact&&(op.writes>0||op.scopes.iter().any(|(_,w)|*w))){
                     return Err("read-only value use must not write".into());
                 }
             }else{
@@ -431,7 +478,11 @@ impl App {
             if op.args.iter().any(|c|value_kinds.contains(c.as_str()))&&!self.value_uses.contains_key(label){
                 return Err("dynamic input requires explicit value use".into());
             }
-            if op.scopes.iter().any(|(root,w)|*w&&self.collections.get(root).and_then(|c|self.classes.get(&c.class)).is_some_and(|fields|fields.values().any(|t|value_kinds.contains(t.as_str())))){
+            // An exact lookup may edit other properties of the selected
+            // record. Its identity field remains read-only in the host.
+            let lookup_kind=self.value_uses.get(label).filter(|u|u.quota==0&&u.mode==ValueUseMode::Exact)
+                .and_then(|u|self.value_domains.get(&u.domain)).map(|d|d.kind.as_str());
+            if op.scopes.iter().any(|(root,w)|*w&&self.collections.get(root).and_then(|c|self.classes.get(&c.class)).is_some_and(|fields|fields.values().any(|t|value_kinds.contains(t.as_str())&&lookup_kind!=Some(t.as_str())))){
                 return Err("value identity fields cannot be granted ordinary writes".into());
             }
             if op.create.as_ref().and_then(|r|self.collections.get(r)).and_then(|c|self.classes.get(&c.class)).is_some_and(|fields|fields.values().any(|t|value_kinds.contains(t.as_str())))&&!self.value_uses.contains_key(label){
@@ -451,6 +502,17 @@ impl App {
             }
             if op.create.as_ref().is_some_and(|root| !roots.contains(root)) {
                 return Err("create outside operation scope".into());
+            }
+        }
+        if !self.point_operations.is_empty() && (self.interface.is_some()
+            || !self.artifacts.is_empty() || !self.value_domains.is_empty()
+            || !self.value_uses.is_empty()) {
+            return Err("point operations are limited to plain local apps".into());
+        }
+        for name in &self.point_operations {
+            let op = self.operations.get(name).ok_or("unknown point operation")?;
+            if op.scopes.is_empty() {
+                return Err("point operation needs an existing collection scope".into());
             }
         }
         for (name,b) in &self.artifacts{
@@ -594,7 +656,7 @@ impl App {
         args: &[String],
         mut session: Option<&mut SessionBanks>,
         program_override: Option<&compiler::Program>,
-        authority: Option<&mut AuthorityCache>,
+        mut authority: Option<&mut AuthorityCache>,
     ) -> R<String> {
         Self::id(store, &self.fingerprint)
             .map_err(|_| "store is not bound to this app declaration")?;
@@ -617,6 +679,9 @@ impl App {
                     if slice_input.is_some(){return Err("only one slice input is permitted".into());}
                     slice_input=Some(encoding.parse_slice_input(arg)?);
                 }else{
+                    if self.interface_text_reads.contains(operation) && encoding==ValueEncoding::Text {
+                        crate::value_domain::validate_short_text_wire(arg)?;
+                    }
                     key_inputs.push(encoding.parse_input(arg)?);
                 }
                 continue;
@@ -667,7 +732,23 @@ impl App {
             return Err("app operation must return Int".into());
         }
         let revision = store.commits();
-        let value = if let Some(u)=use_values {
+        // This is an automatic execution optimization, not a new language
+        // declaration. Only a pure scalar count can avoid object projection.
+        let scalar=if !self.point_operations.contains(operation)&&op.writes==0&&op.create.is_none()
+            && scopes.iter().all(|s|!s.writable)&&!scopes.is_empty()
+            && self.interface.is_none()&&self.value_domains.is_empty()&&self.artifacts.is_empty()
+            && scalar_count_program(program){
+            run_scalar_count(program,store,revision,vocabulary,&extra,&scopes,4096,authority.as_deref_mut())
+                .map_err(|message|format!("app {operation}: {message}"))?
+        }else{None};
+        let value = if let Some(value)=scalar { value } else if self.point_operations.contains(operation) {
+            let create=op.create.as_ref().map(|root| -> R<CreateGrant>{Ok(CreateGrant{root:Self::id(store,root)?,class:Self::id(store,&self.collections[root].class)?})}).transpose()?;
+            let result = run_typed_point_collection(program, store, revision, vocabulary,
+                &extra, &scopes, create,op.create_limit,16384,4096,op.writes)
+                .map_err(|message|format!("app {operation}: {message}"))?;
+            if result.commit.is_some(){if let Some(banks)=session.as_deref_mut(){banks.clear();}}
+            result.value
+        } else if let Some(u)=use_values {
             let binding=ValueBinding{grant:self.resolve_value_grant(store,u)?,encoding:domain.ok_or("missing value domain")?.encoding,
                 inputs:key_inputs,slice_input,readback:matches!(u.mode,ValueUseMode::Read|ValueUseMode::Query),
                 sequence:u.sequence.as_ref().map(|s|->R<SequenceBinding>{Ok(SequenceBinding{
@@ -677,7 +758,7 @@ impl App {
                 })}).transpose()?,fields:u.fields.iter().map(|f|Self::id(store,f)).collect::<R<_>>()?};
             let create=op.create.as_ref().map(|root| -> R<CreateGrant>{Ok(CreateGrant{root:Self::id(store,root)?,class:Self::id(store,&self.collections[root].class)?})}).transpose()?;
             let result=run_typed_collection_with_values(&program,store,revision,vocabulary,&extra,&scopes,create,op.create_limit,
-                16384,4096,op.writes,None,None,Some(binding)).map_err(|message|format!("app {operation}: {message}"))?;
+                16384,4096,op.writes,None,None,Some(binding),false,true).map_err(|message|format!("app {operation}: {message}"))?;
             if result.commit.is_some(){if let Some(banks)=session.as_deref_mut(){banks.clear();}}
             result.value
         } else if let Some(banks)=session.as_deref_mut() {
@@ -688,7 +769,7 @@ impl App {
             let domain=scopes.iter().map(|s|(s.root,s.class)).collect();
             let memory=if use_cache {Some(banks.get(&domain))} else {None};
             let result=run_typed_collection_impl(&program,store,revision,vocabulary,&extra,&scopes,create,op.create_limit,
-                16384,4096,op.writes,memory,authority)
+                16384,4096,op.writes,memory,authority,true)
                 .map_err(|message|format!("app {operation}: {message}"))?;
             // A graph-writing operation outside the cache-aware code path
             // invalidates every derived cell before another operation can read it.
@@ -701,16 +782,16 @@ impl App {
             };
             run_typed_collection_impl(
                 &program, store, revision, vocabulary, &extra, &scopes, Some(create),op.create_limit,16384,4096,
-                op.writes,None,None,
+                op.writes,None,None,true,
             )
             .map_err(|message| format!("app {operation}: {message}"))?
             .value
         } else {
-            run_typed_collections_references(
-                &program, store, revision, vocabulary, &extra, &scopes, 16384, 4096, op.writes,
+            run_typed_collection_impl(
+                &program, store, revision, vocabulary, &extra, &scopes,None,0,16384,4096,op.writes,None,None,true,
             )
             .map_err(|message| format!("app {operation}: {message}"))?
-            .0
+            .value
         };
         let Val::Int(n) = value else {
             return Err("app Int invariant violated".into());
@@ -769,6 +850,46 @@ pub fn run_cli(declaration: &Path, dir: &Path, operation: &str, args: &[String])
         operation,
         args,
     )
+}
+
+/// Select the declaration already bound to this store and execute once,
+/// under the same store lock. Never run a business operation as a probe.
+pub fn run_current_cli(declarations:&[std::path::PathBuf],dir:&Path,operation:&str,args:&[String],raw_text:bool)->R<String>{
+    if declarations.is_empty()||declarations.len()>16||operation=="init"{
+        return Err("app-current requires 1..16 declarations and an existing application operation".into());
+    }
+    if !dir.join("wal/current.log").is_file(){
+        return Err("app-current requires an existing store".into());
+    }
+    let mut store=Store::open(dir).map_err(|e|e.to_string())?;
+    let mut selected=None;
+    for declaration in declarations{
+        let app=App::parse(&read_bounded(declaration,MAX_DECLARATION)?)?;
+        if App::id(&store,&app.fingerprint).is_ok(){
+            if selected.is_some(){return Err("multiple current declaration matches".into());}
+            selected=Some((declaration,app));
+        }
+    }
+    let (declaration,app)=selected.ok_or("no current declaration match")?;
+    let mut inputs=args.to_vec();
+    // The active declaration already knows which argument positions contain
+    // text. Keep the legacy hex wire path unchanged for existing callers.
+    if raw_text {
+        if let Some(domain)=app.value_uses.get(operation).and_then(|usage|app.value_domains.get(&usage.domain)).filter(|d|d.encoding==ValueEncoding::Text){
+            let op=app.operations.get(operation).ok_or("unknown app operation")?;
+            if inputs.len()!=op.args.len(){return Err("wrong app input count".into());}
+            for (input,kind) in inputs.iter_mut().zip(&op.args){
+                if *kind==domain.kind{
+                    if input.len()>crate::compiler::Bytes::MAX_LEN{return Err("text input exceeds bounded byte limit".into());}
+                    let mut wire=String::with_capacity(5+input.len()*2);
+                    wire.push_str("text:");
+                    for byte in input.bytes(){use std::fmt::Write;write!(&mut wire,"{byte:02x}").map_err(|e|e.to_string())?;}
+                    *input=wire;
+                }
+            }
+        }
+    }
+    app.execute(&mut store,declaration.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or_else(||Path::new(".")),operation,&inputs)
 }
 
 /// One exclusive store session with bounded commands. Source changes discard

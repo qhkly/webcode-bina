@@ -1,0 +1,19 @@
+import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.count(field:Ref,value:Ref)->Int;
+import refs.find(field:Ref,value:Ref)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+fn main()->Int {
+    let id:Ref=refs.input(1);
+    let tech:Ref=refs.input(2);
+    let f:Ref=refs.named("printed-id");
+    if refs.count(f,id)==0 {0} else {
+        let t:Ref=refs.find(f,id);
+        if refs.get(t,"status")!=refs.named("pending") || tech==refs.named("nobody") {2} else {
+            let setTech:Bool=assert(refs.set(t,"assignee",tech),"assignee write failed");
+            let setStatus:Bool=assert(refs.set(t,"status",refs.named("assigned")),"status write failed");
+            1
+        }
+    }
+}

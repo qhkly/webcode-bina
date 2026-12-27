@@ -106,6 +106,29 @@ pub struct WalkStep {
     pub via: Option<(NodeId, NodeId)>,
 }
 
+/// Optional, discardable index of two edges with the same source.
+#[derive(Debug, Clone)]
+struct TaggedIncoming {
+    limit: usize,
+    links: usize,
+    targets: HashMap<u64, BTreeSet<u64>>,
+}
+impl TaggedIncoming {
+    fn insert(&mut self, target:u64, source:u64) -> bool {
+        if self.targets.get(&target).is_some_and(|s|s.contains(&source)){return true;}
+        if self.links>=self.limit{return false;}
+        self.targets.entry(target).or_default().insert(source);
+        self.links+=1;
+        true
+    }
+    fn remove(&mut self,target:u64,source:u64){
+        if let Some(sources)=self.targets.get_mut(&target){
+            if sources.remove(&source){self.links-=1;}
+            if sources.is_empty(){self.targets.remove(&target);}
+        }
+    }
+}
+
 /// `World = (N, B)`.
 #[derive(Debug, Clone, Default)]
 pub struct Graph {
@@ -114,6 +137,8 @@ pub struct Graph {
     inc: HashMap<u64, BTreeSet<u64>>,
     next_id: u64,
     link_count: u64,
+    // Derived indexes only; never serialized or used as a second graph.
+    tagged_incoming: HashMap<u64, TaggedIncoming>,
 }
 
 const EMPTY: &BTreeSet<u64> = &BTreeSet::new();
@@ -126,6 +151,7 @@ impl Graph {
             inc: HashMap::new(),
             next_id: 1,
             link_count: 0,
+            tagged_incoming: HashMap::new(),
         }
     }
 
@@ -159,6 +185,8 @@ impl Graph {
         if !self.nodes.remove(&node.0) {
             return Err(CoreError::NoSuchNode(node));
         }
+        // Node deletion can affect any indexed edge. Rebuild on demand.
+        self.tagged_incoming.clear();
         if let Some(targets) = self.out.remove(&node.0) {
             for t in targets {
                 if let Some(set) = self.inc.get_mut(&t) {
@@ -216,6 +244,13 @@ impl Graph {
         if added {
             self.inc.entry(b.0).or_default().insert(a.0);
             self.link_count += 1;
+            let targets=&self.out[&a.0];
+            self.tagged_incoming.retain(|tag,index|{
+                if *tag==b.0 {
+                    targets.iter().all(|&n|index.insert(n,a.0))
+                }else if targets.contains(tag){index.insert(b.0,a.0)}
+                else{true}
+            });
         }
         Ok(added)
     }
@@ -234,8 +269,47 @@ impl Graph {
                 s.remove(&a.0);
             }
             self.link_count -= 1;
+            let targets=self.out.get(&a.0).unwrap_or(EMPTY);
+            for (&tag,index) in &mut self.tagged_incoming{
+                if tag==b.0 {
+                    for &n in targets {index.remove(n,a.0);}
+                    index.remove(b.0,a.0);
+                }else if targets.contains(&tag){index.remove(b.0,a.0);}
+            }
         }
         Ok(removed)
+    }
+
+    /// Build a bounded, volatile join index for B(source, tag) AND
+    /// B(source, target). No graph edge, identity or persistent format changes.
+    /// An over-budget index is absent, not partially usable.
+    pub fn prepare_incoming_tag(&mut self,tag:NodeId,max_links:usize)->bool{
+        if let Some(existing)=self.tagged_incoming.get(&tag.0){
+            if existing.limit==max_links{return true;}
+            self.tagged_incoming.remove(&tag.0);
+        }
+        if !self.node_exists(tag)||self.tagged_incoming.len()>=4{return false;}
+        let mut index=TaggedIncoming{limit:max_links,links:0,targets:HashMap::new()};
+        for &source in self.inc.get(&tag.0).unwrap_or(EMPTY){
+            for &target in self.out.get(&source).unwrap_or(EMPTY){
+                if !index.insert(target,source){return false;}
+            }
+        }
+        self.tagged_incoming.insert(tag.0,index);
+        true
+    }
+
+    /// Size of the exact intersection, without allocating its result.
+    pub fn incoming_tagged_degree(&self,target:NodeId,tag:NodeId)->Option<usize>{
+        self.tagged_incoming.get(&tag.0).map(|index|index.targets.get(&target.0).map_or(0,BTreeSet::len))
+    }
+
+    /// None means the index is not available. Some(empty) is an exact empty
+    /// intersection. Edge updates keep every available index coherent.
+    pub fn incoming_tagged(&self,target:NodeId,tag:NodeId)->Option<Vec<NodeId>>{
+        self.tagged_incoming.get(&tag.0).map(|index|{
+            index.targets.get(&target.0).unwrap_or(EMPTY).iter().copied().map(NodeId).collect()
+        })
     }
 
     /// `B(a, b)`.
@@ -348,6 +422,44 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tagged_incoming_matches_graph_after_mutations_and_overflow() {
+        let mut g=Graph::new();
+        let [tag, second_tag, a, b, target, other]=std::array::from_fn(|_|g.create_node());
+        g.connect(a,target).unwrap();
+        g.connect(a,tag).unwrap();
+        g.connect(b,target).unwrap();
+        assert!(g.prepare_incoming_tag(tag,16));
+        assert!(g.prepare_incoming_tag(second_tag,16));
+        let verify=|g:&Graph|{
+            for t in [tag,second_tag] {
+                for v in g.nodes() {
+                    let expected=g.incoming(v).into_iter().filter(|&s|g.exists(s,t)).collect::<Vec<_>>();
+                    assert_eq!(g.incoming_tagged(v,t),Some(expected));
+                }
+            }
+        };
+        verify(&g);
+        g.connect(b,tag).unwrap();verify(&g);
+        g.connect(b,other).unwrap();verify(&g);
+        g.connect(a,second_tag).unwrap();verify(&g);
+        g.connect(a,second_tag).unwrap();verify(&g);
+        g.disconnect(a,target).unwrap();verify(&g);
+        g.disconnect(a,tag).unwrap();verify(&g);
+        g.disconnect(a,tag).unwrap();verify(&g);
+        verify(&g.clone());
+        assert!(!g.prepare_incoming_tag(tag,1));
+        assert_eq!(g.incoming_tagged(target,tag),None);
+        assert!(g.prepare_incoming_tag(tag,3));
+        g.connect(b,second_tag).unwrap();
+        assert_eq!(g.incoming_tagged(target,tag),None);
+        assert!(g.prepare_incoming_tag(tag,16));verify(&g);
+        g.remove_node(b).unwrap();
+        assert_eq!(g.incoming_tagged(target,tag),None);
+        assert!(g.prepare_incoming_tag(tag,16));
+        assert!(g.prepare_incoming_tag(second_tag,16));verify(&g);
+    }
 
     #[test]
     fn direction_is_preserved() {

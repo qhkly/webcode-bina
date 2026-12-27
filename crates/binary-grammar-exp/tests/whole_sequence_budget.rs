@@ -1,5 +1,7 @@
+#[path = "support/unique_temp_dir.rs"]
+mod unique_temp_dir;
 use binary_storage::Store;
-use std::{fs, path::{Path, PathBuf}, process::Command, time::{SystemTime, UNIX_EPOCH}};
+use std::{fs, path::{Path, PathBuf}, process::Command};
 
 struct Temp(PathBuf);
 impl Drop for Temp {
@@ -21,9 +23,7 @@ fn wire(text:&str)->String{
 
 #[test]
 fn maximum_sequence_graph_write_bound_and_reused_chunk_effects_are_exact(){
-    let stamp=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let tmp=Temp(std::env::temp_dir().join(format!("bina-sequence-budget-{}-{stamp}",std::process::id())));
-    fs::create_dir(&tmp.0).unwrap();
+    let tmp=Temp(unique_temp_dir::create("bina-sequence-budget"));
     let store=tmp.0.join("store");
     call(&store,&["init"],r#"{"result":"initialized"}"#);
     let before=counts(&store);

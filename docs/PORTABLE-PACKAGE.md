@@ -1,6 +1,8 @@
-# Bina portable CLI package (candidate)
+# Bina SDK (portable candidate)
 
 No system installer is needed. Unpack the archive on the matching OS/CPU.
+Bina SDK is the standalone Bina developer toolkit, including compiler and runtime tooling.
+Existing archive names and installation paths are unchanged.
 The two binaries must stay together in the `bin` directory. From the
 unpacked root, run:
 

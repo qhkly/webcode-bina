@@ -52,7 +52,7 @@ Bina 本身原生支持持久化是我们的目标：类、属性、实例、关
 
 优先完成可用语言和商城验收。[本地商城示例](examples/mall/README.md)用模拟交易检验字节处理、库存和订单持久化。Rust 可长期承担通用编译器、运行时和存储工作；保留已有 Bina 编译器成果，只在确有实际收益时继续迁移。[原生持久化设计](docs/PERSISTENCE.md) · [路线图](ROADMAP.md)
 
-[跨平台便携 CLI 候选包及安装说明](docs/PORTABLE-PACKAGE.md)。
+[Bina SDK（开发工具包）跨平台候选包及安装说明](docs/PORTABLE-PACKAGE.md)。
 
 安装当前稳定 Rust 工具链和系统链接器，然后运行：
 ```sh

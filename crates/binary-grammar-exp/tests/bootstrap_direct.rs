@@ -2,6 +2,11 @@
 mod native_arm64_acceptance;
 #[path = "support/unique_temp_dir.rs"]
 mod unique_temp_dir;
+
+#[test]
+fn concurrent_fixtures_with_identical_timestamps_own_distinct_directories() {
+    unique_temp_dir::concurrent_fixtures_with_identical_timestamps_own_distinct_directories();
+}
 use binary_grammar_exp::{
     compiler::{self, Bytes, Program, Val},
     packages::{PackageLock, PackageStore},

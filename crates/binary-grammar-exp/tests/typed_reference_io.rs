@@ -1,3 +1,5 @@
+#[path = "support/unique_temp_dir.rs"]
+mod unique_temp_dir;
 use binary_core::NodeId;
 use binary_grammar_exp::{
     compiler::{self, Val},
@@ -1619,12 +1621,7 @@ fn property_query_create_update_and_restart() -> Result<(), String> {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    let path = std::env::temp_dir().join(format!(
-        "bina-property-query-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir(&path).map_err(|e| e.to_string())?;
+    let path = unique_temp_dir::try_create("bina-property-query").map_err(|e| e.to_string())?;
     let temp = Temp(path);
     let mut f = fixture_in(Store::open(&temp.0).map_err(|e| e.to_string())?, None);
     let root = durable_root(&mut f.store);

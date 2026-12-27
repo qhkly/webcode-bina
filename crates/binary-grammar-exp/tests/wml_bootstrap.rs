@@ -1,6 +1,8 @@
 //! Isolated experiment. The host executes a small graph-coded functional IR;
 //! the evaluator for that SAME IR is a WML graph program, not a host opcode.
 //! No production execution, writes, network or authorization surface.
+#[path = "support/unique_temp_dir.rs"]
+mod unique_temp_dir;
 use binary_core::NodeId;
 use binary_grammar_exp::{
     grammar::{Resolution, World},
@@ -174,14 +176,7 @@ fn evaluator_itself_can_be_interpreted() {
 #[test]
 fn persistence_reopens_code_and_executes() {
     let c = wml::compile(PROGRAM).unwrap();
-    let dir = std::env::temp_dir().join(format!(
-        "wml-bootstrap-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let dir = unique_temp_dir::create("wml-bootstrap");
     {
         let mut store = Store::open(&dir).unwrap();
         persist::install(&mut store, &c.world).unwrap();

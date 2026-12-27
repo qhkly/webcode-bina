@@ -1,4 +1,6 @@
 #![cfg(all(target_arch = "aarch64", target_os = "macos"))]
+#[path = "support/unique_temp_dir.rs"]
+mod unique_temp_dir;
 use sha2::Digest;
 use binary_grammar_exp::{bootstrap, compiler};
 use std::{
@@ -49,15 +51,7 @@ exit 125
 
 #[test]
 fn standalone_pipeline_rebuilds_two_generations() -> Result<(), String> {
-    let root = std::env::temp_dir().join(format!(
-        "bina-pipeline-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    fs::create_dir(&root).unwrap();
+    let root = unique_temp_dir::create("bina-pipeline");
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -143,15 +137,7 @@ fn standalone_pipeline_rebuilds_two_generations() -> Result<(), String> {
 #[test]
 #[ignore = "standalone self-hosting research: BEMIT17 exceeds the 512 KiB ARM64 unit budget; run explicitly"]
 fn standalone_compiler_and_emitter_rebuild_together() -> Result<(), String> {
-    let root = std::env::temp_dir().join(format!(
-        "bina-pair-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    fs::create_dir(&root).unwrap();
+    let root = unique_temp_dir::create("bina-pair");
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -1229,13 +1215,7 @@ esac
 #[test]
 #[ignore = "standalone self-hosting research: BEMIT17 exceeds the 512 KiB ARM64 unit budget; run explicitly"]
 fn oversized_linked_emitter_runs_with_function_windows() -> Result<(), String> {
-    let root = std::env::temp_dir().join(format!(
-        "bina-large-emitter-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
-    ));
-    fs::create_dir(&root).unwrap();
+    let root = unique_temp_dir::create("bina-large-emitter");
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }

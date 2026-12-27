@@ -1,19 +1,13 @@
 #![cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
 
+#[path = "support/unique_temp_dir.rs"]
+mod unique_temp_dir;
 use binary_grammar_exp::{compiler, packages::PackageLock};
 use std::{fs, path::Path, process::Command};
 
 #[test]
 fn persisted_native_compiler_cli() -> Result<(), String> {
-    let dir = std::env::temp_dir().join(format!(
-        "bina-native-cli-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    fs::create_dir(&dir).unwrap();
+    let dir = unique_temp_dir::create("bina-native-cli");
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {

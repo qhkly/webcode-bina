@@ -1,3 +1,5 @@
+#[path = "support/unique_temp_dir.rs"]
+mod unique_temp_dir;
 use binary_grammar_exp::{
     compiler::{self, Bytes, HostImports, Import, Val},
     host_io::{run_io_file, StreamEffects},
@@ -124,15 +126,7 @@ fn checked_guest_handles_short_io_and_budgets() -> R<()> {
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
-        let p = std::env::temp_dir().join(format!(
-            "bina-io-acceptance-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&p).unwrap();
+        let p = unique_temp_dir::create("bina-io-acceptance");
         Self(p)
     }
 }

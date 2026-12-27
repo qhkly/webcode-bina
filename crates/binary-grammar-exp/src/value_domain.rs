@@ -729,13 +729,16 @@ pub(crate) fn run_value_program(
 }
 
 #[cfg(test)]
+#[path = "../tests/support/unique_temp_dir.rs"]
+mod unique_temp_dir;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::{
         fs,
         path::PathBuf,
         process::{Command, Stdio},
-        time::{SystemTime, UNIX_EPOCH},
     };
     const KEY_A: &str = "9f17e2d4e8a54d3fb23f72eea5b6107c";
     const KEY_B: &str = "9f17e2d4e8a54d3fb23f72eea5b6107d";
@@ -784,14 +787,7 @@ fn main()->Int {
     }
     impl Fixture {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "bina-value-domain-{}-{}",
-                std::process::id(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
+            let path = unique_temp_dir::create("bina-value-domain");
             let mut store = Store::open(&path).unwrap();
             let mut b = store.builder();
             let kind = stage_key_kind(&mut b);

@@ -1,3 +1,5 @@
+#[path = "support/unique_temp_dir.rs"]
+mod unique_temp_dir;
 use binary_grammar_exp::compiler::{check_source, compile_package, load_compiled_package, Bytes, Val};
 use std::{fs, process::Command};
 
@@ -61,9 +63,7 @@ fn loop_scope_types_and_shared_fuel_are_checked() {
 
 #[test]
 fn loop_builds_and_runs_as_standalone_native() {
-    let dir = std::env::temp_dir().join(format!("bina-loop-{}-{}", std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-    fs::create_dir(&dir).unwrap();
+    let dir = unique_temp_dir::create("bina-loop");
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
     let _cleanup = Cleanup(dir.clone());

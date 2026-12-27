@@ -1,7 +1,7 @@
 use std::{
-    fs,
-    io::ErrorKind,
-    path::PathBuf,
+    fs::{self, DirBuilder},
+    io::{self, ErrorKind},
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -10,28 +10,41 @@ use std::{
 // observe the same timestamp. Reserve an exclusive directory for each fixture.
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
+// Included in separate test crates; some fixtures propagate I/O errors.
+#[allow(dead_code)]
 pub(super) fn create(prefix: &str) -> PathBuf {
-    create_at(prefix, SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos())
+    try_create(prefix).unwrap_or_else(|error| panic!("cannot reserve test directory for {prefix}: {error}"))
 }
 
-fn create_at(prefix: &str, stamp: u128) -> PathBuf {
+pub(super) fn try_create(prefix: &str) -> io::Result<PathBuf> {
+    try_create_in(prefix, &std::env::temp_dir(), &DirBuilder::new())
+}
+
+pub(super) fn try_create_in(prefix: &str, parent: &Path, builder: &DirBuilder) -> io::Result<PathBuf> {
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
+    create_at(prefix, stamp, parent, builder)
+}
+
+fn create_at(prefix: &str, stamp: u128, parent: &Path, builder: &DirBuilder) -> io::Result<PathBuf> {
     for _ in 0..64 {
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
+        let path = parent.join(format!(
             "{prefix}-{}-{stamp}-{serial}",
             std::process::id()
         ));
-        match fs::create_dir(&path) {
-            Ok(()) => return path,
+        match builder.create(&path) {
+            Ok(()) => return Ok(path),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-            Err(error) => panic!("cannot reserve test directory {path:?}: {error}"),
+            Err(error) => return Err(error),
         }
     }
-    panic!("cannot reserve test directory for {prefix}: existing paths");
+    Err(io::Error::new(ErrorKind::AlreadyExists, "cannot reserve exclusive test directory"))
 }
 
-#[test]
-fn concurrent_fixtures_with_identical_timestamps_own_distinct_directories() {
+// The regression is called by the two original fixture suites; including
+// this allocator elsewhere does not multiply a concurrency stress test.
+#[allow(dead_code)]
+pub(super) fn concurrent_fixtures_with_identical_timestamps_own_distinct_directories() {
     use std::{collections::HashSet, sync::{Arc, Barrier}, thread};
 
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
@@ -41,7 +54,7 @@ fn concurrent_fixtures_with_identical_timestamps_own_distinct_directories() {
         thread::spawn(move || {
             barrier.wait();
             (0..16).map(|index| {
-                let path = create_at("bina-unique-fixture", stamp);
+                let path = create_at("bina-unique-fixture", stamp, &std::env::temp_dir(), &DirBuilder::new()).unwrap();
                 let marker = format!("{worker}-{index}");
                 fs::write(path.join("owner"), &marker).unwrap();
                 (path, marker)

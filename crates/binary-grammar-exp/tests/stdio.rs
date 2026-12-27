@@ -1,3 +1,5 @@
+#[path = "support/unique_temp_dir.rs"]
+mod unique_temp_dir;
 use binary_grammar_exp::{compiler::{self, Val},host_io::{run_stdio,StreamEffects},compiler::HostImports};
 use std::{fs,io::{self,Cursor,Read,Write},path::PathBuf,process::{Command,Output,Stdio}};
 
@@ -9,8 +11,7 @@ fn checked(source:&str)->compiler::Program {
 struct Temp(PathBuf);
 impl Temp{
     fn new()->Self{
-        let p=std::env::temp_dir().join(format!("bina-stdio-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        fs::create_dir(&p).unwrap();Self(p)
+        let p = unique_temp_dir::create("bina-stdio");Self(p)
     }
 }
 impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}

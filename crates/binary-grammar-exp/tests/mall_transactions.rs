@@ -1,3 +1,5 @@
+#[path = "support/unique_temp_dir.rs"]
+mod unique_temp_dir;
 use binary_core::NodeId;
 use binary_storage::Store;
 use std::{
@@ -5,7 +7,6 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
-    time::{SystemTime, UNIX_EPOCH},
 };
 struct Fixture {
     root: PathBuf,
@@ -15,15 +16,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "bina-mall-txn-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .subsec_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = unique_temp_dir::create("bina-mall-txn");
         let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/order-system");
         for name in [
             "mall.bapp",

@@ -1,5 +1,7 @@
 //! Acceptance of the byte-value bootstrap boundary across actual graph,
 //! interpreter, serialized IR and standalone executable.
+#[path = "support/unique_temp_dir.rs"]
+mod unique_temp_dir;
 use binary_grammar_exp::compiler::{
     check_source, compile_package, load_compiled_package, Bytes, Val,
 };
@@ -44,15 +46,7 @@ fn byte_values_survive_graph_and_compiled_execution() {
 
 #[test]
 fn saved_binary_graph_runs_after_source_removal() {
-    let d = std::env::temp_dir().join(format!(
-        "bina-bootstrap-bytes-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    fs::create_dir(&d).unwrap();
+    let d = unique_temp_dir::create("bina-bootstrap-bytes");
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -133,15 +127,7 @@ fn byte_construction_checks_types_values_and_capacity() {
 
 #[test]
 fn constructed_bytes_run_in_standalone_native_program() {
-    let d = std::env::temp_dir().join(format!(
-        "bina-byte-construct-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    fs::create_dir(&d).unwrap();
+    let d = unique_temp_dir::create("bina-byte-construct");
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {

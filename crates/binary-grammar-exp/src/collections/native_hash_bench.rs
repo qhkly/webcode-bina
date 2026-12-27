@@ -1,5 +1,7 @@
+#[path = "../../tests/support/unique_temp_dir.rs"]
+mod unique_temp_dir;
 use super::*;
-use std::{fs,process::Command,time::{Duration,Instant,SystemTime,UNIX_EPOCH},path::PathBuf};
+use std::{fs,process::Command,time::{Duration,Instant},path::PathBuf};
 #[path="native_hash_primitives.rs"]
 mod primitive;
 const COMMON:&str=r#"
@@ -132,8 +134,7 @@ fn run_native_hash_benchmark(variants:&[&str],sizes:&[i64]) {
     let original=compiler::check_source("import array.new(n:Int,v:Int)->Ref; fn main()->Int{let a:Ref=array.new(1,0);0}").unwrap();
     assert!(original.emit_rust().contains("unresolved package imports"));
     assert!(original.emit_native_unit(&"a".repeat(64)).unwrap_err().contains("Int and Bool only"));
-    let path=std::env::temp_dir().join(format!("bina-native-hash-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
-    fs::create_dir(&path).unwrap();let temp=Temp(path);
+    let path = unique_temp_dir::create("bina-native-hash");let temp=Temp(path);
     let mut programs=Vec::new();
     let mut generated=String::from("mod primitive {\n");
     generated.push_str(include_str!("native_hash_primitives.rs"));generated.push_str("\n}\n");

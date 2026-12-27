@@ -1,4 +1,6 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "support/unique_temp_dir.rs"]
+mod unique_temp_dir;
 use std::{
     fs,
     io::{Read, Write},
@@ -9,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 struct Fixture {
     root: PathBuf,
@@ -20,15 +22,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let root = PathBuf::from(format!(
-            "/tmp/bds-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .subsec_nanos()
-        ));
-        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700);
+        let root = unique_temp_dir::try_create_in("bds", Path::new("/tmp"), &builder).unwrap();
         let app =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/order-system/mall.bapp");
         Self {

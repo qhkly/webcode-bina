@@ -79,5 +79,8 @@ Local verified evidence:
   stack. Existing dynamic-name application CLI passed 72/72.
 - Candidate Bina binary SHA-256:
   e491c21be82493d76b2602428293086e808d272f1b1d3af0c16e3a82fffd0637.
-  Broader targeted Rust regression is pending the shared-machine resource
-  gate; this is not a claim of full release readiness.
+  The targeted old-behavior Rust regression also passed 112 tests, with one
+  existing ignored subprocess helper (app/concurrency 2, app evolution 36,
+  standalone relation 2, graph effects 2, local data service 17, mall
+  transactions 14, reference IO 6, typed reference IO 33). No failure.
+  Cross-platform release/CI remains a separate gate.

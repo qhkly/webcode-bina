@@ -827,6 +827,28 @@ pub fn run_cli(declaration: &Path, dir: &Path, operation: &str, args: &[String])
     )
 }
 
+/// Select the declaration already bound to this store and execute once,
+/// under the same store lock. Never run a business operation as a probe.
+pub fn run_current_cli(declarations:&[std::path::PathBuf],dir:&Path,operation:&str,args:&[String])->R<String>{
+    if declarations.is_empty()||declarations.len()>16||operation=="init"{
+        return Err("app-current requires 1..16 declarations and an existing application operation".into());
+    }
+    if !dir.join("wal/current.log").is_file(){
+        return Err("app-current requires an existing store".into());
+    }
+    let mut store=Store::open(dir).map_err(|e|e.to_string())?;
+    let mut selected=None;
+    for declaration in declarations{
+        let app=App::parse(&read_bounded(declaration,MAX_DECLARATION)?)?;
+        if App::id(&store,&app.fingerprint).is_ok(){
+            if selected.is_some(){return Err("multiple current declaration matches".into());}
+            selected=Some((declaration,app));
+        }
+    }
+    let (declaration,app)=selected.ok_or("no current declaration match")?;
+    app.execute(&mut store,declaration.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or_else(||Path::new(".")),operation,args)
+}
+
 /// One exclusive store session with bounded commands. Source changes discard
 /// derived memory before any new operation; persistent graph is authoritative.
 pub fn run_session(declaration:&Path,dir:&Path,input:impl std::io::Read,output:impl std::io::Write)->R<()>{

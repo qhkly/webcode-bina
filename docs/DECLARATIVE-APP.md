@@ -237,6 +237,15 @@ tests: 49 passed (one explicit child-process helper ignored); storage tests:
 15 passed. No failures. This is not full cross-platform validation or a release.
 See [the three-version comparison](RELATION-EVOLUTION-COMPARISON.md).
 
+### Dispatch against the persisted declaration
+
+`bina app-current STORE OPERATION OLD.bapp NEW.bapp -- INPUTS...` accepts
+an explicit list of 1–16 candidate declarations. The runtime chooses the
+one already bound to the existing store and executes the operation once
+under the same exclusive store lock. No probing business query, automatic
+upgrade, or new store creation is performed. Missing or multiple matches
+fail closed. Initialization and evolution remain explicit.
+
 ### Experimental point operations
 
 For a plain local operation that only reads/writes the supplied objects,

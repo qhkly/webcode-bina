@@ -8,15 +8,6 @@ shift 2
 case "$command" in
     init) exec "$bina" app "$here/v1.bapp" "$store" init "$@" ;;
     upgrade) exec "$bina" app-evolve "$here/v1.bapp" "$here/v2.bapp" "$store" --shared-defaults ;;
-    priority|count-priority) app=$here/v2.bapp ;;
-    *)
-        # Probe the persisted declaration, not a separate version marker.
-        if "$bina" app "$here/v2.bapp" "$store" count pending >/dev/null 2>&1; then
-            app=$here/v2.bapp
-        else
-            app=$here/v1.bapp
-        fi
-        ;;
 esac
 case "$command" in
     register|assign|close|status|priority)
@@ -26,4 +17,4 @@ case "$command" in
         set -- "$id" "$@"
         ;;
 esac
-exec "$bina" app "$app" "$store" "$command" "$@"
+exec "$bina" app-current "$store" "$command" "$here/v1.bapp" "$here/v2.bapp" -- "$@"

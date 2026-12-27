@@ -1380,3 +1380,26 @@ fn evolution_can_name_an_existing_admissible_input_identity() {
     f.expect(&["app","allow.bapp","store","borrow","projector","alice"],r#"{"result":"borrowed"}"#);
     f.expect(&["app","allow.bapp","store","held","projector","alice"],r#"{"held":1}"#);
 }
+
+#[test]
+fn current_declaration_dispatch_is_exact_and_never_probes_business_operations(){
+    let f=Fixture::new();
+    let before=fs::read(f.wal()).unwrap();
+    f.expect(&["app-current","store","held","new.bapp","old.bapp","--","camera","alice"],r#"{"held":1}"#);
+    assert_eq!(fs::read(f.wal()).unwrap(),before);
+    for args in [
+        vec!["app-current","store","held","new.bapp","--","camera","alice"],
+        vec!["app-current","store","held","old.bapp","old.bapp","--","camera","alice"],
+        vec!["app-current","store","inspect-condition","new.bapp","old.bapp","--","camera","normal"],
+        vec!["app-current","store","init","old.bapp","--"],
+    ]{
+        assert!(!f.run(&args).status.success());
+        assert_eq!(fs::read(f.wal()).unwrap(),before);
+    }
+    assert!(!f.run(&["app-current","absent-store","held","old.bapp","--","camera","alice"]).status.success());
+    assert!(!f.0.join("absent-store").exists());
+    f.expect(&["app-evolve","old.bapp","new.bapp","store"],r#"{"result":"evolved"}"#);
+    f.expect(&["app-current","store","inspect-condition","old.bapp","new.bapp","--","camera","normal"],r#"{"matches":1}"#);
+    f.expect(&["app-current","store","borrow","old.bapp","new.bapp","--","projector","bob"],r#"{"result":"borrowed"}"#);
+    f.expect(&["app-current","store","held","new.bapp","old.bapp","--","projector","bob"],r#"{"held":1}"#);
+}

@@ -18,7 +18,7 @@ fn plain_local(app: &App) -> bool {
 
 fn output_compatible(old: &Output, new: &Output) -> bool {
     match (old, new) {
-        (Output::Int(a), Output::Int(b)) | (Output::Text(a), Output::Text(b)) => a == b,
+        (Output::Int(a), Output::Int(b)) | (Output::Text(a), Output::Text(b)) | (Output::Record(a), Output::Record(b)) => a == b,
         (Output::Enum(a), Output::Enum(b)) => {
             a.iter().all(|(code, label)| b.get(code) == Some(label))
         }

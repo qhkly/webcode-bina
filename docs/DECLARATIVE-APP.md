@@ -353,3 +353,24 @@ operations cannot use full-collection counts. Legacy implicit input ordinals
 continue through the ordinary projection. Internally this is a scalar
 execution optimization, not a new language feature or a wider handle limit.
 See [10,000-member count evidence](SCALAR-RELATION-COUNT-PILOT.md).
+
+### Relation-derived record results (local application)
+
+An operation can declare `record=result` instead of an integer, enum, or text result.
+Its program returns Bool and invokes `result.record` exactly once with alternating
+UTF-8 key and scalar value (Int, Bool, or UTF-8 Bytes) arguments. Example:
+
+```
+import result.record(k:Bytes,v:Bytes,k2:Bytes,v2:Int)->Bool;
+fn main()->Bool {result.record("name","设备甲","count",1)}
+```
+
+The CLI returns `{"result":{"name":"设备甲","count":1}}`. This is an ephemeral
+projection of values read or computed by the program within one invocation,
+not a stored object, identity, new relation, or change to the graph format.
+Fields are chosen explicitly by the caller's program. Existing relationship
+authority still governs all reads. A record permits at most 32 unique nonempty
+UTF-8 keys (256 bytes each); text uses the existing bounded Bytes type.
+Invalid values, duplicate keys, absent or repeated record construction, or false
+return fail before commit. Old result contracts are unchanged. Record outputs
+are local app contracts, not yet published interface contracts.

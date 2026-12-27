@@ -111,12 +111,13 @@ pub(crate) struct Constructor {
 
 /// An explicit application result contract, checked before graph/session commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ResultContract { Legacy, Utf8Text }
+pub(crate) enum ResultContract { Legacy, Utf8Text, Record }
 
 /// Only a successful invocation returns new, committed object identities.
 #[derive(Debug)]
 pub struct ReferenceRun {
     pub value: Val,
+    pub(crate) record: Option<Vec<(String,Val)>>,
     pub commit: Option<CommitInfo>,
     /// Index 0 is handle 1; handles are local to this invocation.
     pub handles: Vec<NodeId>,
@@ -252,6 +253,8 @@ struct ReferenceEffects<'a,'m> {
     scratch: Option<Box<[i64]>>,
     memory: Option<MemoryTxn<'m>>,
     original_handle_count: usize,
+    result_contract: ResultContract,
+    record: Option<Vec<(String,Val)>>,
 }
 
 impl ReferenceEffects<'_,'_> {
@@ -574,6 +577,13 @@ impl HostImports for ReferenceEffects<'_,'_> {
     }
 
     fn supports(&self, import: &Import) -> bool {
+        if import.alias=="result" {
+            return self.result_contract==ResultContract::Record && import.name=="record"
+                && import.returns==Ty::Bool && !import.parameters.is_empty()
+                && import.parameters.len()<=64 && import.parameters.len()%2==0
+                && import.parameters.chunks_exact(2).all(|p|p[0]==Ty::Bytes
+                    && matches!(p[1],Ty::Int|Ty::Bool|Ty::Bytes));
+        }
         if import.alias=="keys" {return self.values.as_ref().is_some_and(|v|v.supports(import));}
         if import.alias == "cache" {
             return self.memory.is_some() && matches!((import.name.as_str(), import.parameters.as_slice(), import.returns),
@@ -628,6 +638,24 @@ impl HostImports for ReferenceEffects<'_,'_> {
             return Err("ungranted reference capability".into());
         }
         self.calls = self.calls.checked_sub(1).ok_or("reference call budget")?;
+        if import.alias=="result" {
+            if self.record.is_some(){return Err("record already returned".into());}
+            let mut result=Vec::new();
+            let mut seen=BTreeSet::new();
+            for pair in args.chunks_exact(2){
+                let Val::Bytes(key)=&pair[0] else{return Err("record key requires Bytes".into());};
+                let key=std::str::from_utf8(key.as_slice()).map_err(|_|"record key must be valid UTF-8")?;
+                if key.is_empty()||key.len()>256||!seen.insert(key){return Err("invalid or duplicate record key".into());}
+                match &pair[1] {
+                    Val::Bytes(value)=>{std::str::from_utf8(value.as_slice()).map_err(|_|"record text must be valid UTF-8")?;},
+                    Val::Int(_)|Val::Bool(_)=>{},
+                    _=>return Err("unsupported record value".into()),
+                }
+                result.push((key.to_owned(),pair[1].clone()));
+            }
+            self.record=Some(result);
+            return Ok(Val::Bool(true));
+        }
         if import.alias=="refs" && matches!(import.name.as_str(),"related"|"link"|"unlink"){
             let [Val::Ref(owner),Val::Ref(predicate),Val::Ref(target)]=args else{return Err("invalid standalone relation arguments".into());};
             let relation=self.relations.get_mut(&(*owner,*predicate,*target)).ok_or("ungranted or wrong-type standalone relation")?;
@@ -1156,11 +1184,14 @@ pub(crate) fn run_prepared_with_values(
         scratch: None,
         memory: session.map(MemoryTxn::new),
         original_handle_count: handles.len(),
+        result_contract,record:None,
     };
     let value = program.run_with_host(&mut effects)?;
     if result_contract==ResultContract::Utf8Text {
         let Val::Bytes(bytes)=&value else{return Err("text output requires Bytes".into());};
         std::str::from_utf8(bytes.as_slice()).map_err(|_|"text output must be valid UTF-8")?;
+    }else if result_contract==ResultContract::Record {
+        if value!=Val::Bool(true)||effects.record.is_none(){return Err("record operation requires one complete successful result".into());}
     }else if effects.values.is_some()&&!matches!(value,Val::Int(_)|Val::Bool(_)){
         return Err("value-bound invocation cannot return reference or Bytes".into());
     }
@@ -1214,6 +1245,7 @@ pub(crate) fn run_prepared_with_values(
     if let Some(memory)=effects.memory.take(){memory.commit();}
     Ok(ReferenceRun {
         value,
+        record:effects.record,
         commit,
         handles: effects.handles,
     })

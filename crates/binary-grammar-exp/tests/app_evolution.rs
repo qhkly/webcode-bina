@@ -2186,3 +2186,37 @@ fn main()->Bytes {let updated:Bool=assert(refs.set(refs.input(1),"held-by",refs.
     f.expect(&["app","text-new.bapp","text-write-store","write-text","camera","bob"],r#"{"value":"updated"}"#);
     f.expect(&["app","text-new.bapp","text-write-store","held","camera","bob"],r#"{"held":1}"#);
 }
+
+#[test]
+fn app_record_return_is_typed_and_atomic() {
+    let f=Fixture::new();
+    let app=OLD.to_owned()+r#"op missing-record missing-record.bina Device,Borrower - equipment:w - 1 record=value
+op duplicate-record duplicate-record.bina Device,Borrower - equipment:w - 1 record=value
+op double-record double-record.bina Device,Borrower - equipment:w - 1 record=value
+op false-record false-record.bina Device,Borrower - equipment:w - 1 record=value
+op record record.bina Device,Borrower - equipment:w - 1 record=value
+op invalid-record invalid-record.bina Device,Borrower - equipment:w - 1 record=value
+"#;
+    let program=r#"import refs.input(index:Int)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+import result.record(k:Bytes,v:Bytes,k2:Bytes,v2:Int,k3:Bytes,v3:Bool)->Bool;
+fn main()->Bool {let changed:Bool=assert(refs.set(refs.input(1),"held-by",refs.input(2)),"write failed");result.record("name","完整中文文本","count",42,"ok",true)}"#;
+    fs::write(f.0.join("record.bapp"),&app).unwrap();
+    fs::write(f.0.join("record.bina"),program).unwrap();
+    fs::write(f.0.join("invalid-record.bina"),program.replace("\"完整中文文本\"","bytes(0xff)")).unwrap();
+    fs::write(f.0.join("duplicate-record.bina"),program.replace("\"count\"","\"name\"")).unwrap();
+    let start=program.find("result.record(").unwrap();
+    let call=&program[start..program.len()-1];
+    fs::write(f.0.join("double-record.bina"),format!("{}let sent:Bool={};{}}}",&program[..start],call,call)).unwrap();
+    fs::write(f.0.join("missing-record.bina"),format!("{}true}}",&program[..start])).unwrap();
+    fs::write(f.0.join("false-record.bina"),format!("{}let sent:Bool={};false}}",&program[..start],call)).unwrap();
+    f.expect(&["app","record.bapp","record-store","init"],r#"{"result":"initialized"}"#);
+    f.expect(&["app","record.bapp","record-store","record","camera","alice"],r#"{"value":{"name":"完整中文文本","count":42,"ok":true}}"#);
+    let before=fs::read(f.0.join("record-store/wal/current.log")).unwrap();
+    for op in ["invalid-record","duplicate-record","double-record","missing-record","false-record"] {
+        f.reject(&["app","record.bapp","record-store",op,"camera","bob"]);
+        assert_eq!(fs::read(f.0.join("record-store/wal/current.log")).unwrap(),before);
+    }
+    assert_eq!(fs::read(f.0.join("record-store/wal/current.log")).unwrap(),before);
+    f.expect(&["app","record.bapp","record-store","held","camera","alice"],r#"{"held":1}"#);
+}

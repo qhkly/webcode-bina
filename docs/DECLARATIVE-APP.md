@@ -256,6 +256,9 @@ one already bound to the existing store and executes the operation once
 under the same exclusive store lock. No probing business query, automatic
 upgrade, or new store creation is performed. Missing or multiple matches
 fail closed. Initialization and evolution remain explicit.
+Add `--raw-text` before the declaration list to pass ordinary text arguments
+directly. The active declaration identifies their type; legacy hex-wire calls
+remain unchanged and a literal `text:` prefix is not interpreted as wire input.
 
 ### Experimental point operations
 

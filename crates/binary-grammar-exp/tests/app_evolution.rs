@@ -1467,4 +1467,10 @@ fn exact_dynamic_identity_apps_evolve_with_existing_graph_and_constructor(){
     assert_eq!(after.1.len(),3);
     assert!(prior.0.iter().all(|n|after.0.contains(n)));
     assert!(prior.1.iter().all(|n|after.1.contains(n)));
+    // Raw CLI input is decoded by its declared type; the old wire path
+    // retains the exact same identity and a literal "text:" is not magic.
+    f.expect(&["app-current","text-store","status","--raw-text","v1.bapp","v2.bapp","--","TICKET-9742"],r#"{"result":"assigned"}"#);
+    f.expect(&["app-current","text-store","register","--raw-text","v2.bapp","--","text:41"],r#"{"result":"registered"}"#);
+    f.expect(&["app","v2.bapp","text-store","status","text:746578743a3431"],r#"{"result":"pending"}"#);
+    f.expect(&["app-current","text-store","status","--raw-text","v2.bapp","--","A"],r#"{"result":"missing"}"#);
 }

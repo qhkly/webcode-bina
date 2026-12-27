@@ -834,7 +834,7 @@ pub fn run_cli(declaration: &Path, dir: &Path, operation: &str, args: &[String])
 
 /// Select the declaration already bound to this store and execute once,
 /// under the same store lock. Never run a business operation as a probe.
-pub fn run_current_cli(declarations:&[std::path::PathBuf],dir:&Path,operation:&str,args:&[String])->R<String>{
+pub fn run_current_cli(declarations:&[std::path::PathBuf],dir:&Path,operation:&str,args:&[String],raw_text:bool)->R<String>{
     if declarations.is_empty()||declarations.len()>16||operation=="init"{
         return Err("app-current requires 1..16 declarations and an existing application operation".into());
     }
@@ -851,7 +851,25 @@ pub fn run_current_cli(declarations:&[std::path::PathBuf],dir:&Path,operation:&s
         }
     }
     let (declaration,app)=selected.ok_or("no current declaration match")?;
-    app.execute(&mut store,declaration.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or_else(||Path::new(".")),operation,args)
+    let mut inputs=args.to_vec();
+    // The active declaration already knows which argument positions contain
+    // text. Keep the legacy hex wire path unchanged for existing callers.
+    if raw_text {
+        if let Some(domain)=app.value_uses.get(operation).and_then(|usage|app.value_domains.get(&usage.domain)).filter(|d|d.encoding==ValueEncoding::Text15){
+            let op=app.operations.get(operation).ok_or("unknown app operation")?;
+            if inputs.len()!=op.args.len(){return Err("wrong app input count".into());}
+            for (input,kind) in inputs.iter_mut().zip(&op.args){
+                if *kind==domain.kind{
+                    if input.len()>256{return Err("text input exceeds bounded byte limit".into());}
+                    let mut wire=String::with_capacity(5+input.len()*2);
+                    wire.push_str("text:");
+                    for byte in input.bytes(){use std::fmt::Write;write!(&mut wire,"{byte:02x}").map_err(|e|e.to_string())?;}
+                    *input=wire;
+                }
+            }
+        }
+    }
+    app.execute(&mut store,declaration.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or_else(||Path::new(".")),operation,&inputs)
 }
 
 /// One exclusive store session with bounded commands. Source changes discard

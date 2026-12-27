@@ -123,11 +123,12 @@ fn cli() -> R<()> {
     }
     if a[0] == "app-current" {
         let [_,dir,operation,tail @ ..]=a.as_slice() else {
-            return Err("usage: bina app-current <store-dir> <operation> <declaration.bapp>... -- [inputs]".into());
+            return Err("usage: bina app-current <store-dir> <operation> [--raw-text] <declaration.bapp>... -- [inputs]".into());
         };
         let split=tail.iter().position(|s|s=="--").ok_or("app-current requires -- before inputs")?;
-        let declarations=tail[..split].iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
-        println!("{}",binary_grammar_exp::app::run_current_cli(&declarations,Path::new(dir),operation,&tail[split+1..])?);
+        let raw_text=tail.first().is_some_and(|arg|arg=="--raw-text");
+        let declarations=tail[usize::from(raw_text)..split].iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
+        println!("{}",binary_grammar_exp::app::run_current_cli(&declarations,Path::new(dir),operation,&tail[split+1..],raw_text)?);
         return Ok(());
     }
     if a[0] == "app" {

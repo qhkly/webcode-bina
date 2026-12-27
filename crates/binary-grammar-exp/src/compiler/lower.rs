@@ -213,6 +213,74 @@ impl<'a> Lower<'a> {
         }
         Ok(Function { params, body: body.expr })
     }
+    fn let_prefix(&mut self, n: NodeId, depth: usize) -> R<(NodeId, TypedExpr)> {
+        let id = self.get(n, "binding")?;
+        let ty = match self.label(self.get(id, "type")?)?.as_str() {
+            "IntType" => Ty::Int,
+            "BoolType" => Ty::Bool,
+            "BytesType" => Ty::Bytes,
+            "RefType" => Ty::Ref,
+            _ => return Err("unknown binding type".into()),
+        };
+        let init = self.sub(n, "init", depth)?;
+        if !self.type_rule(0, &[init.ty()], &[ty], || init.ty() == ty)? {
+            self.error_nodes.push(self.get(n, "init")?);
+            return Err("type error: variable initializer".into());
+        }
+        if self.bindings.contains_key(&id) {
+            return Err("duplicate active binding identity".into());
+        }
+        self.bindings.insert(id, ty);
+        Ok((id, init))
+    }
+    // Walk a sequential lexical chain without allocating one native stack
+    // frame for each statement. Retain the same graph depth, node budget,
+    // active-path cycle checks, scope lifetime and Located wrappers.
+    fn let_chain(&mut self, root: NodeId, mut depth: usize) -> R<TypedExpr> {
+        let mut active = Vec::new();
+        let mut bound = Vec::new();
+        let mut frames = Vec::new();
+        let result = (|| -> R<TypedExpr> {
+            let mut n = root;
+            let mut body = loop {
+                let (id, init) = self.let_prefix(n, depth)?;
+                bound.push(id);
+                frames.push((n, id, init));
+                let next = self.get(n, "body")?;
+                if !matches!(self.get(next, "op").and_then(|op| self.label(op)).as_deref(), Ok("let")) {
+                    break self.lower(next, depth + 1)?;
+                }
+                depth += 1;
+                if self.budget == 0 || depth >= 128 {
+                    return Err("graph compilation budget".into());
+                }
+                self.budget -= 1;
+                if !self.active.insert(next) {
+                    return Err("cycle in expression".into());
+                }
+                active.push(next);
+                n = next;
+            };
+            while let Some((n, id, init)) = frames.pop() {
+                self.bindings.remove(&id);
+                bound.pop();
+                let actual = [body.ty()];
+                body = self.typed(Expr::Let(id, Box::new(init.expr), Box::new(body.expr)), 24, &actual, &[])?;
+                if n != root {
+                    body = TypedExpr { expr: Expr::Located(n, Box::new(body.expr)), ty: body.ty };
+                    self.active.remove(&n);
+                    active.pop();
+                }
+            }
+            Ok(body)
+        })();
+        for id in bound.into_iter().rev() { self.bindings.remove(&id); }
+        for n in active.into_iter().rev() {
+            self.active.remove(&n);
+            if result.is_err() { self.error_nodes.push(n); }
+        }
+        result
+    }
     fn inner(&mut self, n: NodeId, depth: usize) -> R<TypedExpr> {
         let op = self.label(self.get(n, "op")?)?;
         match op.as_str() {
@@ -262,30 +330,7 @@ impl<'a> Lower<'a> {
                     .ok_or("reference outside lexical scope")?;
                 self.typed(Expr::Ref(id, ty), 23, &[], &[ty])
             }
-            "let" => {
-                let id = self.get(n, "binding")?;
-                let ty = match self.label(self.get(id, "type")?)?.as_str() {
-                    "IntType" => Ty::Int,
-                    "BoolType" => Ty::Bool,
-                    "BytesType" => Ty::Bytes,
-                    "RefType" => Ty::Ref,
-                    _ => return Err("unknown binding type".into()),
-                };
-                let init = self.sub(n, "init", depth)?;
-                if !self.type_rule(0, &[init.ty()], &[ty], || init.ty() == ty)? {
-                    self.error_nodes.push(self.get(n, "init")?);
-                    return Err("type error: variable initializer".into());
-                }
-                if self.bindings.contains_key(&id) {
-                    return Err("duplicate active binding identity".into());
-                }
-                self.bindings.insert(id, ty);
-                let body = self.sub(n, "body", depth);
-                self.bindings.remove(&id);
-                let body = body?;
-                let actual = [body.ty()];
-                self.typed(Expr::Let(id, Box::new(init.expr), Box::new(body.expr)), 24, &actual, &[])
-            }
+            "let" => self.let_chain(n, depth),
             "while" => {
                 let id = self.get(n, "binding")?;
                 let ty = match self.label(self.get(id, "type")?)?.as_str() {

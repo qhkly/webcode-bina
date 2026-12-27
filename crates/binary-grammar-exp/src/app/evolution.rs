@@ -74,8 +74,9 @@ fn plan(old: &App, new: &App, shared_defaults:bool) -> R<Vec<Addition>> {
         && new.collections.len() == old.collections.len()
         && new.relations.len() == old.relations.len()
         && new.point_operations == old.point_operations
+        && new.operations == old.operations
     {
-        return Err("no additive schema changes".into());
+        return Err("no additive schema or compatible operation changes".into());
     }
     if new.classes.values().any(|fields| fields.len() > 32) {
         return Err("class field budget".into());

@@ -46,7 +46,7 @@ struct Collection {
     class: String,
     members: Vec<String>,
 }
-#[derive(Debug)]
+#[derive(Debug,PartialEq,Eq)]
 struct Operation {
     source: String,
     args: Vec<String>,
@@ -57,7 +57,7 @@ struct Operation {
     writes: usize,
     output: Output,
 }
-#[derive(Debug)]
+#[derive(Debug,PartialEq,Eq)]
 enum Output {
     Int(String),
     Enum(BTreeMap<i64, String>),

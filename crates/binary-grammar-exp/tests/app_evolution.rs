@@ -2220,3 +2220,26 @@ fn main()->Bool {let changed:Bool=assert(refs.set(refs.input(1),"held-by",refs.i
     assert_eq!(fs::read(f.0.join("record-store/wal/current.log")).unwrap(),before);
     f.expect(&["app","record.bapp","record-store","held","camera","alice"],r#"{"held":1}"#);
 }
+
+#[test]
+fn compatible_operation_only_upgrade_preserves_existing_graph_and_grants() {
+    let f=Fixture::new();
+    let next=OLD.to_owned()+"op held-again held.bina Device,Borrower - borrowers:r,equipment:r - 0 held\n";
+    fs::write(f.0.join("ops-next.bapp"),&next).unwrap();
+    fs::write(f.0.join("ops-invalid.bapp"),next.replace("borrowers:r,equipment:r - 0 held","borrowers:r,equipment:w - 0 held")).unwrap();
+    f.expect(&["app","old.bapp","ops-store","init"],r#"{"result":"initialized"}"#);
+    f.expect(&["app","old.bapp","ops-store","borrow","camera","alice"],r#"{"result":"borrowed"}"#);
+    let path=f.0.join("ops-store");
+    let before=fs::read(path.join("wal/current.log")).unwrap();
+    let ids={let s=Store::open(&path).unwrap();["camera","alice","equipment","held-by"].map(|name|s.symbols().resolve(name).unwrap())};
+    f.reject(&["app-evolve","old.bapp","ops-invalid.bapp","ops-store"]);
+    assert_eq!(fs::read(path.join("wal/current.log")).unwrap(),before);
+    f.expect(&["app-evolve","old.bapp","ops-next.bapp","ops-store"],r#"{"result":"evolved"}"#);
+    assert!(fs::read(path.join("wal/current.log")).unwrap().starts_with(&before));
+    let s=Store::open(&path).unwrap();
+    assert_eq!(["camera","alice","equipment","held-by"].map(|name|s.symbols().resolve(name).unwrap()),ids);
+    drop(s);
+    f.expect(&["app","ops-next.bapp","ops-store","held","camera","alice"],r#"{"held":1}"#);
+    f.expect(&["app","ops-next.bapp","ops-store","held-again","camera","alice"],r#"{"held":1}"#);
+    f.expect(&["app-evolve","old.bapp","ops-next.bapp","ops-store"],r#"{"result":"already-evolved"}"#);
+}

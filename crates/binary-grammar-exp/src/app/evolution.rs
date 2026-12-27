@@ -41,6 +41,9 @@ fn plan(old: &App, new: &App, shared_defaults:bool) -> R<Vec<Addition>> {
     if old.operations.keys().any(|name|old.value_uses.get(name)!=new.value_uses.get(name)){
         return Err("existing operation value binding changed".into());
     }
+    if old.relations.iter().any(|(name,types)|new.relations.get(name)!=Some(types)){
+        return Err("existing standalone relation removed or changed type".into());
+    }
     let mut additions = Vec::new();
     for (class, fields) in &old.classes {
         let next = new.classes.get(class).ok_or("existing class removed")?;
@@ -69,6 +72,7 @@ fn plan(old: &App, new: &App, shared_defaults:bool) -> R<Vec<Addition>> {
         && new.classes.len() == old.classes.len()
         && new.objects.len() == old.objects.len()
         && new.collections.len() == old.collections.len()
+        && new.relations.len() == old.relations.len()
         && new.point_operations == old.point_operations
     {
         return Err("no additive schema changes".into());
@@ -354,6 +358,7 @@ pub fn evolve_cli_with_defaults(old_path: &Path, new_path: &Path, dir: &Path,sha
                 .flat_map(|(_, fields)| fields.keys()),
         )
         .chain(additions.iter().map(|(_, field, _, _)| field))
+        .chain(new.relations.keys().filter(|r|!old.relations.contains_key(*r)))
     {
         if store.symbols().resolve(name).is_some() {
             return Err("new schema symbol already present".into());
@@ -369,6 +374,21 @@ pub fn evolve_cli_with_defaults(old_path: &Path, new_path: &Path, dir: &Path,sha
                 world.assert_fact_raw(FactSpec::new(c, has_field, f));
                 world.assert_fact_raw(FactSpec::new(f, value_type, t));
             }
+        }
+    }
+    if new.relations.len()!=old.relations.len(){
+        let source_label=crate::typed_reference_io::APP_RELATION_SOURCE;
+        if old.relations.is_empty()&&store.symbols().resolve(source_label).is_some(){
+            return Err("standalone relation vocabulary collision".into());
+        }
+        let source=world.intern(source_label);
+        for (predicate,(owner,target)) in &new.relations {
+            if old.relations.contains_key(predicate){continue;}
+            let p=world.intern(predicate);
+            let a=world.intern(owner);
+            let b=world.intern(target);
+            world.assert_fact_raw(FactSpec::new(p,source,a));
+            world.assert_fact_raw(FactSpec::new(p,value_type,b));
         }
     }
     for (name, object) in &new.objects {

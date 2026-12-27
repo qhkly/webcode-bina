@@ -2033,3 +2033,65 @@ fn exact_read_value_relation_evolution_preserves_bindings_and_live_identities() 
     }
     f.expect(&["app-evolve","device-evo-old.bapp","device-evo-new.bapp","device-evo-store"],r#"{"result":"already-evolved"}"#);
 }
+
+#[test]
+fn integrated_named_growth_relations_and_exact_readback_share_one_store() {
+    let f=Fixture::new();
+    exact_read_device_sources(&f);
+    let old=EXACT_READ_DEVICE.replace(
+        "op legacy-query ungranted-device.bina TextValue - devices:r - 0 matched\nvalue-query legacy-query public-values\n","")
+        +"class GroupRole\nobjects GroupRole active\ncollection groups DeviceGroup public-group private-group\n";
+    let new=old.replace("objects DeviceGroup public-group private-group","objects DeviceGroup public-group private-group added-group")
+        .replace("collection groups DeviceGroup public-group private-group","collection groups DeviceGroup public-group private-group added-group")
+        +"relation has-role DeviceGroup GroupRole\nop activate activate.bina DeviceGroup active,has-role groups:w - 1 changed\nop eligible eligible.bina DeviceGroup active,has-role groups:r - 0 matched\n";
+    fs::write(f.0.join("cross-v1.bapp"),&old).unwrap();
+    fs::write(f.0.join("cross-v2.bapp"),&new).unwrap();
+    fs::write(f.0.join("activate.bina"),r#"import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.link(owner:Ref,predicate:Ref,target:Ref)->Bool;
+fn main()->Int {let linked:Bool=assert(refs.link(refs.input(1),refs.named("has-role"),refs.named("active")),"link failed");1}"#).unwrap();
+    fs::write(f.0.join("eligible.bina"),r#"import refs.input(index:Int)->Ref;
+import refs.named(name:Bytes)->Ref;
+import refs.related(owner:Ref,predicate:Ref,target:Ref)->Bool;
+fn main()->Int {if refs.related(refs.input(1),refs.named("has-role"),refs.named("active")){1}else{0}}"#).unwrap();
+    let path=f.0.join("cross-store");
+    fs::create_dir(&path).unwrap();
+    f.expect(&["app","cross-v1.bapp","cross-store","init"],r#"{"result":"initialized"}"#);
+    let serial="设备编号".repeat(30);
+    let reading="完整读数".repeat(30);
+    f.expect(&["app-current","cross-store","register","--raw-text","cross-v1.bapp","--",&serial,&reading],r#"{"created":1}"#);
+    f.expect(&["app-current","cross-store","read-one","--raw-text","cross-v1.bapp","--",&serial],&format!(r#"{{"length":{}}}"#,reading.len()));
+    let ids={
+        let s=Store::open(&path).unwrap();
+        (s.symbols().resolve("public-group").unwrap(),
+         s.graph().outgoing(s.symbols().resolve("devices").unwrap()),
+         s.graph().outgoing(s.symbols().resolve("bval-members-public-values").unwrap()))
+    };
+    // Every individual candidate retains its grant boundary. The merged
+    // declaration must not dispatch a mixed relation/value operation down
+    // only one route and silently discard the other grant.
+    fs::write(f.0.join("cross-invalid.bapp"),new.replace(
+        "op read-one read-one-device.bina TextValue - devices:r - 0 length",
+        "op read-one read-one-device.bina TextValue has-role devices:r - 0 length")).unwrap();
+    let before=fs::read(path.join("wal/current.log")).unwrap();
+    f.reject(&["app-evolve","cross-v1.bapp","cross-invalid.bapp","cross-store"]);
+    assert_eq!(fs::read(path.join("wal/current.log")).unwrap(),before);
+    f.expect(&["app-evolve","cross-v1.bapp","cross-v2.bapp","cross-store"],r#"{"result":"evolved"}"#);
+    f.expect(&["app","cross-v2.bapp","cross-store","eligible","public-group"],r#"{"matched":0}"#);
+    f.expect(&["app","cross-v2.bapp","cross-store","eligible","added-group"],r#"{"matched":0}"#);
+    f.expect(&["app","cross-v2.bapp","cross-store","activate","public-group"],r#"{"changed":1}"#);
+    f.expect(&["app","cross-v2.bapp","cross-store","activate","added-group"],r#"{"changed":1}"#);
+    for group in ["public-group","added-group"]{
+        f.expect(&["app","cross-v2.bapp","cross-store","eligible",group],r#"{"matched":1}"#);
+    }
+    f.expect(&["app-current","cross-store","read-one","--raw-text","cross-v2.bapp","--",&serial],&format!(r#"{{"length":{}}}"#,reading.len()));
+    f.expect(&["app-current","cross-store","read","--raw-text","cross-v2.bapp","--",&serial,&reading],r#"{"matched":1}"#);
+    {let s=Store::open(&path).unwrap();
+        assert_eq!(s.symbols().resolve("public-group"),Some(ids.0));
+        assert_eq!(s.graph().outgoing(s.symbols().resolve("devices").unwrap()),ids.1);
+        assert_eq!(s.graph().outgoing(s.symbols().resolve("bval-members-public-values").unwrap()),ids.2);
+    }
+    let recheck=fs::read(path.join("wal/current.log")).unwrap();
+    f.expect(&["app-evolve","cross-v1.bapp","cross-v2.bapp","cross-store"],r#"{"result":"already-evolved"}"#);
+    assert_eq!(fs::read(path.join("wal/current.log")).unwrap(),recheck);
+}

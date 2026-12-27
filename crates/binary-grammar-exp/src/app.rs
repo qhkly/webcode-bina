@@ -104,6 +104,7 @@ pub struct App {
     value_domains:BTreeMap<String,ValueDomainDecl>,
     value_uses:BTreeMap<String,ValueUseDecl>,
     classes: BTreeMap<String, Fields>,
+    relations: BTreeMap<String, (String,String)>,
     objects: BTreeMap<String, Object>,
     collections: BTreeMap<String, Collection>,
     operations: BTreeMap<String, Operation>,
@@ -192,6 +193,7 @@ impl App {
             value_domains:BTreeMap::new(),
             value_uses:BTreeMap::new(),
             classes: BTreeMap::new(),
+            relations: BTreeMap::new(),
             objects: BTreeMap::new(),
             collections: BTreeMap::new(),
             operations: BTreeMap::new(),
@@ -271,6 +273,7 @@ impl App {
                         }
                         Ok(())
                     }
+                    ["relation", label, subject, target] => put(&mut app.relations,name(label)?,(name(subject)?,name(target)?)),
                     ["collection", label, class, members @ ..] => put(
                         &mut app.collections,
                         name(label)?,
@@ -360,6 +363,7 @@ impl App {
         }
         unique(&self.fingerprint)?;
         unique(crate::typed_reference_io::APP_DEFAULT_RELATION)?;
+        if !self.relations.is_empty(){unique(crate::typed_reference_io::APP_RELATION_SOURCE)?;}
         for (class, fields) in &self.classes {
             unique(class)?;
             for (field, ty) in fields {
@@ -367,6 +371,12 @@ impl App {
                 if !self.classes.contains_key(ty) {
                     return Err(format!("unknown field type {ty}"));
                 }
+            }
+        }
+        for (predicate,(source,target)) in &self.relations {
+            unique(predicate)?;
+            if !self.classes.contains_key(source)||!self.classes.contains_key(target){
+                return Err("unknown standalone relation endpoint type".into());
             }
         }
         for (label, obj) in &self.objects {
@@ -507,8 +517,13 @@ impl App {
             if op.args.iter().any(|a| !self.classes.contains_key(a)) {
                 return Err("unknown input class".into());
             }
-            if op.constants.iter().any(|a| !self.objects.contains_key(a)) {
+            if op.constants.iter().any(|a| !self.objects.contains_key(a) && !self.relations.contains_key(a)) {
                 return Err("unknown constant object".into());
+            }
+            if op.constants.iter().any(|a|self.relations.contains_key(a)) &&
+                (self.point_operations.contains(label)||self.value_uses.contains_key(label)
+                    ||self.artifacts.contains_key(label)||op.create.is_some()) {
+                return Err("standalone relation operations require ordinary collection scope".into());
             }
             let mut roots = BTreeSet::new();
             for (root, _) in &op.scopes {
@@ -579,6 +594,16 @@ impl App {
                 let t = world.intern(ty);
                 world.assert_fact_raw(FactSpec::new(c, has_field, f));
                 world.assert_fact_raw(FactSpec::new(f, value_type, t));
+            }
+        }
+        if !self.relations.is_empty(){
+            let source=world.intern(crate::typed_reference_io::APP_RELATION_SOURCE);
+            for (predicate,(owner,target)) in &self.relations {
+                let p=world.intern(predicate);
+                let a=world.intern(owner);
+                let b=world.intern(target);
+                world.assert_fact_raw(FactSpec::new(p,source,a));
+                world.assert_fact_raw(FactSpec::new(p,value_type,b));
             }
         }
         for (label, obj) in &self.objects {
@@ -750,14 +775,24 @@ impl App {
         let revision = store.commits();
         // This is an automatic execution optimization, not a new language
         // declaration. Only a pure scalar count can avoid object projection.
-        let scalar=if !self.point_operations.contains(operation)&&op.writes==0&&op.create.is_none()
+        let scalar=if !op.constants.iter().any(|a|self.relations.contains_key(a))
+            && !self.point_operations.contains(operation)&&op.writes==0&&op.create.is_none()
             && scopes.iter().all(|s|!s.writable)&&!scopes.is_empty()
             && self.interface.is_none()&&self.value_domains.is_empty()&&self.artifacts.is_empty()
             && scalar_count_program(program){
             run_scalar_count(program,store,revision,vocabulary,&extra,&scopes,4096,authority.as_deref_mut())
                 .map_err(|message|format!("app {operation}: {message}"))?
         }else{None};
-        let value = if let Some(value)=scalar { value } else if self.point_operations.contains(operation) {
+        let relations=op.constants.iter().filter_map(|name|self.relations.get(name).map(|(source,target)|
+            Ok(crate::typed_reference_io::RelationSpec{predicate:Self::id(store,name)?,
+                subject:Self::id(store,source)?,target:Self::id(store,target)?}))).collect::<R<Vec<_>>>()?;
+        let value = if !relations.is_empty() {
+            let result=crate::typed_reference_io::run_standalone_relations(program,store,revision,vocabulary,
+                &extra,&scopes,16384,4096,op.writes,&relations)
+                .map_err(|message|format!("app {operation}: {message}"))?;
+            if result.commit.is_some(){if let Some(banks)=session.as_deref_mut(){banks.clear();}}
+            result.value
+        } else if let Some(value)=scalar { value } else if self.point_operations.contains(operation) {
             let create=op.create.as_ref().map(|root| -> R<CreateGrant>{Ok(CreateGrant{root:Self::id(store,root)?,class:Self::id(store,&self.collections[root].class)?})}).transpose()?;
             let result = run_typed_point_collection(program, store, revision, vocabulary,
                 &extra, &scopes, create,op.create_limit,16384,4096,op.writes)

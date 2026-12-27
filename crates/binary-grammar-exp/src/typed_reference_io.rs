@@ -4,7 +4,7 @@ use crate::compiler::{Bytes, Program, Ty, Val};
 use crate::value_domain::{ValueBinding,PreparedValues};
 use crate::grammar::{is_experiment_kernel, is_statement};
 use crate::reference_io::{
-    run_prepared_with_values, SessionMemory, Constructor, ReferenceRun, Slot, SlotLocation, FactAddress, MAX_CALLS, MAX_HANDLES,
+    run_prepared_with_values, SessionMemory, Constructor, ReferenceRun, Slot, SlotLocation, FactAddress, RelationSlots, RelationSlot, MAX_CALLS, MAX_HANDLES,
 };
 use binary_core::{Graph, NodeId};
 use binary_pattern::kernel::{MARKER_STATEMENT, ROLE_OBJECT, ROLE_PREDICATE, ROLE_SUBJECT};
@@ -17,6 +17,12 @@ const MAX_EDGES: usize = 262_144;
 const MAX_TAG_INDEX_LINKS: usize = 262_144;
 /// Reserved app graph predicate: field -> declared default value.
 pub(crate) const APP_DEFAULT_RELATION:&str="bapp-field-default-v1";
+pub(crate) const APP_RELATION_SOURCE:&str="bapp-standalone-relation-source-v1";
+pub(crate) struct RelationSpec {
+    pub(crate) predicate:NodeId,
+    pub(crate) subject:NodeId,
+    pub(crate) target:NodeId,
+}
 
 /// Ordinary vocabulary nodes, chosen by the trusted host. These are not
 /// new kernel roles. Their declarations and values live in the same graph.
@@ -774,11 +780,29 @@ pub(crate) fn run_typed_point_collection(
         create, create_limit, max_edges, max_calls, max_writes, None, None, None, true,true)
 }
 
+pub(crate) fn run_standalone_relations(
+    program:&Program,store:&mut Store,revision:u64,vocabulary:Vocabulary,extra:&[NodeId],
+    scopes:&[CollectionGrant],max_edges:usize,max_calls:usize,max_writes:usize,specs:&[RelationSpec],
+)->R<ReferenceRun>{
+    run_typed_collection_with_relations(program,store,revision,vocabulary,extra,scopes,None,0,max_edges,max_calls,
+        max_writes,None,None,None,false,true,specs)
+}
+
 pub(crate) fn run_typed_collection_with_values(
     program:&Program,store:&mut Store,revision:u64,vocabulary:Vocabulary,extra_handles:&[NodeId],
     scopes:&[CollectionGrant],create:Option<CreateGrant>,create_limit:usize,
     max_edges:usize,max_calls:usize,max_writes:usize,session:Option<&mut SessionMemory>,
+    authority:Option<&mut AuthorityCache>,binding:Option<ValueBinding>,point:bool,app_aliases:bool,
+)->R<ReferenceRun>{
+    run_typed_collection_with_relations(program,store,revision,vocabulary,extra_handles,scopes,create,
+        create_limit,max_edges,max_calls,max_writes,session,authority,binding,point,app_aliases,&[])
+}
+fn run_typed_collection_with_relations(
+    program:&Program,store:&mut Store,revision:u64,vocabulary:Vocabulary,extra_handles:&[NodeId],
+    scopes:&[CollectionGrant],create:Option<CreateGrant>,create_limit:usize,
+    max_edges:usize,max_calls:usize,max_writes:usize,session:Option<&mut SessionMemory>,
     mut authority:Option<&mut AuthorityCache>,binding:Option<ValueBinding>,point:bool,app_aliases:bool,
+    specs:&[RelationSpec],
 )->R<ReferenceRun>{
     if revision != store.commits()
         || extra_handles.len() > MAX_HANDLES
@@ -820,7 +844,7 @@ pub(crate) fn run_typed_collection_with_values(
     }else{None};
     if let Some(prepared)=authority.as_deref_mut().and_then(|cache|cache.find(&key)){
         return run_prepared_with_values(program,store,&prepared.handles,prepared.ids,prepared.slots,
-            prepared.fields,max_calls,max_writes,prepared.constructor,None,session,None,input_prefix);
+            prepared.fields,max_calls,max_writes,prepared.constructor,None,session,None,input_prefix,RelationSlots::new());
     }
     let mut include = |node| -> R<()> {
         if seen.insert(node) {
@@ -844,6 +868,7 @@ pub(crate) fn run_typed_collection_with_values(
     let mut roots = BTreeSet::new();
     let mut owners = BTreeSet::new();
     let mut grants = Vec::new();
+    let mut relation_owners=BTreeMap::new();
     let mut constructor_defaults=BTreeSet::new();
     for &grant in scopes {
         if grant.class == grant.root || !roots.insert(grant.root) {
@@ -909,6 +934,9 @@ pub(crate) fn run_typed_collection_with_values(
                 return Err("collection contains a member of the wrong class".into());
             }
             include(owner)?;
+            if !specs.is_empty() && relation_owners.insert(owner,(grant.class,grant.writable)).is_some(){
+                return Err("overlapping standalone relation scope".into());
+            }
             for &field in &fields {
                 let (view, _) = reader.property(vocabulary, owner, field)?;
                 include(view.value)?;
@@ -929,6 +957,10 @@ pub(crate) fn run_typed_collection_with_values(
     // the new objects, never as newly granted property owners. Append after
     // ordinary discovery so existing explicit argument ordinals are stable.
     for default in constructor_defaults{include(default)?;}
+    let relations=if specs.is_empty(){RelationSlots::new()}else{
+        let source=store.symbols().resolve(APP_RELATION_SOURCE).ok_or("missing standalone relation vocabulary")?;
+        prepare_relations(&mut reader,vocabulary,source,specs,&handles,&relation_owners)?
+    };
     let remaining = reader.remaining;
     // The graph has not changed; transfer facts and semantic checks already
     // paid for during collection discovery instead of querying them twice.
@@ -936,8 +968,53 @@ pub(crate) fn run_typed_collection_with_values(
     drop(reader);
     run_typed_creation_impl(
         program, store, revision, vocabulary, &handles, &grants, create, false, create_limit,
-        remaining, max_calls, max_writes, None, session, Some(prepared), authority.map(|a|(a,key)), values,input_prefix,
+        remaining, max_calls, max_writes, None, session, Some(prepared), authority.map(|a|(a,key)), values,input_prefix,relations,
     )
+}
+
+// Ordinary semantic facts are selected by the exact declared endpoints and
+// existing owner collection scope; no relation is inferred from an absent field.
+fn prepare_relations(reader:&mut Reader<'_, '_>,vocab:Vocabulary,source_predicate:NodeId,
+    specs:&[RelationSpec],handles:&[NodeId],owners:&BTreeMap<NodeId,(NodeId,bool)>,
+)->R<RelationSlots>{
+    let mut slots=RelationSlots::new();
+    let mut seen=BTreeSet::new();
+    reader.semantic_node(source_predicate)?;
+    for spec in specs{
+        for node in [spec.predicate,spec.subject,spec.target]{reader.semantic_node(node)?;}
+        if !seen.insert(spec.predicate)||!handles.contains(&spec.predicate)
+            ||reader.required(spec.predicate,source_predicate)?.value!=spec.subject
+            ||reader.required(spec.predicate,vocab.value_type)?.value!=spec.target{
+            return Err("invalid standalone relation contract".into());
+        }
+        let mut targets=BTreeSet::new();
+        for &node in handles{
+            if reader.single(node,vocab.instance_of)?.is_some_and(|f|f.value==spec.target){
+                targets.insert(node);
+            }
+        }
+        for (&owner,&(class,writable)) in owners{
+            if class!=spec.subject{continue;}
+            reader.charge(targets.len())?;
+            if slots.len().saturating_add(targets.len())>MAX_HANDLES{return Err("standalone relation scope budget".into());}
+            let facts:Vec<_>=reader.facts(owner)?.iter().filter(|f|f.predicate==spec.predicate).copied().collect();
+            let mut existing=BTreeMap::new();
+            for fact in facts{
+                reader.semantic_node(fact.value)?;
+                if reader.required(fact.value,vocab.instance_of)?.value!=spec.target{
+                    return Err("standalone relation target type mismatch".into());
+                }
+                if existing.insert(fact.value,reader.override_address(fact.binding)?).is_some(){
+                    return Err("duplicate standalone relation fact".into());
+                }
+            }
+            for &target in &targets{
+                let initial=existing.get(&target).copied();
+                slots.insert((owner,spec.predicate,target),RelationSlot{initial,current:initial.is_some(),writable});
+            }
+        }
+    }
+    Ok(slots)
 }
 
 /// As above, optionally allow one durable instance creation. The guest
@@ -958,7 +1035,7 @@ pub fn run_typed_creation(
 ) -> R<ReferenceRun> {
     run_typed_creation_impl(
         program, store, revision, vocabulary, handles, grants, create, false, usize::from(create.is_some()), max_edges, max_calls,
-        max_writes, None, None, None, None, None,None,
+        max_writes, None, None, None, None, None,None,RelationSlots::new(),
     )
 }
 
@@ -997,6 +1074,7 @@ pub fn run_typed_scoped_creation(
         None,
         None,
         None,
+        RelationSlots::new(),
     )
 }
 
@@ -1106,6 +1184,7 @@ pub fn run_typed_creation_with_policy(
         None,
         None,
         None,
+        RelationSlots::new(),
     )
 }
 
@@ -1189,6 +1268,7 @@ fn run_typed_creation_impl(
     authority: Option<(&mut AuthorityCache,AuthorityKey)>,
     values:Option<PreparedValues>,
     input_prefix:Option<Vec<NodeId>>,
+    relations:RelationSlots,
 ) -> R<ReferenceRun> {
     if revision != store.commits()
         || handles.len() > MAX_HANDLES
@@ -1394,7 +1474,7 @@ fn run_typed_creation_impl(
             fields:field_ids.clone(),constructor:constructor.clone()});
     }
     run_prepared_with_values(
-        program,store,handles,ids,slots,field_ids,max_calls,max_writes,constructor,policy,session,values,input_prefix,
+        program,store,handles,ids,slots,field_ids,max_calls,max_writes,constructor,policy,session,values,input_prefix,relations,
     )
 }
 

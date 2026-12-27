@@ -210,7 +210,7 @@ impl App {
                         Ok(())
                     },
                     ["value-domain",root,kind,scope] => put(&mut app.value_domains,name(root)?,ValueDomainDecl{kind:name(kind)?,scope:name(scope)?,encoding:ValueEncoding::Key128}),
-                    ["text-domain",root,kind,scope] => put(&mut app.value_domains,name(root)?,ValueDomainDecl{kind:name(kind)?,scope:name(scope)?,encoding:ValueEncoding::Text15}),
+                    ["text-domain",root,kind,scope] => put(&mut app.value_domains,name(root)?,ValueDomainDecl{kind:name(kind)?,scope:name(scope)?,encoding:ValueEncoding::Text}),
                     [mode @ ("value-use"|"slice-use"),operation,domain,quota,targets] => {
                         let quota=quota.parse::<usize>().map_err(|_|"invalid value quota")?;
                         let listed=list(targets)?;
@@ -389,7 +389,7 @@ impl App {
         // A value-domain interface is allowed only as an explicitly marked
         // command pilot. Ordinary services still refuse it; every dynamic
         // method requires an explicit semantic revision and typed wire shape.
-        if self.interface.is_some() && self.value_domains.values().any(|d|d.encoding==ValueEncoding::Text15){
+        if self.interface.is_some() && self.value_domains.values().any(|d|d.encoding==ValueEncoding::Text){
             return Err("text domains are local only; no remote interface".into());
         }
         if !self.value_domains.is_empty(){
@@ -422,9 +422,9 @@ impl App {
             let dynamic=op.args.iter().filter(|c|value_kinds.contains(c.as_str())).collect::<Vec<_>>();
             let valid_mode=match u.mode{
                 ValueUseMode::Exact=>!dynamic.is_empty()&&dynamic.len()<=4,
-                ValueUseMode::Slice|ValueUseMode::Sequence=>dynamic.len()==1&&domain.encoding==ValueEncoding::Text15,
-                ValueUseMode::Read=>dynamic.is_empty()&&domain.encoding==ValueEncoding::Text15&&u.quota==0,
-                ValueUseMode::Query=>dynamic.len()==1&&domain.encoding==ValueEncoding::Text15&&u.quota==0,
+                ValueUseMode::Slice|ValueUseMode::Sequence=>dynamic.len()==1&&domain.encoding==ValueEncoding::Text,
+                ValueUseMode::Read=>dynamic.is_empty()&&domain.encoding==ValueEncoding::Text&&u.quota==0,
+                ValueUseMode::Query=>dynamic.len()==1&&domain.encoding==ValueEncoding::Text&&u.quota==0,
             };
             if !valid_mode||dynamic.iter().any(|c|c.as_str()!=domain.kind)||
                 op.writes+op.create_limit+u.quota>MAX_APP_EFFECTS {
@@ -855,12 +855,12 @@ pub fn run_current_cli(declarations:&[std::path::PathBuf],dir:&Path,operation:&s
     // The active declaration already knows which argument positions contain
     // text. Keep the legacy hex wire path unchanged for existing callers.
     if raw_text {
-        if let Some(domain)=app.value_uses.get(operation).and_then(|usage|app.value_domains.get(&usage.domain)).filter(|d|d.encoding==ValueEncoding::Text15){
+        if let Some(domain)=app.value_uses.get(operation).and_then(|usage|app.value_domains.get(&usage.domain)).filter(|d|d.encoding==ValueEncoding::Text){
             let op=app.operations.get(operation).ok_or("unknown app operation")?;
             if inputs.len()!=op.args.len(){return Err("wrong app input count".into());}
             for (input,kind) in inputs.iter_mut().zip(&op.args){
                 if *kind==domain.kind{
-                    if input.len()>256{return Err("text input exceeds bounded byte limit".into());}
+                    if input.len()>crate::compiler::Bytes::MAX_LEN{return Err("text input exceeds bounded byte limit".into());}
                     let mut wire=String::with_capacity(5+input.len()*2);
                     wire.push_str("text:");
                     for byte in input.bytes(){use std::fmt::Write;write!(&mut wire,"{byte:02x}").map_err(|e|e.to_string())?;}

@@ -1474,3 +1474,50 @@ fn exact_dynamic_identity_apps_evolve_with_existing_graph_and_constructor(){
     f.expect(&["app","v2.bapp","text-store","status","text:746578743a3431"],r#"{"result":"pending"}"#);
     f.expect(&["app-current","text-store","status","--raw-text","v2.bapp","--","A"],r#"{"result":"missing"}"#);
 }
+
+#[test]
+fn text_identity_can_refer_to_multiple_distinct_things_and_survive_upgrade(){
+    let f=Fixture::new();
+    let examples=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for name in ["catalog.bapp","add.bina","search.bina","same.bina","length.bina"]{
+        fs::copy(examples.join("dynamic-text").join(name),f.0.join(name)).unwrap();
+    }
+    let text="设备采购申请：长文字指代，不合并不同事物";
+    f.expect(&["app","catalog.bapp","catalog-store","init"],r#"{"result":"initialized"}"#);
+    for product in ["tea","cup"] {
+        f.expect(&["app-current","catalog-store","public-add","--raw-text","catalog.bapp","--",text,product],r#"{"result":"added"}"#);
+        f.expect(&["app-current","catalog-store","public-add","--raw-text","catalog.bapp","--",text,product],r#"{"result":"already-present"}"#);
+    }
+    f.expect(&["app-current","catalog-store","public-search","--raw-text","catalog.bapp","--",text],r#"{"matches":3}"#);
+    f.expect(&["app-current","catalog-store","private-add","--raw-text","catalog.bapp","--",text,"tea"],r#"{"result":"added"}"#);
+    {
+        let store=Store::open(f.0.join("catalog-store")).unwrap();
+        let id=|name|store.symbols().resolve(name).unwrap();
+        assert_eq!(store.graph().outgoing(id("public-tags")).len(),2);
+        let pubword=store.graph().outgoing(id("bval-members-public-words"));
+        let privword=store.graph().outgoing(id("bval-members-private-words"));
+        assert_eq!(pubword.len(),1);
+        assert_eq!(privword.len(),1);
+        assert_ne!(pubword,privword);
+    }
+    for name in ["v1.bapp","v2.bapp","register.bina","status.bina","get-priority.bina","assign.bina","immutable-id.bina"]{
+        fs::copy(examples.join("dynamic-ticket-evolution").join(name),f.0.join(name)).unwrap();
+    }
+    f.expect(&["app","v1.bapp","long-store","init"],r#"{"result":"initialized"}"#);
+    let long="a".repeat(1024);
+    let values=["SHORT-1",text,long.as_str()];
+    for value in values{
+        f.expect(&["app-current","long-store","register","--raw-text","v1.bapp","--",value],r#"{"result":"registered"}"#);
+        f.expect(&["app-current","long-store","assign","--raw-text","v1.bapp","--",value],r#"{"result":"assigned"}"#);
+    }
+    let identities=||{let s=Store::open(f.0.join("long-store")).unwrap();
+        (s.graph().outgoing(s.symbols().resolve("tickets").unwrap()),s.graph().outgoing(s.symbols().resolve("bval-members-printed-ids").unwrap()))};
+    let before=identities();
+    f.expect(&["app-evolve","v1.bapp","v2.bapp","long-store","--shared-defaults"],r#"{"result":"evolved"}"#);
+    assert_eq!(identities(),before);
+    for value in values{
+        f.expect(&["app-current","long-store","status","--raw-text","v2.bapp","--",value],r#"{"result":"assigned"}"#);
+        f.expect(&["app-current","long-store","get-priority","--raw-text","v2.bapp","--",value],r#"{"result":"normal"}"#);
+        f.expect(&["app-current","long-store","register","--raw-text","v2.bapp","--",value],r#"{"result":"exists"}"#);
+    }
+}

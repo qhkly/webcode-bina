@@ -1,6 +1,7 @@
-//! Experimental, bounded immutable 128-bit value domain. The graph itself is
-//! authoritative: a type's directed 512-atom chain defines nibble positions,
-//! and each value has exactly 32 nibble edges plus its type and domain root.
+//! Bounded immutable value domains. The graph itself is authoritative: a
+//! type's directed 512-atom chain defines nibble positions. Compact values
+//! retain their exact historical layout; extended text uses ordered private
+//! chunks behind a single value identity.
 //! No symbol table key, hidden payload or cross-domain name is authoritative.
 //! The opt-in local BApp typed bridge uses the same overlay; no network capability is added.
 #![allow(dead_code)]
@@ -14,10 +15,12 @@ type R<T> = Result<T, String>;
 const NIBBLES: usize = 32;
 const ALPHABET: usize = 16;
 const ATOMS: usize = NIBBLES * ALPHABET;
-// Pilot bounds: explicitly scoped members, no whole-graph scan. At most
-// 256*34 value edges plus 512 layout edges. A later index can be derived
-// from this representation if real use warrants it.
+// Pilot bounds: explicitly scoped members and actual traversal work; no
+// whole-graph scan. A later index may be derived from the exact graph.
 const MAX_MEMBERS: usize = 256;
+// Domain traversal budget, not a fixed-width text representation.
+const MAX_DOMAIN_GRAPH_COST:usize=12_288;
+const TEXT_CHUNK_BYTES:usize=15;
 const MAX_NEW: usize = 4;
 const MAX_INPUTS: usize = 4;
 const MAX_CALLS: usize = 64;
@@ -61,50 +64,61 @@ impl Key128 {
 /// Opt-in bounded text interpretation of the existing exact 128-bit layout.
 /// The first byte is the UTF-8 byte length, followed by text and zero padding.
 /// No hash or extra authoritative data is used.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ValueEncoding {
-    Key128,
-    Text15,
+/// Compact values keep their existing physical representation. Longer text
+/// is an exact byte sequence, never a digest pretending to be an identity.
+#[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord)]
+pub(crate) enum ExactValue { Compact(Key128), Text(Vec<u8>) }
+fn compact_text(raw:&[u8])->Key128{
+    let mut data=[0;16];
+    data[0]=raw.len() as u8;
+    data[1..=raw.len()].copy_from_slice(raw);
+    Key128(data)
 }
+fn chunk_bytes(key:&Key128)->R<&[u8]>{
+    let n=key.0[0] as usize;
+    if !(1..=TEXT_CHUNK_BYTES).contains(&n){return Err("invalid stored text length".into());}
+    let raw=&key.0[1..=n];
+    if compact_text(raw)!=*key{return Err("noncanonical stored text padding".into());}
+    Ok(raw)
+}
+fn validate_text(raw:&[u8])->R<()>{
+    if raw.is_empty()||raw.len()>Bytes::MAX_LEN||raw.contains(&0)||std::str::from_utf8(raw).is_err(){
+        return Err("text value must be nonempty bounded valid non-NUL UTF-8 bytes".into());
+    }
+    Ok(())
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ValueEncoding {Key128,Text}
 impl ValueEncoding {
-    pub(crate) fn parse_input(self, raw: &str) -> R<Key128> {
-        match self {
-            Self::Key128 => Key128::parse(raw),
-            Self::Text15 => self.encode(parse_text_wire(raw,15)?.as_slice()),
+    pub(crate) fn parse_input(self,raw:&str)->R<ExactValue>{
+        match self{
+            Self::Key128=>Ok(ExactValue::Compact(Key128::parse(raw)?)),
+            Self::Text=>self.encode(parse_text_wire(raw,Bytes::MAX_LEN)?.as_slice()),
         }
     }
-    pub(crate) fn parse_slice_input(self, raw: &str) -> R<Bytes> {
-        if self != Self::Text15 {return Err("slice input requires text domain".into());}
+    pub(crate) fn parse_slice_input(self,raw:&str)->R<Bytes>{
+        if self!=Self::Text{return Err("slice input requires text domain".into());}
         parse_text_wire(raw,MAX_SLICE_BYTES)
     }
-    fn encode(self, raw: &[u8]) -> R<Key128> {
-        match self {
-            Self::Key128 => Key128::from_bytes(raw),
-            Self::Text15 => {
-                if raw.is_empty() || raw.len() > 15 || raw.contains(&0) || std::str::from_utf8(raw).is_err() {
-                    return Err("text value must be 1..15 valid non-NUL UTF-8 bytes".into());
-                }
-                let mut data = [0; 16];
-                data[0] = raw.len() as u8;
-                data[1..=raw.len()].copy_from_slice(raw);
-                Ok(Key128(data))
+    fn encode(self,raw:&[u8])->R<ExactValue>{
+        match self{
+            Self::Key128=>Ok(ExactValue::Compact(Key128::from_bytes(raw)?)),
+            Self::Text=>{
+                validate_text(raw)?;
+                Ok(if raw.len()<=TEXT_CHUNK_BYTES{ExactValue::Compact(compact_text(raw))}else{ExactValue::Text(raw.to_vec())})
             }
         }
     }
-    fn decode(self, key: &Key128) -> R<&[u8]> {
-        match self {
-            Self::Key128 => Ok(&key.0),
-            Self::Text15 => {
-                let n = key.0[0] as usize;
-                if !(1..=15).contains(&n) {
-                    return Err("invalid stored text length".into());
-                }
-                let raw = &key.0[1..=n];
-                if self.encode(raw)? != *key {
-                    return Err("noncanonical stored text padding".into());
-                }
+    fn decode<'a>(self,key:&'a ExactValue)->R<&'a [u8]>{
+        match (self,key){
+            (Self::Key128,ExactValue::Compact(k))=>Ok(&k.0),
+            (Self::Text,ExactValue::Compact(k))=>{let raw=chunk_bytes(k)?;validate_text(raw)?;Ok(raw)},
+            (Self::Text,ExactValue::Text(raw))=>{
+                validate_text(raw)?;
+                if raw.len()<=TEXT_CHUNK_BYTES{return Err("noncanonical extended text".into());}
                 Ok(raw)
             }
+            _=>Err("extended text in fixed key domain".into()),
         }
     }
 }
@@ -184,7 +198,8 @@ struct DomainView {
     grant: ValueGrant,
     members: NodeId,
     atoms: [NodeId; ATOMS],
-    values: BTreeMap<Key128, NodeId>,
+    values: BTreeMap<ExactValue, NodeId>,
+    graph_cost:usize,
 }
 
 fn bounded_edges(graph: &Graph, node: NodeId, bound: usize) -> R<Vec<NodeId>> {
@@ -194,6 +209,21 @@ fn bounded_edges(graph: &Graph, node: NodeId, bound: usize) -> R<Vec<NodeId>> {
     Ok(graph.outgoing(node))
 }
 
+fn decode_atoms(edges:&[NodeId],positions:&BTreeMap<NodeId,usize>)->R<Key128>{
+    if edges.len()!=NIBBLES{return Err("invalid value identity atom count".into());}
+    let mut nibbles=[None;NIBBLES];
+    for node in edges{
+        let offset=*positions.get(node).ok_or("unknown value atom")?;
+        if nibbles[offset/ALPHABET].replace((offset%ALPHABET) as u8).is_some(){
+            return Err("duplicate value nibble position".into());
+        }
+    }
+    let mut raw=[0;16];
+    for (i,pair) in nibbles.chunks_exact(2).enumerate(){
+        raw[i]=(pair[0].ok_or("missing value nibble")?<<4)|pair[1].ok_or("missing value nibble")?;
+    }
+    Ok(Key128(raw))
+}
 impl DomainView {
     fn prepare(store: &Store, grant: ValueGrant, max_new: usize) -> R<Self> {
         if grant.quota > max_new
@@ -238,45 +268,51 @@ impl DomainView {
             .enumerate()
             .map(|(i, n)| (*n, i))
             .collect::<BTreeMap<_, _>>();
-        let mut values = BTreeMap::new();
-        for value in bounded_edges(g, members, MAX_MEMBERS)? {
-            if !visited.insert(value) {
-                return Err("value identity overlaps domain metadata".into());
-            }
-            let edges = bounded_edges(g, value, NIBBLES + 2)?;
-            if edges.len() != NIBBLES + 2
-                || !edges.contains(&grant.kind)
-                || !edges.contains(&grant.root)
-            {
+        let mut values=BTreeMap::new();
+        let mut graph_cost=3+ATOMS;
+        for value in bounded_edges(g,members,MAX_MEMBERS)?{
+            if !visited.insert(value){return Err("value identity overlaps domain metadata".into());}
+            let edges=bounded_edges(g,value,NIBBLES+2)?;
+            if !edges.contains(&grant.kind)||!edges.contains(&grant.root){
                 return Err("invalid value identity type or domain".into());
             }
-            let mut nibbles = [None; NIBBLES];
-            for node in edges
-                .into_iter()
-                .filter(|n| *n != grant.kind && *n != grant.root)
-            {
-                let offset = *positions.get(&node).ok_or("unknown value atom")?;
-                if nibbles[offset / ALPHABET]
-                    .replace((offset % ALPHABET) as u8)
-                    .is_some()
-                {
-                    return Err("duplicate value nibble position".into());
+            graph_cost=graph_cost.checked_add(edges.len()+1).ok_or("value graph budget")?;
+            if graph_cost>MAX_DOMAIN_GRAPH_COST{return Err("value domain graph budget".into());}
+            let payload:Vec<_>=edges.into_iter().filter(|n|*n!=grant.kind&&*n!=grant.root).collect();
+            let key=if payload.len()==NIBBLES{
+                ExactValue::Compact(decode_atoms(&payload,&positions)?)
+            }else if payload.len()==1{
+                // One value identity, a private ordered chain of payload chunks.
+                let mut next=Some(payload[0]);
+                let mut raw=Vec::new();
+                while let Some(chunk)=next{
+                    if !visited.insert(chunk)||g.in_degree(chunk)!=1{
+                        return Err("invalid extended text chunk identity or cycle".into());
+                    }
+                    let edges=bounded_edges(g,chunk,NIBBLES+1)?;
+                    graph_cost=graph_cost.checked_add(edges.len()).ok_or("value graph budget")?;
+                    if graph_cost>MAX_DOMAIN_GRAPH_COST{return Err("value domain graph budget".into());}
+                    let (atoms,links):(Vec<_>,Vec<_>)=edges.into_iter().partition(|n|positions.contains_key(n));
+                    if links.len()>1{return Err("invalid extended text next link".into());}
+                    next=links.first().copied();
+                    let block=decode_atoms(&atoms,&positions)?;
+                    let data=chunk_bytes(&block)?;
+                    if next.is_some()&&data.len()!=TEXT_CHUNK_BYTES{return Err("noncanonical extended text chunk".into());}
+                    if raw.len().checked_add(data.len()).is_none_or(|n|n>Bytes::MAX_LEN){return Err("text byte budget".into());}
+                    raw.extend_from_slice(data);
                 }
-            }
-            let mut raw = [0u8; 16];
-            for (i, pair) in nibbles.chunks_exact(2).enumerate() {
-                raw[i] = (pair[0].ok_or("missing value nibble")? << 4)
-                    | pair[1].ok_or("missing value nibble")?;
-            }
-            if values.insert(Key128(raw), value).is_some() {
-                return Err("duplicate immutable value identity".into());
-            }
+                validate_text(&raw)?;
+                if raw.len()<=TEXT_CHUNK_BYTES{return Err("noncanonical extended text".into());}
+                ExactValue::Text(raw)
+            }else{return Err("invalid value identity payload".into());};
+            if values.insert(key,value).is_some(){return Err("duplicate immutable value identity".into());}
         }
         Ok(Self {
             grant,
             members,
             atoms,
             values,
+            graph_cost,
         })
     }
 }
@@ -289,40 +325,59 @@ pub(crate) struct ValueOverlay {
     remaining: usize,
 }
 impl ValueOverlay {
-    pub(crate) fn prepare(store: &Store, grant: ValueGrant) -> R<Self> {
-        Ok(Self {
-            view: DomainView::prepare(store, grant,MAX_NEW)?,
-            remaining: grant.quota,
-        })
+    fn prepare_exact(store:&Store,grant:ValueGrant)->R<Self>{
+        Ok(Self{view:DomainView::prepare(store,grant,MAX_NEW)?,remaining:grant.quota})
     }
-    pub(crate) fn lookup(&self, key: Key128) -> Option<NodeId> {
-        self.view.values.get(&key).copied()
+    pub(crate) fn prepare(store:&Store,grant:ValueGrant)->R<Self>{
+        let overlay=Self::prepare_exact(store,grant)?;
+        if overlay.view.values.keys().any(|v|matches!(v,ExactValue::Text(_))){
+            return Err("extended text in fixed key domain".into());
+        }
+        Ok(overlay)
     }
-    pub(crate) fn intern(&mut self, builder: &mut ChangeSetBuilder, key: Key128) -> R<NodeId> {
-        if self.view.grant.quota == 0 {
-            return Err("value intern denied by read-only grant".into());
+    pub(crate) fn lookup(&self,key:Key128)->Option<NodeId>{self.lookup_exact(&ExactValue::Compact(key))}
+    fn lookup_exact(&self,key:&ExactValue)->Option<NodeId>{self.view.values.get(key).copied()}
+    pub(crate) fn intern(&mut self,builder:&mut ChangeSetBuilder,key:Key128)->R<NodeId>{
+        self.intern_exact(builder,ExactValue::Compact(key))
+    }
+    fn intern_exact(&mut self,builder:&mut ChangeSetBuilder,key:ExactValue)->R<NodeId>{
+        if self.view.grant.quota==0{return Err("value intern denied by read-only grant".into());}
+        if let Some(value)=self.lookup_exact(&key){return Ok(value);}
+        if self.remaining==0||self.view.values.len()>=MAX_MEMBERS{return Err("value intern quota or domain capacity".into());}
+        let (chunks,cost)=match &key{
+            ExactValue::Compact(_)=>(0,NIBBLES+3),
+            ExactValue::Text(raw)=>{
+                validate_text(raw)?;
+                if raw.len()<=TEXT_CHUNK_BYTES{return Err("noncanonical extended text".into());}
+                let chunks=raw.len().div_ceil(TEXT_CHUNK_BYTES);
+                (chunks,3+chunks*(NIBBLES+1))
+            }
+        };
+        let graph_cost=self.view.graph_cost.checked_add(cost).ok_or("value graph budget")?;
+        if graph_cost>MAX_DOMAIN_GRAPH_COST{return Err("value domain graph budget".into());}
+        if builder.peek_next_id().checked_add((1+chunks+4) as u64).is_none(){return Err("value node identity exhausted".into());}
+        self.remaining-=1;
+        let value=builder.create_node();
+        builder.connect(self.view.members,value).connect(value,self.view.grant.kind).connect(value,self.view.grant.root);
+        match &key{
+            ExactValue::Compact(key)=>stage_atoms(builder,value,*key,&self.view.atoms),
+            ExactValue::Text(raw)=>{
+                let mut previous=value;
+                for bytes in raw.chunks(TEXT_CHUNK_BYTES){
+                    let chunk=builder.create_node();
+                    builder.connect(previous,chunk);
+                    stage_atoms(builder,chunk,compact_text(bytes),&self.view.atoms);
+                    previous=chunk;
+                }
+            }
         }
-        if let Some(value) = self.lookup(key) {
-            return Ok(value);
-        }
-        if self.remaining == 0 || self.view.values.len() >= MAX_MEMBERS {
-            return Err("value intern quota or domain capacity".into());
-        }
-        if builder.peek_next_id().checked_add(1).is_none() {
-            return Err("value node identity exhausted".into());
-        }
-        self.remaining -= 1;
-        let value = builder.create_node();
-        builder
-            .connect(self.view.members, value)
-            .connect(value, self.view.grant.kind)
-            .connect(value, self.view.grant.root);
-        for (position, nibble) in key.nibbles().enumerate() {
-            builder.connect(value, self.view.atoms[position * ALPHABET + nibble]);
-        }
-        self.view.values.insert(key, value);
+        self.view.graph_cost=graph_cost;
+        self.view.values.insert(key,value);
         Ok(value)
     }
+}
+fn stage_atoms(builder:&mut ChangeSetBuilder,value:NodeId,key:Key128,atoms:&[NodeId;ATOMS]){
+    for (position,nibble) in key.nibbles().enumerate(){builder.connect(value,atoms[position*ALPHABET+nibble]);}
 }
 
 /// Trusted typed-application binding: one fixed domain and exactly the
@@ -334,13 +389,13 @@ pub(crate) struct SequenceBinding {
 }
 struct SequenceState{
     binding:SequenceBinding,
-    ranges:Vec<(usize,usize,Key128)>,
+    ranges:Vec<(usize,usize,ExactValue)>,
     sealed:bool,
 }
 pub(crate) struct ValueBinding {
     pub(crate) grant: ValueGrant,
     pub(crate) encoding: ValueEncoding,
-    pub(crate) inputs: Vec<Key128>,
+    pub(crate) inputs: Vec<ExactValue>,
     pub(crate) slice_input: Option<Bytes>,
     pub(crate) readback: bool,
     pub(crate) sequence: Option<SequenceBinding>,
@@ -349,7 +404,7 @@ pub(crate) struct ValueBinding {
 pub(crate) struct PreparedValues {
     overlay: ValueOverlay,
     encoding: ValueEncoding,
-    inputs: Vec<Key128>,
+    inputs: Vec<ExactValue>,
     slice_input: Option<Bytes>,
     ranges: BTreeSet<(usize,usize)>,
     readback: bool,
@@ -361,7 +416,7 @@ pub(crate) struct PreparedValues {
 impl PreparedValues {
     pub(crate) fn prepare(store: &Store, binding: ValueBinding, instance_of: NodeId) -> R<Self> {
         let is_slice=binding.slice_input.is_some();
-        if (is_slice || binding.readback) && (!binding.inputs.is_empty() || binding.encoding!=ValueEncoding::Text15)
+        if (is_slice || binding.readback) && (!binding.inputs.is_empty() || binding.encoding!=ValueEncoding::Text)
             || binding.readback && binding.grant.quota!=0
             || !is_slice && !binding.readback && binding.inputs.is_empty()
             || binding.inputs.len() > MAX_INPUTS
@@ -387,7 +442,7 @@ impl PreparedValues {
                 return Err("invalid whole sequence grant".into());
             }
             ValueOverlay{view:DomainView::prepare(store,binding.grant,MAX_SEQUENCE_RANGES)?,remaining:binding.grant.quota}
-        } else {ValueOverlay::prepare(store,binding.grant)?};
+        } else {ValueOverlay::prepare_exact(store,binding.grant)?};
         for key in overlay.view.values.keys().chain(binding.inputs.iter()) {
             binding.encoding.decode(key)?;
         }
@@ -411,7 +466,7 @@ impl PreparedValues {
         self.overlay.view.grant.quota
     }
     pub(crate) fn graph_cost(&self) -> usize {
-        3 + ATOMS + (NIBBLES + 3) * self.overlay.view.values.len()
+        self.overlay.view.graph_cost
     }
     pub(crate) fn existing_inputs(&self) -> Vec<NodeId> {
         // Validation only: these domain identities are not automatically added
@@ -426,7 +481,7 @@ impl PreparedValues {
                 raw.as_slice().windows(chunk.len()).any(|window|window==chunk).then_some(*node)
             }).collect();
         }
-        self.inputs.iter().filter_map(|k|self.overlay.lookup(*k)).collect()
+        self.inputs.iter().filter_map(|k|self.overlay.lookup_exact(k)).collect()
     }
     pub(crate) fn supports(&self, i: &Import) -> bool {
         if i.alias!="keys" {return false;}
@@ -464,19 +519,20 @@ impl PreparedValues {
         }
         Bytes::new(self.encoding.decode(self.inputs.get(i).ok_or("invalid key input index")?)?)
     }
-    pub(crate) fn key(&self, b: &Bytes) -> R<Key128> {
+    pub(crate) fn key(&self, b: &Bytes) -> R<ExactValue> {
         let key = self.encoding.encode(b.as_slice())?;
         if !self.inputs.contains(&key) {
             return Err("key not granted as an input".into());
         }
         Ok(key)
     }
-    pub(crate) fn slice_key(&mut self,start:i64,end:i64)->R<Key128>{
+    pub(crate) fn slice_key(&mut self,start:i64,end:i64)->R<ExactValue>{
         if self.readback{return Err("read-only value query cannot authorize slices".into());}
         let raw=self.slice_input.as_ref().ok_or("ungranted slice input")?;
         let start=usize::try_from(start).map_err(|_|"invalid slice range")?;
         let end=usize::try_from(end).map_err(|_|"invalid slice range")?;
         let bytes=raw.as_slice().get(start..end).ok_or("invalid slice range")?;
+        if bytes.len()>TEXT_CHUNK_BYTES{return Err("slice chunk byte budget".into());}
         let key=self.encoding.encode(bytes)?;
         if let Some(sequence)=&mut self.sequence{
             if sequence.sealed{return Err("whole sequence already sealed".into());}
@@ -490,7 +546,7 @@ impl PreparedValues {
                 let width=if first<128{1}else if first<224{2}else if first<240{3}else{4};
                 if end-start+width<=15{return Err("whole sequence noncanonical range".into());}
             }
-            sequence.ranges.push((start,end,key));
+            sequence.ranges.push((start,end,key.clone()));
             return Ok(key);
         }
         if !self.ranges.contains(&(start,end)) && self.ranges.len()>=MAX_SLICE_RANGES{
@@ -509,8 +565,8 @@ impl PreparedValues {
             return Err("whole sequence incomplete coverage or extent".into());
         }
         for (i,field) in plan.ordered_fields.iter().enumerate(){
-            let key=sequence.ranges.get(i).unwrap_or(&sequence.ranges[0]).2;
-            let node=self.overlay.lookup(key).ok_or("whole sequence missing range identity")?;
+            let key=&sequence.ranges.get(i).unwrap_or(&sequence.ranges[0]).2;
+            let node=self.overlay.lookup_exact(key).ok_or("whole sequence missing range identity")?;
             if values.get(field)!=Some(&node){
                 return Err("whole sequence field order or padding".into());
             }
@@ -531,12 +587,8 @@ impl PreparedValues {
             .ok_or("value not in granted domain")?;
         Bytes::new(self.encoding.decode(key)?)
     }
-    pub(crate) fn lookup(&self, key: Key128) -> Option<NodeId> {
-        self.overlay.lookup(key)
-    }
-    pub(crate) fn intern(&mut self, builder: &mut ChangeSetBuilder, key: Key128) -> R<NodeId> {
-        self.overlay.intern(builder, key)
-    }
+    pub(crate) fn lookup(&self,key:&ExactValue)->Option<NodeId>{self.overlay.lookup_exact(key)}
+    pub(crate) fn intern(&mut self,builder:&mut ChangeSetBuilder,key:ExactValue)->R<NodeId>{self.overlay.intern_exact(builder,key)}
 }
 
 /// The isolated harness owns one exclusive Store root transaction. It uses
@@ -819,7 +871,7 @@ fn main()->Int {
     }
     #[test]
     fn text15_identity_roundtrips_exact_bytes_and_rejects_noncanonical_input() {
-        let e = ValueEncoding::Text15;
+        let e = ValueEncoding::Text;
         for raw in ["a", "tea cup", "茶", "🙂", "é", "e\u{301}", "123456789012345"] {
             let key = e.encode(raw.as_bytes()).unwrap();
             assert_eq!(e.decode(&key).unwrap(), raw.as_bytes());
@@ -827,12 +879,51 @@ fn main()->Int {
             assert_eq!(e.parse_input(&wire).unwrap(), key);
         }
         assert_ne!(e.encode("é".as_bytes()).unwrap(),e.encode("e\u{301}".as_bytes()).unwrap());
-        for bad in ["text:", "text:0", "text:FF", "text:ff", "text:00", "text:61zz", "text:31323334353637383930313233343536", KEY_A] {
+        for bad in ["text:", "text:0", "text:FF", "text:ff", "text:00", "text:61zz", KEY_A] {
             assert!(e.parse_input(bad).is_err(), "{bad}");
         }
-        let mut noncanonical=e.encode(b"a").unwrap();
+        let mut noncanonical=compact_text(b"a");
         noncanonical.0[15]=1;
-        assert!(e.decode(&noncanonical).is_err());
+        assert!(e.decode(&ExactValue::Compact(noncanonical)).is_err());
+    }
+    #[test]
+    fn extended_text_chain_roundtrips_exact_content_and_rejects_corrupt_links(){
+        let f=Fixture::new();let mut s=f.open();
+        let write=grant(&s,false,4);let read=grant(&s,false,0);
+        let encoding=ValueEncoding::Text;
+        let values=["legacy".to_owned(),"12345678901234茶🙂测试".to_owned(),"12345678901234茶🙂测式".to_owned(),"x".repeat(4096)];
+        let encoded=values.iter().map(|v|encoding.encode(v.as_bytes()).unwrap()).collect::<Vec<_>>();
+        let mut overlay=ValueOverlay::prepare_exact(&s,write).unwrap();
+        let mut builder=s.builder();
+        let ids=encoded.iter().map(|key|overlay.intern_exact(&mut builder,key.clone()).unwrap()).collect::<Vec<_>>();
+        assert_eq!(ids.iter().copied().collect::<BTreeSet<_>>().len(),4);
+        assert_eq!(overlay.intern_exact(&mut builder,encoded[1].clone()).unwrap(),ids[1]);
+        s.commit(&builder.build()).unwrap();
+        drop(s);
+        let mut s=f.open();
+        let before=snapshot(&s);
+        let view=DomainView::prepare(&s,read,MAX_NEW).unwrap();
+        for (i,key) in encoded.iter().enumerate(){
+            assert_eq!(view.values.get(key),Some(&ids[i]));
+            assert_eq!(encoding.decode(key).unwrap(),values[i].as_bytes());
+        }
+        let binding=ValueBinding{grant:read,encoding,inputs:vec![],slice_input:None,readback:true,sequence:None,fields:BTreeSet::new()};
+        let prepared=PreparedValues::prepare(&s,binding,read.kind).unwrap();
+        for (i,id) in ids.iter().enumerate(){
+            assert_eq!(prepared.bytes_for(*id).unwrap().as_slice(),values[i].as_bytes());
+        }
+        assert!(ValueOverlay::prepare(&s,read).is_err());
+        let mut overlay=ValueOverlay::prepare_exact(&s,write).unwrap();
+        let mut builder=s.builder();
+        let too_large=encoding.encode(&vec![b'z';Bytes::MAX_LEN]).unwrap();
+        assert!(overlay.intern_exact(&mut builder,too_large).is_err());
+        assert_eq!(builder.len(),0);
+        assert_eq!(snapshot(&s),before);
+        // A chunk cannot be shared, cyclic, or masquerade as a domain value.
+        let head=s.graph().outgoing(ids[1]).into_iter().find(|n|*n!=read.kind&&*n!=read.root).unwrap();
+        let mut corrupt=s.builder();corrupt.connect(ids[2],head);
+        s.commit(&corrupt.build()).unwrap();
+        assert!(DomainView::prepare(&s,read,MAX_NEW).is_err());
     }
     #[test]
     fn text15_typed_domain_rejects_noncanonical_graph_value_before_effects() {
@@ -840,9 +931,9 @@ fn main()->Int {
         let mut s=f.open();
         let write=grant(&s,false,1);
         let read=grant(&s,false,0);
-        let e=ValueEncoding::Text15;
+        let e=ValueEncoding::Text;
         let good=e.encode("茶".as_bytes()).unwrap();
-        let mut bad=e.encode(b"a").unwrap();
+        let mut bad=compact_text(b"a");
         bad.0[15]=1;
         // A structurally valid legacy key layout but invalid canonical text.
         run_value_program(&prog(WRITE), &mut s, write, &[bad]).unwrap();
@@ -877,14 +968,14 @@ fn main()->Int {
         );
         assert_eq!(committed.symbols, initial.symbols);
         let a = DomainView::prepare(&s, read,MAX_NEW).unwrap();
-        let va = a.values[&key(KEY_A)];
-        let vb = a.values[&key(KEY_B)];
+        let va = a.values[&ExactValue::Compact(key(KEY_A))];
+        let vb = a.values[&ExactValue::Compact(key(KEY_B))];
         assert_ne!(va, vb);
         drop(s);
         let mut s = f.open();
         let a = DomainView::prepare(&s, read,MAX_NEW).unwrap();
-        assert_eq!(a.values[&key(KEY_A)], va);
-        assert_eq!(a.values[&key(KEY_B)], vb);
+        assert_eq!(a.values[&ExactValue::Compact(key(KEY_A))], va);
+        assert_eq!(a.values[&ExactValue::Compact(key(KEY_B))], vb);
         assert_eq!(
             run_value_program(&prog(READ), &mut s, read, &[key(KEY_A)])
                 .unwrap()
@@ -906,7 +997,7 @@ fn main()->Int {
             Val::Int(0)
         );
         run_value_program(&prog(WRITE), &mut s, b, &[key(KEY_A)]).unwrap();
-        assert_ne!(DomainView::prepare(&s, b,MAX_NEW).unwrap().values[&key(KEY_A)], va);
+        assert_ne!(DomainView::prepare(&s, b,MAX_NEW).unwrap().values[&ExactValue::Compact(key(KEY_A))], va);
         let wrong = ValueGrant {
             scope: b.scope,
             ..write
@@ -984,7 +1075,7 @@ fn main()->Int {
         assert_eq!(s.commits(), initial.revision + 1);
         assert!(s.graph().exists(business, value));
         assert_eq!(
-            DomainView::prepare(&s, g,MAX_NEW).unwrap().values[&key(KEY_A)],
+            DomainView::prepare(&s, g,MAX_NEW).unwrap().values[&ExactValue::Compact(key(KEY_A))],
             value
         );
     }
@@ -995,7 +1086,7 @@ fn main()->Int {
         let g = grant(&s, false, 1);
         run_value_program(&prog(WRITE), &mut s, g, &[key(KEY_C)]).unwrap();
         let view = DomainView::prepare(&s, g,MAX_NEW).unwrap();
-        let original = view.values[&key(KEY_C)];
+        let original = view.values[&ExactValue::Compact(key(KEY_C))];
         assert!(s.symbols().labels_of(original).is_empty());
         let mut b = s.builder();
         let duplicate = b.create_node();

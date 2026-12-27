@@ -237,6 +237,19 @@ tests: 49 passed (one explicit child-process helper ignored); storage tests:
 15 passed. No failures. This is not full cross-platform validation or a release.
 See [the three-version comparison](RELATION-EVOLUTION-COMPARISON.md).
 
+### Exact text values are first-class relation endpoints
+
+`text-domain` keeps the historical compact graph layout for existing short
+text. Longer text uses a private ordered chain of compact byte chunks behind
+one value identity. Exact UTF-8 bytes, not a digest, determine equality within
+the declared domain. Distinct business objects may reference the same textual
+value; separate domains do not share value identities. No migration of existing
+short values or new source declaration is required. The older runtime cannot
+read the new extended representation. The current bounded domain traversal
+budget and nonempty non-NUL UTF-8 contract still apply; this removes the fixed
+15-byte identifier limit, not the need for resource limits. Explicit slice and
+segmented sequence operations retain their 15-byte chunk contract.
+
 ### Additive evolution with exact dynamic identities
 
 Existing key/text-domain layouts and existing operations' value bindings

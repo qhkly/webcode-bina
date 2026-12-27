@@ -5,6 +5,11 @@ every possible term in advance. Bina itself defines the tag association,
 duplicate detection and lookup in two separate scoped graph domains. The
 existing typed reference host validates and executes these operations.
 
+> Current candidate: exact whole-text values now extend beyond the original
+> 15-byte pilot using one durable value identity and private ordered chunks.
+> The original bounds and measurements below describe the initial pilot;
+> explicit slice/sequence chunks still use that compact width.
+
 ## Contract
 
 `text-domain public-words CatalogWord public-scope` chooses an explicit

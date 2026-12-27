@@ -1645,3 +1645,191 @@ fn overlapping_dynamic_registration_and_evolution_preserve_every_acknowledged_id
         assert_eq!(store.graph().outgoing(store.symbols().resolve(root).unwrap()).len(),3);
     }
 }
+
+// Declaration-added names and ordinary constructor-created members deliberately
+// coexist in the same typed collection. Neither is a different business class.
+fn named_growth(f: &Fixture) -> (String, String) {
+    let old = OLD.to_owned() + "op make make-device.bina Borrower - equipment:r equipment 0 created\n";
+    let new = old.replace("collection borrowers Borrower unheld alice bob",
+        "object Borrower carol membership=staff\ncollection borrowers Borrower unheld alice bob carol")
+        .replace("collection equipment Device camera projector",
+        "object Device lens held-by=unheld\nobject Device spare held-by=carol\ncollection equipment Device camera projector lens\ncollection reserve-equipment Device spare")
+        + "class Assignment assignment-old:Borrower assignment-new:Borrower\nobject Assignment pairing assignment-old=alice assignment-new=carol\ncollection assignments Assignment pairing\nop pair pair.bina Assignment,Borrower,Borrower - assignments:r,borrowers:r - 0 matched\n";
+    fs::write(f.0.join("named-v1.bapp"), &old).unwrap();
+    fs::write(f.0.join("named-v2.bapp"), &new).unwrap();
+    fs::write(f.0.join("pair.bina"), r#"import refs.input(index:Int)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+fn main()->Int {let pair:Ref=refs.input(1);if refs.get(pair,"assignment-old")==refs.input(2) && refs.get(pair,"assignment-new")==refs.input(3) {1}else{0}}"#).unwrap();
+    fs::write(f.0.join("make-device.bina"), r#"import refs.input(index:Int)->Ref;
+import refs.create(field:Bytes,value:Ref)->Ref;
+fn main()->Int {let device:Ref=refs.create("held-by",refs.input(1));1}"#).unwrap();
+    (old, new)
+}
+
+fn named_store(f: &Fixture) {
+    named_growth(f);
+    fs::create_dir(f.0.join("named-store")).unwrap();
+    f.expect(&["app","named-v1.bapp","named-store","init"],r#"{"result":"initialized"}"#);
+    f.expect(&["app","named-v1.bapp","named-store","borrow","camera","alice"],r#"{"result":"borrowed"}"#);
+    f.expect(&["app","named-v1.bapp","named-store","make","bob"],r#"{"created":1}"#);
+}
+
+#[test]
+fn named_evolution_objects_only_are_an_additive_change() {
+    let f=Fixture::new();
+    fs::write(f.0.join("names-only.bapp"), OLD.replace("objects Tag staff","objects Tag staff contractor")).unwrap();
+    let (staff, camera, revision)={let s=f.store();(s.symbols().resolve("staff").unwrap(),s.symbols().resolve("camera").unwrap(),s.commits())};
+    f.expect(&["app-evolve","old.bapp","names-only.bapp","store"],r#"{"result":"evolved"}"#);
+    {let s=f.store();
+        assert_eq!(s.symbols().resolve("staff"),Some(staff));
+        assert_eq!(s.symbols().resolve("camera"),Some(camera));
+        assert_ne!(s.symbols().resolve("contractor").unwrap(),staff);
+        assert_eq!(s.commits(),revision+1);
+    }
+    f.expect(&["app","names-only.bapp","store","held","camera","alice"],r#"{"held":1}"#);
+    let after=fs::read(f.wal()).unwrap();
+    f.expect(&["app-evolve","old.bapp","names-only.bapp","store"],r#"{"result":"already-evolved"}"#);
+    assert_eq!(fs::read(f.wal()).unwrap(),after);
+}
+
+#[test]
+fn named_evolution_preserves_identity_live_members_and_existing_operations() {
+    let f=Fixture::new();
+    named_store(&f);
+    let path=f.0.join("named-store");
+    let (ids,members,edges,revision)={
+        let s=Store::open(&path).unwrap();
+        let ids=["staff","alice","bob","camera","projector","borrowers","equipment"].map(|n|s.symbols().resolve(n).unwrap());
+        let members=s.graph().outgoing(ids[6]);
+        assert_eq!(members.len(),3);
+        (ids,members,s.graph().links().collect::<std::collections::BTreeSet<_>>(),s.commits())
+    };
+    f.expect(&["app-evolve","named-v1.bapp","named-v2.bapp","named-store"],r#"{"result":"evolved"}"#);
+    {
+        let s=Store::open(&path).unwrap();
+        assert_eq!(ids,["staff","alice","bob","camera","projector","borrowers","equipment"].map(|n|s.symbols().resolve(n).unwrap()));
+        assert!(edges.is_subset(&s.graph().links().collect()));
+        let carol=s.symbols().resolve("carol").unwrap();
+        let lens=s.symbols().resolve("lens").unwrap();
+        let spare=s.symbols().resolve("spare").unwrap();
+        let reserve=s.symbols().resolve("reserve-equipment").unwrap();
+        assert!(s.graph().exists(ids[5],carol));
+        assert_eq!(s.graph().out_degree(ids[5]),4);
+        assert_eq!(s.graph().out_degree(ids[6]),4);
+        assert!(members.iter().all(|&m|s.graph().exists(ids[6],m)));
+        assert!(s.graph().exists(ids[6],lens));
+        assert_eq!(s.graph().outgoing(reserve),vec![spare]);
+        assert_eq!(s.commits(),revision+1);
+    }
+    f.expect(&["app","named-v2.bapp","named-store","held","camera","alice"],r#"{"held":1}"#);
+    f.expect(&["app","named-v2.bapp","named-store","borrow","lens","carol"],r#"{"result":"borrowed"}"#);
+    f.expect(&["app","named-v2.bapp","named-store","held","lens","carol"],r#"{"held":1}"#);
+    f.expect(&["app","named-v2.bapp","named-store","pair","pairing","alice","carol"],r#"{"matched":1}"#);
+    f.reject(&["app","named-v1.bapp","named-store","held","camera","alice"]);
+    let after=fs::read(path.join("wal/current.log")).unwrap();
+    f.expect(&["app-evolve","named-v1.bapp","named-v2.bapp","named-store"],r#"{"result":"already-evolved"}"#);
+    assert_eq!(fs::read(path.join("wal/current.log")).unwrap(),after);
+}
+
+#[test]
+fn named_evolution_rejects_rewrites_moves_wrong_types_and_collision_atomically() {
+    let f=Fixture::new();
+    let (old,new)=named_growth(&f);
+    let path=f.0.join("named-store");
+    fs::create_dir(&path).unwrap();
+    f.expect(&["app","named-v1.bapp","named-store","init"],r#"{"result":"initialized"}"#);
+    let snapshot=||[fs::read(path.join("kernel.bin")).unwrap(),fs::read(path.join("wal/current.log")).unwrap()];
+    let before=snapshot();
+    for bad in [
+        new.replace("object Borrower alice membership=staff\n","").replace("unheld alice bob carol","unheld bob carol").replace("assignment-old=alice","assignment-old=bob"),
+        new.replace("object Borrower alice membership=staff","objects Tag alice").replace("unheld alice bob carol","unheld bob carol").replace("assignment-old=alice","assignment-old=bob"),
+        new.replace("objects Tag staff","objects Tag staff contractor").replace("alice membership=staff","alice membership=contractor"),
+        new.replace("unheld alice bob carol","unheld bob carol").replace("collection reserve-equipment Device spare","collection reserve-equipment Device spare\ncollection other-borrowers Borrower alice"),
+        new.replace("unheld alice bob carol","unheld alice bob carol staff"),
+        new.replace("equipment:w - 1","equipment:w - 2"),
+        new.replace("collection borrowers Borrower unheld alice bob carol","collection borrowers Borrower unheld alice bob carol\ncollection duplicate Borrower carol"),
+    ] {
+        fs::write(f.0.join("named-bad.bapp"),bad).unwrap();
+        f.reject(&["app-evolve","named-v1.bapp","named-bad.bapp","named-store"]);
+        assert_eq!(snapshot(),before);
+    }
+    // An old seed that was not previously a member must not be newly granted access.
+    fs::write(f.0.join("uncollected-v1.bapp"),old.replace("collection borrowers Borrower unheld alice bob","object Borrower detached membership=staff\ncollection borrowers Borrower unheld alice bob")).unwrap();
+    fs::create_dir(f.0.join("uncollected-store")).unwrap();
+    f.expect(&["app","uncollected-v1.bapp","uncollected-store","init"],r#"{"result":"initialized"}"#);
+    fs::write(f.0.join("uncollected-v2.bapp"),old.replace("collection borrowers Borrower unheld alice bob","object Borrower detached membership=staff\nobject Borrower carol membership=staff\ncollection borrowers Borrower unheld alice bob detached carol")).unwrap();
+    let detached=fs::read(f.0.join("uncollected-store/wal/current.log")).unwrap();
+    f.reject(&["app-evolve","uncollected-v1.bapp","uncollected-v2.bapp","uncollected-store"]);
+    assert_eq!(fs::read(f.0.join("uncollected-store/wal/current.log")).unwrap(),detached);
+    {
+        let mut s=Store::open(&path).unwrap();
+        let mut b=s.builder();
+        let node=b.create_node();
+        b.bind_symbol("carol",node);
+        s.commit(&b.build()).unwrap();
+    }
+    let collision=snapshot();
+    f.reject(&["app-evolve","named-v1.bapp","named-v2.bapp","named-store"]);
+    assert_eq!(snapshot(),collision);
+}
+
+#[test]
+fn named_evolution_torn_wal_restores_old_membership_and_binding() {
+    let f=Fixture::new();
+    named_store(&f);
+    let path=f.0.join("named-store");
+    let wal=path.join("wal/current.log");
+    let before=fs::read(&wal).unwrap();
+    let members={let s=Store::open(&path).unwrap();s.graph().outgoing(s.symbols().resolve("equipment").unwrap())};
+    f.expect(&["app-evolve","named-v1.bapp","named-v2.bapp","named-store"],r#"{"result":"evolved"}"#);
+    let after=fs::read(&wal).unwrap();
+    assert!(after.len()>before.len()+1);
+    fs::OpenOptions::new().write(true).open(&wal).unwrap().set_len((before.len()+(after.len()-before.len())/2)as u64).unwrap();
+    f.expect(&["app","named-v1.bapp","named-store","held","camera","alice"],r#"{"held":1}"#);
+    {let s=Store::open(&path).unwrap();
+        assert!(s.symbols().resolve("carol").is_none());
+        assert_eq!(s.graph().outgoing(s.symbols().resolve("equipment").unwrap()),members);
+    }
+    assert_eq!(fs::read(&wal).unwrap(),before);
+    f.reject(&["app","named-v2.bapp","named-store","held","camera","alice"]);
+    f.expect(&["app-evolve","named-v1.bapp","named-v2.bapp","named-store"],r#"{"result":"evolved"}"#);
+    f.expect(&["app","named-v2.bapp","named-store","borrow","lens","carol"],r#"{"result":"borrowed"}"#);
+}
+
+#[test]
+fn named_evolution_checks_live_membership_even_without_new_fields() {
+    let f=Fixture::new();
+    fs::write(f.0.join("names-only.bapp"),OLD.replace("objects Tag staff","objects Tag staff contractor")).unwrap();
+    {
+        let mut s=f.store();
+        let root=s.symbols().resolve("borrowers").unwrap();
+        let alice=s.symbols().resolve("alice").unwrap();
+        let mut b=s.builder();
+        b.disconnect(root,alice);
+        s.commit(&b.build()).unwrap();
+    }
+    let before=fs::read(f.wal()).unwrap();
+    let kernel=fs::read(f.0.join("store/kernel.bin")).unwrap();
+    let result=f.run(&["app-evolve","old.bapp","names-only.bapp","store"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("existing seed collection membership mismatch"));
+    assert_eq!(fs::read(f.wal()).unwrap(),before);
+    assert_eq!(fs::read(f.0.join("store/kernel.bin")).unwrap(),kernel);
+}
+
+#[test]
+fn named_evolution_new_seed_and_required_field_have_distinct_initialization() {
+    for shared in [false,true] {
+        let f=Fixture::new();
+        let new=upgraded().replace("collection equipment Device camera projector",
+            "object Device lens held-by=unheld condition=damaged\ncollection equipment Device camera projector lens");
+        fs::write(f.0.join("new-seed-field.bapp"),new).unwrap();
+        let mut args=vec!["app-evolve","old.bapp","new-seed-field.bapp","store"];
+        if shared {args.push("--shared-defaults");}
+        f.expect(&args,r#"{"result":"evolved"}"#);
+        f.expect(&["app","new-seed-field.bapp","store","held","camera","alice"],r#"{"held":1}"#);
+        f.expect(&["app","new-seed-field.bapp","store","inspect-condition","camera","normal"],r#"{"matches":1}"#);
+        f.expect(&["app","new-seed-field.bapp","store","inspect-condition","lens","damaged"],r#"{"matches":1}"#);
+        f.expect(&args,r#"{"result":"already-evolved"}"#);
+    }
+}

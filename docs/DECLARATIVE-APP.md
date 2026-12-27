@@ -204,8 +204,18 @@ types, scopes and write budgets must remain compatible. New required fields
 need a typed explicit `default Class field object` declaration; omitted
 seed values are filled from that declaration (not guessed). New classes can
 have their own typed fields, seed objects and collections. Existing classes
-can receive new fields, but existing collections keep their members; adding
-new seed objects to old classes is not supported by this pilot.
+can receive new fields and new named seed objects of their existing exact
+type. An existing collection keeps its class and every existing member; it
+can append only newly declared seed objects of its type. New collections
+can use an existing class, but also only admit new seed objects. Moving old
+objects between collections or newly granting collection membership to an
+old uncollected seed is rejected. Actual runtime-created members remain
+unchanged; the live graph and seed bindings are checked even when no field
+is added. A new name must not collide with an existing graph symbol.
+Existing operations can accept a newly declared object of the same input
+type under their unchanged scopes and budgets. This is declaration evolution
+for named initialization facts, distinct from ordinary runtime constructors
+that add data without changing the declaration.
 One WAL change set installs the new definition, seed, membership and default
 relations and retargets the current fingerprint alias on the same application
 identity. Existing object IDs and stored values are not replaced. Default targets

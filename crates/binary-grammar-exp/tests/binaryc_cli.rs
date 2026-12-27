@@ -84,6 +84,44 @@ fn typed_graph_and_native_agree() {
     fs::remove_dir_all(d).unwrap();
 }
 #[test]
+fn check_source_reports_proven_locations_and_preserves_cli_contract() {
+    let d = dir();
+    let p = source(&d, "fn okay()->Bool { true }\r\nfn main()->Int {\r\n    true\r\n}\r\n");
+    let result = invoke(&["check", &p]);
+    assert_eq!(result.status.code(), Some(1));
+    assert!(result.stdout.is_empty());
+    let expected = format!("bina: type error: function return type\n  --> {p}:3:5");
+    assert_eq!(String::from_utf8_lossy(&result.stderr).trim(), expected);
+
+    let utf8 = "fn main()->Int { let label:Bytes=\"茶😀\"; let n:Int=true; n }";
+    let p = source(&d, utf8);
+    let column = utf8[..utf8.find("true").unwrap()].chars().count() + 1;
+    let result = invoke(&["check", &p]);
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&result.stderr).trim(),
+        format!("bina: type error: variable initializer\n  --> {p}:1:{column}"));
+
+    // The machine contract remains JSON on stdout and the plain error on stderr.
+    let result = invoke(&["check-json", &p]);
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&result.stderr).trim(),
+        "bina: type error: variable initializer");
+    assert!(out(&result).contains(&format!("\"start_column\":{column},")));
+    assert!(out(&result).contains("\"ok\":false,"));
+
+    // No source span is known for a source-independent error.
+    let p = source(&d, "fn helper()->Int {42}");
+    let result = invoke(&["check", &p]);
+    assert_eq!(result.status.code(), Some(1));
+    assert!(!String::from_utf8_lossy(&result.stderr).contains("-->"));
+
+    let p = source(&d, "fn main()->Int { 42 }");
+    assert_eq!(out(&ok(&["check", &p])), "OK: Int");
+    assert_eq!(out(&ok(&["run", &p])), "42");
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
 fn bad_types_and_syntax_are_rejected_before_execution() {
     let d = dir();
     for s in [

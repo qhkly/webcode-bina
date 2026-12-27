@@ -85,6 +85,7 @@ pub struct App {
     interface:Option<String>,
     interface_versions:BTreeMap<String,String>,
     interface_command:Option<(String,String)>,
+    interface_text_reads:BTreeSet<String>,
     value_domains:BTreeMap<String,ValueDomainDecl>,
     value_uses:BTreeMap<String,ValueUseDecl>,
     classes: BTreeMap<String, Fields>,
@@ -172,6 +173,7 @@ impl App {
             interface:None,
             interface_versions:BTreeMap::new(),
             interface_command:None,
+            interface_text_reads:BTreeSet::new(),
             value_domains:BTreeMap::new(),
             value_uses:BTreeMap::new(),
             classes: BTreeMap::new(),
@@ -202,6 +204,7 @@ impl App {
                     },
                     ["interface",label] => {if app.interface.is_some(){return Err("duplicate interface identity".into());}app.interface=Some(name(label)?);Ok(())},
                     ["interface-version",operation,version] => put(&mut app.interface_versions,name(operation)?,name(version)?),
+                    ["interface-text-read",operation] => {if !app.interface_text_reads.insert(name(operation)?){return Err("duplicate interface text read".into());}Ok(())},
                     ["interface-command",operation,digest] => {
                         if app.interface_command.is_some() || digest.len()!=64 || !digest.bytes().all(|b|b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
                             return Err("one local command and lowercase sha256 source digest required".into());
@@ -386,15 +389,29 @@ impl App {
             }
         }
         let value_kinds=self.value_domains.values().map(|d|d.kind.as_str()).collect::<BTreeSet<_>>();
-        // A value-domain interface is allowed only as an explicitly marked
-        // command pilot. Ordinary services still refuse it; every dynamic
-        // method requires an explicit semantic revision and typed wire shape.
-        if self.interface.is_some() && self.value_domains.values().any(|d|d.encoding==ValueEncoding::Text){
-            return Err("text domains are local only; no remote interface".into());
+        // Explicitly marked exact-text methods form a separate read-only HTTP
+        // interface. All other value-domain methods remain local, including
+        // constructors and Key128 commands. Old command pilots are unchanged.
+        if !self.interface_text_reads.is_empty() {
+            if self.interface.is_none() || self.interface_command.is_some(){
+                return Err("text read interface requires an interface without a command".into());
+            }
+            for method in &self.interface_text_reads {
+                let op=self.operations.get(method).ok_or("unknown interface text read")?;
+                let u=self.value_uses.get(method).ok_or("text read requires explicit value use")?;
+                let d=self.value_domains.get(&u.domain).ok_or("unknown text read domain")?;
+                if !self.interface_versions.contains_key(method) || ["status","init","quit"].contains(&method.as_str())
+                    || d.encoding!=ValueEncoding::Text || !matches!(u.mode,ValueUseMode::Exact)
+                    || u.quota!=0 || !u.fields.is_empty() || op.create.is_some() || op.writes!=0 || op.scopes.iter().any(|(_,w)|*w){
+                    return Err("interface text read requires explicit version, exact text domain and zero write authority".into());
+                }
+            }
+        } else if self.interface.is_some() && self.value_domains.values().any(|d|d.encoding==ValueEncoding::Text){
+            return Err("text domains are local only; no remote interface without explicit text read".into());
         }
         if !self.value_domains.is_empty(){
             if !self.artifacts.is_empty(){return Err("value-domain native artifacts are not supported".into());}
-            if self.interface.is_some() {
+            if self.interface.is_some() && self.interface_text_reads.is_empty() {
                 let command=self.interface_command.as_ref().ok_or("dynamic interface requires explicit command pilot")?;
                 if !self.value_uses.get(&command.0).is_some_and(|u|u.quota>0) ||
                     self.value_uses.keys().any(|n|!self.interface_versions.contains_key(n)){
@@ -662,6 +679,9 @@ impl App {
                     if slice_input.is_some(){return Err("only one slice input is permitted".into());}
                     slice_input=Some(encoding.parse_slice_input(arg)?);
                 }else{
+                    if self.interface_text_reads.contains(operation) && encoding==ValueEncoding::Text {
+                        crate::value_domain::validate_short_text_wire(arg)?;
+                    }
                     key_inputs.push(encoding.parse_input(arg)?);
                 }
                 continue;

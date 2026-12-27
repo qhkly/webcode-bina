@@ -123,6 +123,11 @@ impl ValueEncoding {
     }
 }
 
+// Existing versioned native/browser read contracts keep their short wire
+// limit. Extended storage support does not silently broaden published APIs.
+pub(crate) fn validate_short_text_wire(raw:&str)->R<()>{
+    parse_text_wire(raw,TEXT_CHUNK_BYTES).map(|_|())
+}
 fn parse_text_wire(raw: &str, max: usize) -> R<Bytes> {
     let hex = raw.strip_prefix("text:").ok_or("text input needs text: followed by lowercase UTF-8 hex")?;
     if hex.is_empty() || hex.len() > max*2 || hex.len()%2 != 0
@@ -323,6 +328,11 @@ impl DomainView {
 pub(crate) struct ValueOverlay {
     view: DomainView,
     remaining: usize,
+}
+pub(crate) fn validate_text_domain(store:&Store,grant:ValueGrant)->R<()>{
+    let overlay=ValueOverlay::prepare_exact(store,grant)?;
+    for key in overlay.view.values.keys(){ValueEncoding::Text.decode(key)?;}
+    Ok(())
 }
 impl ValueOverlay {
     fn prepare_exact(store:&Store,grant:ValueGrant)->R<Self>{

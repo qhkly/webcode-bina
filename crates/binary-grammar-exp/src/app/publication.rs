@@ -37,7 +37,15 @@ pub(super) fn current(app: &App, store: &Store) -> R<Option<Publication>> {
     let (service, service_root) = identity(app, store)?;
     let root_name = root_label(&service);
     let root = store.symbols().resolve(&root_name);
-    let expected = app.operations.len() + usize::from(root.is_some());
+    let declared = if app.interface_text_reads.is_empty() {
+        app.operations.len()
+    } else {
+        // Text-only publication is the explicit graph subset, not every local
+        // constructor/read. Validate every declared member before publishing.
+        for name in &app.interface_text_reads { app.checked_public_method(store,name)?; }
+        app.interface_text_reads.len()
+    };
+    let expected = declared + usize::from(root.is_some());
     if store.graph().degree(service_root).0 != expected {
         return Err("interface publication service graph mismatch".into());
     }

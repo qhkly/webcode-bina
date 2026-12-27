@@ -94,8 +94,14 @@ op count count.bina Shelf - library:r - 0 count
   `result=0:sold-out,1:created,...` for an integer result mapping.
   An unmapped result code returns `{"result_code":N}` as a successful
   integer result, not an apparent rollback after the transaction committed.
-  Programs must type check to Int before execution. No other implicit host
-  capability is provided.
+  Local application operations may declare `text=value` to return a complete
+  UTF-8 JSON string in the named property. Their guest return type must be
+  Bytes; invalid UTF-8 fails before any graph commit, including operations
+  that create or update objects. This does not grant any additional access
+  or return reference handles. Existing integer contracts still require Int,
+  and an existing declared output contract cannot change during evolution.
+  Published interface contracts continue to support integer results only.
+  No other implicit host capability is provided.
 
 The example below is sufficient to run the bookshelf declaration above:
 ```bina
@@ -347,3 +353,34 @@ operations cannot use full-collection counts. Legacy implicit input ordinals
 continue through the ordinary projection. Internally this is a scalar
 execution optimization, not a new language feature or a wider handle limit.
 See [10,000-member count evidence](SCALAR-RELATION-COUNT-PILOT.md).
+
+### Relation-derived record results (local application)
+
+An operation can declare `record=result` instead of an integer, enum, or text result.
+Its program returns Bool and invokes `result.record` exactly once with alternating
+UTF-8 key and scalar value (Int, Bool, or UTF-8 Bytes) arguments. Example:
+
+```
+import result.record(k:Bytes,v:Bytes,k2:Bytes,v2:Int)->Bool;
+fn main()->Bool {result.record("name","设备甲","count",1)}
+```
+
+The CLI returns `{"result":{"name":"设备甲","count":1}}`. This is an ephemeral
+projection of values read or computed by the program within one invocation,
+not a stored object, identity, new relation, or change to the graph format.
+Fields are chosen explicitly by the caller's program. Existing relationship
+authority still governs all reads. A record permits at most 32 unique nonempty
+UTF-8 keys (256 bytes each); text uses the existing bounded Bytes type.
+Invalid values, duplicate keys, absent or repeated record construction, or false
+return fail before commit. Old result contracts are unchanged. Record outputs
+are local app contracts, not yet published interface contracts.
+
+Compatible local operation-only declaration changes may evolve the existing
+application without adding a schema field. New independent value domains may
+also be installed additively using the same initialization layout, while
+existing domain identities, encodings, and operation bindings remain unchanged.
+A new domain may use a newly introduced value kind or share a compatible
+established value kind; unrelated old kinds are not reinterpreted as value
+layouts. Read-only value readback and record projection may be introduced in the
+same upgrade. Existing operation signature, scope, creation, output and write
+budgets remain subject to the existing compatibility checks.

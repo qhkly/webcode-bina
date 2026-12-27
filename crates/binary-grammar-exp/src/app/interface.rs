@@ -86,6 +86,8 @@ impl Method {
         ];
         parts.extend(op.args.iter().cloned());
         let output = match &op.output {
+            Output::Text(_) => return Err("text output is not a published interface contract".into()),
+            Output::Record(_) => return Err("record output is not a published interface contract".into()),
             Output::Int(key) => {
                 parts.extend(["int".into(), key.clone()]);
                 format!("{{\"kind\":\"Int\",\"field\":\"{key}\"}}")
@@ -274,6 +276,8 @@ impl Method {
         let ret = format!("biface-return-{version}");
         add(&mut edges, signature.clone(), ret.clone());
         match &op.output {
+            Output::Text(_) => return Err("text output is not a published interface contract".into()),
+            Output::Record(_) => return Err("record output is not a published interface contract".into()),
             Output::Int(key) => add(&mut edges, ret, format!("biface-int-{key}")),
             Output::Enum(values) => {
                 add(&mut edges, ret.clone(), "biface-enum-result".into());
@@ -492,6 +496,8 @@ impl App {
                 return Err("ambiguous public method names".into());
             }
             let labels = match &op.output {
+                Output::Text(_) => return Err("text output is not a published interface contract".into()),
+            Output::Record(_) => return Err("record output is not a published interface contract".into()),
                 Output::Int(key) => vec![format!("biface-int-{key}")],
                 Output::Enum(cases) => cases
                     .values()

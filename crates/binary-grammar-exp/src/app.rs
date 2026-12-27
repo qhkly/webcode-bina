@@ -9,7 +9,7 @@ mod evolution;
 pub use evolution::{evolve_cli,evolve_cli_with_defaults};
 mod interface;
 pub mod publication;
-use crate::reference_io::SessionMemory;
+use crate::reference_io::{SessionMemory,ResultContract};
 use crate::typed_reference_io::{run_typed_collection_impl,run_typed_point_collection,run_scalar_count,scalar_count_program,AuthorityCache};
 use crate::value_domain::{ValueBinding,ValueGrant,ValueEncoding,SequenceBinding,MAX_SEQUENCE_RANGES,install_layout};
 use crate::{
@@ -46,7 +46,7 @@ struct Collection {
     class: String,
     members: Vec<String>,
 }
-#[derive(Debug)]
+#[derive(Debug,PartialEq,Eq)]
 struct Operation {
     source: String,
     args: Vec<String>,
@@ -57,10 +57,12 @@ struct Operation {
     writes: usize,
     output: Output,
 }
-#[derive(Debug)]
+#[derive(Debug,PartialEq,Eq)]
 enum Output {
     Int(String),
     Enum(BTreeMap<i64, String>),
+    Text(String),
+    Record(String),
 }
 #[derive(Debug)]
 struct ArtifactBinding{
@@ -175,9 +177,30 @@ fn output(s: &str) -> R<Output> {
             )?;
         }
         Ok(Output::Enum(result))
+    } else if let Some(key)=s.strip_prefix("record=") {
+        Ok(Output::Record(name(key)?))
+    } else if let Some(key)=s.strip_prefix("text=") {
+        Ok(Output::Text(name(key)?))
     } else {
         Ok(Output::Int(name(s)?))
     }
+}
+// JSON string encoding is independent of graph identities. Text is validated
+// as UTF-8 by the invocation result contract before its transaction commits.
+fn json_text(value:&str)->String {
+    use std::fmt::Write;
+    let mut out=String::from("\"");
+    for c in value.chars(){match c{
+        '\"'=>out.push_str("\\\""),
+        '\\'=>out.push_str("\\\\"),
+        '\n'=>out.push_str("\\n"),
+        '\r'=>out.push_str("\\r"),
+        '\t'=>out.push_str("\\t"),
+        c if c<'\u{20}'=>{let _=write!(out,"\\u{:04x}",c as u32);},
+        c=>out.push(c),
+    }}
+    out.push('\"');
+    out
 }
 impl App {
     pub fn parse(text: &str) -> R<Self> {
@@ -769,13 +792,20 @@ impl App {
                 &owned
             }
         };
-        if program.ty() != Ty::Int {
-            return Err("app operation must return Int".into());
-        }
+        let result_contract=if matches!(op.output,Output::Record(_)){
+            if program.ty()!=Ty::Bool{return Err("app record operation must return Bool".into());}
+            ResultContract::Record
+        }else if matches!(op.output,Output::Text(_)){
+            if program.ty()!=Ty::Bytes{return Err("app text operation must return Bytes".into());}
+            ResultContract::Utf8Text
+        }else{
+            if program.ty()!=Ty::Int{return Err("app operation must return Int".into());}
+            ResultContract::Legacy
+        };
         let revision = store.commits();
         // This is an automatic execution optimization, not a new language
         // declaration. Only a pure scalar count can avoid object projection.
-        let scalar=if !op.constants.iter().any(|a|self.relations.contains_key(a))
+        let scalar=if result_contract==ResultContract::Legacy && !op.constants.iter().any(|a|self.relations.contains_key(a))
             && !self.point_operations.contains(operation)&&op.writes==0&&op.create.is_none()
             && scopes.iter().all(|s|!s.writable)&&!scopes.is_empty()
             && self.interface.is_none()&&self.value_domains.is_empty()&&self.artifacts.is_empty()
@@ -786,13 +816,15 @@ impl App {
         let relations=op.constants.iter().filter_map(|name|self.relations.get(name).map(|(source,target)|
             Ok(crate::typed_reference_io::RelationSpec{predicate:Self::id(store,name)?,
                 subject:Self::id(store,source)?,target:Self::id(store,target)?}))).collect::<R<Vec<_>>>()?;
+        let mut projected=None;
+        let mut take=|r:crate::reference_io::ReferenceRun| {projected=r.record;r.value};
         let value = if let Some(value)=scalar { value } else if self.point_operations.contains(operation) {
             let create=op.create.as_ref().map(|root| -> R<CreateGrant>{Ok(CreateGrant{root:Self::id(store,root)?,class:Self::id(store,&self.collections[root].class)?})}).transpose()?;
             let result = run_typed_point_collection(program, store, revision, vocabulary,
-                &extra, &scopes, create,op.create_limit,16384,4096,op.writes)
+                &extra, &scopes, create,op.create_limit,16384,4096,op.writes,result_contract)
                 .map_err(|message|format!("app {operation}: {message}"))?;
             if result.commit.is_some(){if let Some(banks)=session.as_deref_mut(){banks.clear();}}
-            result.value
+            take(result)
         } else if let Some(u)=use_values {
             let binding=ValueBinding{grant:self.resolve_value_grant(store,u)?,encoding:domain.ok_or("missing value domain")?.encoding,
                 inputs:key_inputs,slice_input,readback:matches!(u.mode,ValueUseMode::Read|ValueUseMode::Query|ValueUseMode::ExactRead),
@@ -803,16 +835,16 @@ impl App {
                 })}).transpose()?,fields:u.fields.iter().map(|f|Self::id(store,f)).collect::<R<_>>()?};
             let create=op.create.as_ref().map(|root| -> R<CreateGrant>{Ok(CreateGrant{root:Self::id(store,root)?,class:Self::id(store,&self.collections[root].class)?})}).transpose()?;
             let result=crate::typed_reference_io::run_typed_collection_with_relations(&program,store,revision,vocabulary,&extra,&scopes,create,op.create_limit,
-                16384,4096,op.writes,None,None,Some(binding),false,true,&relations).map_err(|message|format!("app {operation}: {message}"))?;
+                16384,4096,op.writes,None,None,Some(binding),false,true,&relations,result_contract).map_err(|message|format!("app {operation}: {message}"))?;
             if result.commit.is_some(){if let Some(banks)=session.as_deref_mut(){banks.clear();}}
-            result.value
+            take(result)
         } else if !relations.is_empty() || crate::reference_io::uses_categories(program) {
             let create=op.create.as_ref().map(|root| -> R<CreateGrant>{Ok(CreateGrant{root:Self::id(store,root)?,class:Self::id(store,&self.collections[root].class)?})}).transpose()?;
             let result=crate::typed_reference_io::run_typed_collection_with_relations(program,store,revision,vocabulary,
-                &extra,&scopes,create,op.create_limit,16384,4096,op.writes,None,None,None,false,true,&relations)
+                &extra,&scopes,create,op.create_limit,16384,4096,op.writes,None,None,None,false,true,&relations,result_contract)
                 .map_err(|message|format!("app {operation}: {message}"))?;
             if result.commit.is_some(){if let Some(banks)=session.as_deref_mut(){banks.clear();}}
-            result.value
+            take(result)
         } else if let Some(banks)=session.as_deref_mut() {
             let create=if let Some(root)=&op.create {
                 Some(CreateGrant{root: Self::id(store,root)?, class: Self::id(store,&self.collections[root].class)?})
@@ -821,41 +853,55 @@ impl App {
             let domain=scopes.iter().map(|s|(s.root,s.class)).collect();
             let memory=if use_cache {Some(banks.get(&domain))} else {None};
             let result=run_typed_collection_impl(&program,store,revision,vocabulary,&extra,&scopes,create,op.create_limit,
-                16384,4096,op.writes,memory,authority,true)
+                16384,4096,op.writes,memory,authority,true,result_contract)
                 .map_err(|message|format!("app {operation}: {message}"))?;
             // A graph-writing operation outside the cache-aware code path
             // invalidates every derived cell before another operation can read it.
             if result.commit.is_some(){if use_cache{banks.retain(&domain)}else{banks.clear()}}
-            result.value
+            take(result)
         } else if let Some(root) = &op.create {
             let create = CreateGrant {
                 root: Self::id(store, root)?,
                 class: Self::id(store, &self.collections[root].class)?,
             };
-            run_typed_collection_impl(
+            take(run_typed_collection_impl(
                 &program, store, revision, vocabulary, &extra, &scopes, Some(create),op.create_limit,16384,4096,
-                op.writes,None,None,true,
+                op.writes,None,None,true,result_contract,
             )
             .map_err(|message| format!("app {operation}: {message}"))?
-            .value
+            )
         } else {
-            run_typed_collection_impl(
-                &program, store, revision, vocabulary, &extra, &scopes,None,0,16384,4096,op.writes,None,None,true,
+            take(run_typed_collection_impl(
+                &program, store, revision, vocabulary, &extra, &scopes,None,0,16384,4096,op.writes,None,None,true,result_contract,
             )
             .map_err(|message| format!("app {operation}: {message}"))?
-            .value
+            )
         };
-        let Val::Int(n) = value else {
-            return Err("app Int invariant violated".into());
-        };
-        Ok(match &op.output {
-            Output::Int(key) => format!(r#"{{"{key}":{n}}}"#),
-            Output::Enum(values) => match values.get(&n) {
+        match (&op.output,value) {
+            (Output::Record(key), Val::Bool(true)) => {
+                let pairs=projected.ok_or("app record invariant violated")?;
+                let fields=pairs.into_iter().map(|(name,value)|{
+                    let encoded=match value {
+                        Val::Int(n)=>n.to_string(),Val::Bool(b)=>b.to_string(),
+                        Val::Bytes(bytes)=>json_text(std::str::from_utf8(bytes.as_slice()).expect("validated UTF-8")),
+                        Val::Ref(_)=>unreachable!("validated scalar"),
+                    };
+                    format!("{}:{}",json_text(&name),encoded)
+                }).collect::<Vec<_>>().join(",");
+                Ok(format!(r#"{{"{key}":{{{fields}}}}}"#))
+            }
+            (Output::Text(key), Val::Bytes(bytes)) => {
+                let text=std::str::from_utf8(bytes.as_slice()).map_err(|_|"app text invariant violated")?;
+                Ok(format!(r#"{{"{key}":{}}}"#,json_text(text)))
+            }
+            (Output::Int(key), Val::Int(n)) => Ok(format!(r#"{{"{key}":{n}}}"#)),
+            (Output::Enum(values), Val::Int(n)) => Ok(match values.get(&n) {
                 Some(label) => format!(r#"{{"result":"{label}"}}"#),
                 // Never report a post-commit output mapping miss as a failed transaction.
                 None => format!(r#"{{"result_code":{n}}}"#),
-            },
-        })
+            }),
+            _=>Err("app output invariant violated".into()),
+        }
     }
 }
 type CacheDomain=BTreeSet<(NodeId,NodeId)>;

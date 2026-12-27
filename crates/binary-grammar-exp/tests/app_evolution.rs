@@ -2095,3 +2095,202 @@ fn main()->Int {if refs.related(refs.input(1),refs.named("has-role"),refs.named(
     f.expect(&["app-evolve","cross-v1.bapp","cross-v2.bapp","cross-store"],r#"{"result":"already-evolved"}"#);
     assert_eq!(fs::read(path.join("wal/current.log")).unwrap(),recheck);
 }
+
+#[test]
+fn app_text_output_returns_complete_value_and_validates_before_commit() {
+    let f=Fixture::new();
+    exact_read_device_sources(&f);
+    let declaration=EXACT_READ_DEVICE.to_owned()+r#"op read-text read-text.bina TextValue - devices:r - 0 text=value
+value-use read-text public-values 0 -
+value-read read-text public-values
+op register-text register-text.bina TextValue,TextValue public-group devices:r devices 0 text=value
+value-use register-text public-values 2 serial,measurement
+op register-bad-text register-bad-text.bina TextValue,TextValue public-group devices:r devices 0 text=value
+value-use register-bad-text public-values 2 serial,measurement
+op empty-text empty-text.bina - - devices:r - 0 text=value
+op wrong-type-text constant-int.bina - - devices:r - 0 text=value
+op legacy-int empty-text.bina - - devices:r - 0 value
+op forbidden-ref ref-result.bina TextValue - devices:r - 0 text=value
+value-use forbidden-ref public-values 0 -
+"#;
+    fs::write(f.0.join("text-output.bapp"),declaration).unwrap();
+    fs::write(f.0.join("read-text.bina"),r#"import keys.input(index:Int)->Bytes;
+import keys.lookup(value:Bytes)->Ref;
+import keys.bytes(value:Ref)->Bytes;
+import refs.named(name:Bytes)->Ref;
+import refs.find(field:Ref,value:Ref)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+fn main()->Bytes {keys.bytes(refs.get(refs.find(refs.named("serial"),keys.lookup(keys.input(1))),"measurement"))}"#).unwrap();
+    let register=r#"import keys.input(index:Int)->Bytes;
+import keys.intern(value:Bytes)->Ref;
+import refs.input(index:Int)->Ref;
+import refs.create(f1:Bytes,v1:Ref,f2:Bytes,v2:Ref,f3:Bytes,v3:Ref)->Ref;
+fn main()->Bytes {let device:Ref=refs.create("serial",keys.intern(keys.input(1)),"measurement",keys.intern(keys.input(2)),"device-group",refs.input(1));keys.input(2)}"#;
+    fs::write(f.0.join("register-text.bina"),register).unwrap();
+    fs::write(f.0.join("register-bad-text.bina"),register.replace(";keys.input(2)}",";bytes(0xff)}")).unwrap();
+    fs::write(f.0.join("empty-text.bina"),r#"fn main()->Bytes {""}"#).unwrap();
+    fs::write(f.0.join("constant-int.bina"),"fn main()->Int {1}").unwrap();
+    fs::write(f.0.join("ref-result.bina"),"import keys.input(i:Int)->Bytes; import keys.lookup(value:Bytes)->Ref; fn main()->Ref {keys.lookup(keys.input(1))}").unwrap();
+    let path=f.0.join("text-output-store");
+    f.expect(&["app","text-output.bapp","text-output-store","init"],r#"{"result":"initialized"}"#);
+    let serial="设备编号".repeat(31);
+    let suffix="海".repeat(120);
+    let label=format!("设备\"\\\n\r\t\u{1}{suffix}");
+    let expected=format!(r#"{{"value":"设备\"\\\n\r\t\u0001{suffix}"}}"#);
+    assert!(serial.len()>256&&label.len()>256);
+    f.expect(&["app-current","text-output-store","register-text","--raw-text","text-output.bapp","--",&serial,&label],&expected);
+    let snapshot=||[fs::read(path.join("kernel.bin")).unwrap(),fs::read(path.join("wal/current.log")).unwrap()];
+    let before=snapshot();
+    f.expect(&["app-current","text-output-store","read-text","--raw-text","text-output.bapp","--",&serial],&expected);
+    f.expect(&["app","text-output.bapp","text-output-store","empty-text"],r#"{"value":""}"#);
+    let invalid=f.run(&["app-current","text-output-store","register-bad-text","--raw-text","text-output.bapp","--","bad-serial","payload"]);
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("text output must be valid UTF-8"));
+    assert_eq!(snapshot(),before,"invalid text must roll back constructor and value interning");
+    f.reject(&["app-current","text-output-store","read-text","--raw-text","text-output.bapp","--","bad-serial"]);
+    f.reject(&["app","text-output.bapp","text-output-store","wrong-type-text"]);
+    f.reject(&["app","text-output.bapp","text-output-store","legacy-int"]);
+    f.reject(&["app-current","text-output-store","forbidden-ref","--raw-text","text-output.bapp","--",&serial]);
+    assert_eq!(snapshot(),before);
+}
+
+#[test]
+fn app_text_output_preserves_existing_contract_and_ordinary_atomic_writes() {
+    let f=Fixture::new();
+    let old=OLD.to_owned()+r#"op write-text write-text.bina Device,Borrower - equipment:w - 1 text=value
+op write-invalid write-invalid.bina Device,Borrower - equipment:w - 1 text=value
+"#;
+    let write=r#"import refs.input(index:Int)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+fn main()->Bytes {let updated:Bool=assert(refs.set(refs.input(1),"held-by",refs.input(2)),"write failed");"updated"}"#;
+    fs::write(f.0.join("text-old.bapp"),&old).unwrap();
+    fs::write(f.0.join("write-text.bina"),write).unwrap();
+    fs::write(f.0.join("write-invalid.bina"),write.replace(";\"updated\"}",";bytes(0xff)}")).unwrap();
+    let path=f.0.join("text-write-store");
+    f.expect(&["app","text-old.bapp","text-write-store","init"],r#"{"result":"initialized"}"#);
+    f.expect(&["app","text-old.bapp","text-write-store","write-text","camera","alice"],r#"{"value":"updated"}"#);
+    f.expect(&["app","text-old.bapp","text-write-store","held","camera","alice"],r#"{"held":1}"#);
+    let before=fs::read(path.join("wal/current.log")).unwrap();
+    let invalid=f.run(&["app","text-old.bapp","text-write-store","write-invalid","camera","bob"]);
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("text output must be valid UTF-8"));
+    assert_eq!(fs::read(path.join("wal/current.log")).unwrap(),before);
+    f.expect(&["app","text-old.bapp","text-write-store","held","camera","alice"],r#"{"held":1}"#);
+    let new=old.replace("objects Tag staff","objects Tag staff contractor");
+    fs::write(f.0.join("text-new.bapp"),&new).unwrap();
+    fs::write(f.0.join("text-invalid-evolution.bapp"),new.replace("equipment:r - 0 held","equipment:r - 0 text=held")).unwrap();
+    f.reject(&["app-evolve","text-old.bapp","text-invalid-evolution.bapp","text-write-store"]);
+    assert_eq!(fs::read(path.join("wal/current.log")).unwrap(),before);
+    f.expect(&["app-evolve","text-old.bapp","text-new.bapp","text-write-store"],r#"{"result":"evolved"}"#);
+    f.expect(&["app","text-new.bapp","text-write-store","held","camera","alice"],r#"{"held":1}"#);
+    f.expect(&["app","text-new.bapp","text-write-store","write-text","camera","bob"],r#"{"value":"updated"}"#);
+    f.expect(&["app","text-new.bapp","text-write-store","held","camera","bob"],r#"{"held":1}"#);
+}
+
+#[test]
+fn app_record_return_is_typed_and_atomic() {
+    let f=Fixture::new();
+    let app=OLD.to_owned()+r#"op missing-record missing-record.bina Device,Borrower - equipment:w - 1 record=value
+op duplicate-record duplicate-record.bina Device,Borrower - equipment:w - 1 record=value
+op double-record double-record.bina Device,Borrower - equipment:w - 1 record=value
+op false-record false-record.bina Device,Borrower - equipment:w - 1 record=value
+op record record.bina Device,Borrower - equipment:w - 1 record=value
+op invalid-record invalid-record.bina Device,Borrower - equipment:w - 1 record=value
+"#;
+    let program=r#"import refs.input(index:Int)->Ref;
+import refs.set(owner:Ref,field:Bytes,value:Ref)->Bool;
+import result.record(k:Bytes,v:Bytes,k2:Bytes,v2:Int,k3:Bytes,v3:Bool)->Bool;
+fn main()->Bool {let changed:Bool=assert(refs.set(refs.input(1),"held-by",refs.input(2)),"write failed");result.record("name","完整中文文本","count",42,"ok",true)}"#;
+    fs::write(f.0.join("record.bapp"),&app).unwrap();
+    fs::write(f.0.join("record.bina"),program).unwrap();
+    fs::write(f.0.join("invalid-record.bina"),program.replace("\"完整中文文本\"","bytes(0xff)")).unwrap();
+    fs::write(f.0.join("duplicate-record.bina"),program.replace("\"count\"","\"name\"")).unwrap();
+    let start=program.find("result.record(").unwrap();
+    let call=&program[start..program.len()-1];
+    fs::write(f.0.join("double-record.bina"),format!("{}let sent:Bool={};{}}}",&program[..start],call,call)).unwrap();
+    fs::write(f.0.join("missing-record.bina"),format!("{}true}}",&program[..start])).unwrap();
+    fs::write(f.0.join("false-record.bina"),format!("{}let sent:Bool={};false}}",&program[..start],call)).unwrap();
+    f.expect(&["app","record.bapp","record-store","init"],r#"{"result":"initialized"}"#);
+    f.expect(&["app","record.bapp","record-store","record","camera","alice"],r#"{"value":{"name":"完整中文文本","count":42,"ok":true}}"#);
+    let before=fs::read(f.0.join("record-store/wal/current.log")).unwrap();
+    for op in ["invalid-record","duplicate-record","double-record","missing-record","false-record"] {
+        f.reject(&["app","record.bapp","record-store",op,"camera","bob"]);
+        assert_eq!(fs::read(f.0.join("record-store/wal/current.log")).unwrap(),before);
+    }
+    assert_eq!(fs::read(f.0.join("record-store/wal/current.log")).unwrap(),before);
+    f.expect(&["app","record.bapp","record-store","held","camera","alice"],r#"{"held":1}"#);
+}
+
+#[test]
+fn compatible_operation_only_upgrade_preserves_existing_graph_and_grants() {
+    let f=Fixture::new();
+    let next=OLD.to_owned()+"op held-again held.bina Device,Borrower - borrowers:r,equipment:r - 0 held\n";
+    fs::write(f.0.join("ops-next.bapp"),&next).unwrap();
+    fs::write(f.0.join("ops-invalid.bapp"),next.replace("borrowers:r,equipment:r - 0 held","borrowers:r,equipment:w - 0 held")).unwrap();
+    f.expect(&["app","old.bapp","ops-store","init"],r#"{"result":"initialized"}"#);
+    f.expect(&["app","old.bapp","ops-store","borrow","camera","alice"],r#"{"result":"borrowed"}"#);
+    let path=f.0.join("ops-store");
+    let before=fs::read(path.join("wal/current.log")).unwrap();
+    let (ids,links,nodes)={let s=Store::open(&path).unwrap();(["camera","alice","equipment","held-by"].map(|name|s.symbols().resolve(name).unwrap()),s.graph().links().collect::<std::collections::BTreeSet<_>>(),s.graph().node_count())};
+    f.reject(&["app-evolve","old.bapp","ops-invalid.bapp","ops-store"]);
+    assert_eq!(fs::read(path.join("wal/current.log")).unwrap(),before);
+    f.expect(&["app-evolve","old.bapp","ops-next.bapp","ops-store"],r#"{"result":"evolved"}"#);
+    assert!(fs::read(path.join("wal/current.log")).unwrap().starts_with(&before));
+    let s=Store::open(&path).unwrap();
+    assert_eq!(["camera","alice","equipment","held-by"].map(|name|s.symbols().resolve(name).unwrap()),ids);
+    assert_eq!(s.graph().links().collect::<std::collections::BTreeSet<_>>(),links);
+    assert_eq!(s.graph().node_count(),nodes);
+    drop(s);
+    f.expect(&["app","ops-next.bapp","ops-store","held","camera","alice"],r#"{"held":1}"#);
+    f.expect(&["app","ops-next.bapp","ops-store","held-again","camera","alice"],r#"{"held":1}"#);
+    f.expect(&["app-evolve","old.bapp","ops-next.bapp","ops-store"],r#"{"result":"already-evolved"}"#);
+}
+
+#[test]
+fn independent_text_domain_and_read_projection_can_extend_live_app() {
+    let f=Fixture::new();
+    let next=OLD.to_owned()+r#"class NoteValue
+class NoteScope
+class Note subject:Device content:NoteValue
+objects NoteScope notes-scope
+collection notes Note
+text-domain note-domain NoteValue notes-scope
+op attach attach.bina Device,NoteValue - notes:r notes 0 result=1:recorded
+value-use attach note-domain 1 content
+op read-note read-note.bina Device - notes:r - 0 record=value
+value-read read-note note-domain
+"#;
+    fs::write(f.0.join("note-next.bapp"),&next).unwrap();
+    fs::write(f.0.join("attach.bina"),r#"import refs.input(i:Int)->Ref;
+import keys.input(i:Int)->Bytes;
+import keys.intern(b:Bytes)->Ref;
+import refs.create(k:Bytes,v:Ref,k2:Bytes,v2:Ref)->Ref;
+fn main()->Int {let note:Ref=refs.create("subject",refs.input(1),"content",keys.intern(keys.input(1)));1}"#).unwrap();
+    fs::write(f.0.join("read-note.bina"),r#"import refs.input(i:Int)->Ref;
+import refs.named(n:Bytes)->Ref;
+import refs.find(field:Ref,value:Ref)->Ref;
+import refs.get(owner:Ref,field:Bytes)->Ref;
+import keys.bytes(v:Ref)->Bytes;
+import result.record(k:Bytes,v:Bytes)->Bool;
+fn main()->Bool {let note:Ref=refs.find(refs.named("subject"),refs.input(1));result.record("text",keys.bytes(refs.get(note,"content")))}"#).unwrap();
+    f.expect(&["app","old.bapp","note-store","init"],r#"{"result":"initialized"}"#);
+    f.expect(&["app","old.bapp","note-store","borrow","camera","alice"],r#"{"result":"borrowed"}"#);
+    let path=f.0.join("note-store");
+    let before=fs::read(path.join("wal/current.log")).unwrap();
+    let (ids,links)={let s=Store::open(&path).unwrap();(["camera","alice","equipment","held-by"].map(|name|s.symbols().resolve(name).unwrap()),s.graph().links().collect::<std::collections::BTreeSet<_>>())};
+    f.expect(&["app-evolve","old.bapp","note-next.bapp","note-store"],r#"{"result":"evolved"}"#);
+    assert!(fs::read(path.join("wal/current.log")).unwrap().starts_with(&before));
+    let s=Store::open(&path).unwrap();
+    assert_eq!(["camera","alice","equipment","held-by"].map(|name|s.symbols().resolve(name).unwrap()),ids);
+    assert!(links.is_subset(&s.graph().links().collect()));
+    drop(s);
+    f.expect(&["app","note-next.bapp","note-store","held","camera","alice"],r#"{"held":1}"#);
+    f.expect(&["app","note-next.bapp","note-store","attach","camera","text:e4b8ade69687"],r#"{"result":"recorded"}"#);
+    f.expect(&["app","note-next.bapp","note-store","read-note","camera"],r#"{"value":{"text":"中文"}}"#);
+    let after=fs::read(path.join("wal/current.log")).unwrap();
+    let invalid=next.replace("text-domain note-domain NoteValue notes-scope","value-domain note-domain NoteValue notes-scope");
+    fs::write(f.0.join("note-invalid.bapp"),invalid).unwrap();
+    f.reject(&["app-evolve","note-next.bapp","note-invalid.bapp","note-store"]);
+    assert_eq!(fs::read(path.join("wal/current.log")).unwrap(),after);
+    f.expect(&["app","note-next.bapp","note-store","read-note","camera"],r#"{"value":{"text":"中文"}}"#);
+}

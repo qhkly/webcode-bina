@@ -25,7 +25,18 @@ class PortablePackageTests(unittest.TestCase):
         struct.pack_into("<H", pe, 68, 0x8664)
         struct.pack_into("<H", pe, 86, 0x0002)
         struct.pack_into("<H", pe, 88, 0x20B)
-        for target, data in zip(packager.TARGETS, (elf, macho, pe)):
+        arm_elf = bytearray(elf)
+        struct.pack_into("<H", arm_elf, 18, 183)
+        packager.verify_binary(arm_elf, "aarch64-unknown-linux-gnu")
+        fixtures = {
+            "x86_64-unknown-linux-gnu": elf,
+            "aarch64-unknown-linux-gnu": arm_elf,
+            "aarch64-apple-darwin": macho,
+            "x86_64-pc-windows-msvc": pe,
+        }
+        self.assertEqual(set(packager.TARGETS), set(fixtures))
+        self.assertEqual(packager.TARGETS["aarch64-unknown-linux-gnu"], ("Linux", {"aarch64", "arm64"}, ".tar.gz"))
+        for target, data in fixtures.items():
             packager.verify_binary(data, target)
             with self.assertRaises(ValueError):
                 packager.verify_binary(data[:10], target)

@@ -20,6 +20,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent.parent
 TARGETS = {
     "x86_64-unknown-linux-gnu": ("Linux", {"x86_64", "amd64"}, ".tar.gz"),
+    "aarch64-unknown-linux-gnu": ("Linux", {"aarch64", "arm64"}, ".tar.gz"),
     "aarch64-apple-darwin": ("Darwin", {"arm64", "aarch64"}, ".tar.gz"),
     "x86_64-pc-windows-msvc": ("Windows", {"amd64", "x86_64"}, ".zip"),
 }
@@ -42,10 +43,12 @@ def verify_binary(data, target):
     """Do not label binaries from another CPU/OS as the requested target."""
     if len(data) < 64:
         raise ValueError("truncated executable header")
-    if target == "x86_64-unknown-linux-gnu":
+    if target in ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"):
+        # ELF e_machine: EM_X86_64=62, EM_AARCH64=183.
+        machine = 183 if target.startswith("aarch64") else 62
         valid = (data[:6] == b"\x7fELF\x02\x01"
                  and struct.unpack_from("<H", data, 16)[0] in (2, 3)
-                 and struct.unpack_from("<H", data, 18)[0] == 62)
+                 and struct.unpack_from("<H", data, 18)[0] == machine)
     elif target == "aarch64-apple-darwin":
         valid = (data[:4] == b"\xcf\xfa\xed\xfe"
                  and struct.unpack_from("<I", data, 4)[0] == 0x0100000C

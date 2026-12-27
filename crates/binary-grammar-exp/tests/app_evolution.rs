@@ -168,11 +168,9 @@ fn additive_field_preserves_real_existing_object_and_store() {
         let store = f.store();
         assert_eq!(store.symbols().resolve("camera"), Some(camera));
         assert_eq!(store.symbols().resolve("alice"), Some(alice));
-        assert!(
-            links
-                .iter()
-                .all(|edge| store.graph().links().any(|x| x == *edge))
-        );
+        assert!(links
+            .iter()
+            .all(|edge| store.graph().links().any(|x| x == *edge)));
         assert_eq!(store.commits(), commits + 1);
     }
     let upgraded_wal = fs::read(f.wal()).unwrap();
@@ -278,6 +276,234 @@ fn torn_evolution_record_recovers_old_binding_and_facts() {
     );
     f.expect(
         &["app", "new.bapp", "store", "held", "camera", "alice"],
+        r#"{"held":1}"#,
+    );
+}
+
+fn third_version(f: &Fixture) -> String {
+    let source = upgraded()
+        .replace("class Device held-by:Borrower condition:DeviceCondition",
+            "class Region\nclass Depot area:Region\nclass Device held-by:Borrower condition:DeviceCondition location:Depot")
+        .replace("objects Tag staff",
+            "objects Tag staff\nobjects Region central east\nobject Depot home area=central\nobject Depot remote area=east\ndefault Device location home\ncollection depots Depot home remote")
+        + "op inspect-location location.bina Device,Depot - equipment:r,depots:r - 0 matches\nop inspect-area area.bina Depot,Region - depots:r - 0 matches\nop move move.bina Device,Depot - equipment:w,depots:r - 1 updated\n";
+    for (file, code) in [
+        ("location.bina", CONDITION.replace("condition", "location")),
+        ("area.bina", CONDITION.replace("condition", "area")),
+        ("move.bina", MARK.replace("condition", "location")),
+    ] {
+        fs::write(f.0.join(file), code).unwrap();
+    }
+    fs::write(f.0.join("v3.bapp"), &source).unwrap();
+    source
+}
+fn enter_second_version(f: &Fixture) {
+    f.expect(
+        &["app-evolve", "old.bapp", "new.bapp", "store"],
+        r#"{"result":"evolved"}"#,
+    );
+    f.expect(
+        &[
+            "app",
+            "new.bapp",
+            "store",
+            "mark-condition",
+            "projector",
+            "damaged",
+        ],
+        r#"{"updated":1}"#,
+    );
+}
+#[test]
+fn consecutive_evolution_adds_related_entities_and_collections_without_replacing_data() {
+    let f = Fixture::new();
+    enter_second_version(&f);
+    let source = third_version(&f);
+    let (ids, links, commits) = {
+        let store = f.store();
+        let ids = ["camera", "projector", "alice", "damaged", "equipment"]
+            .map(|label| store.symbols().resolve(label).unwrap());
+        (
+            ids,
+            store.graph().links().collect::<Vec<_>>(),
+            store.commits(),
+        )
+    };
+    let before = fs::read(f.wal()).unwrap();
+    let invalid = source.clone() + "collection old-tags Tag staff\n";
+    fs::write(f.0.join("invalid-v3.bapp"), invalid).unwrap();
+    f.reject(&["app-evolve", "new.bapp", "invalid-v3.bapp", "store"]);
+    assert_eq!(fs::read(f.wal()).unwrap(), before);
+
+    f.expect(
+        &["app-evolve", "new.bapp", "v3.bapp", "store"],
+        r#"{"result":"evolved"}"#,
+    );
+    {
+        let store = f.store();
+        assert_eq!(store.commits(), commits + 1);
+        assert_eq!(
+            ["camera", "projector", "alice", "damaged", "equipment"]
+                .map(|label| store.symbols().resolve(label).unwrap()),
+            ids
+        );
+        assert!(links
+            .iter()
+            .all(|edge| store.graph().links().any(|x| x == *edge)));
+        for name in [
+            "Depot", "Region", "depots", "home", "remote", "central", "east",
+        ] {
+            assert!(store.symbols().resolve(name).is_some(), "missing {name}");
+        }
+    }
+    let after = fs::read(f.wal()).unwrap();
+    f.expect(
+        &["app-evolve", "new.bapp", "v3.bapp", "store"],
+        r#"{"result":"already-evolved"}"#,
+    );
+    f.reject(&["app-evolve", "v3.bapp", "new.bapp", "store"]);
+    assert_eq!(fs::read(f.wal()).unwrap(), after);
+    f.expect(
+        &["app", "v3.bapp", "store", "held", "camera", "alice"],
+        r#"{"held":1}"#,
+    );
+    f.expect(
+        &[
+            "app",
+            "v3.bapp",
+            "store",
+            "inspect-condition",
+            "projector",
+            "damaged",
+        ],
+        r#"{"matches":1}"#,
+    );
+    f.expect(
+        &[
+            "app",
+            "v3.bapp",
+            "store",
+            "inspect-location",
+            "camera",
+            "home",
+        ],
+        r#"{"matches":1}"#,
+    );
+    f.expect(
+        &["app", "v3.bapp", "store", "inspect-area", "remote", "east"],
+        r#"{"matches":1}"#,
+    );
+    f.expect(
+        &["app", "v3.bapp", "store", "move", "camera", "remote"],
+        r#"{"updated":1}"#,
+    );
+    f.expect(
+        &[
+            "app",
+            "v3.bapp",
+            "store",
+            "inspect-location",
+            "camera",
+            "remote",
+        ],
+        r#"{"matches":1}"#,
+    );
+    f.expect(
+        &["app", "v3.bapp", "store", "held", "camera", "alice"],
+        r#"{"held":1}"#,
+    );
+    f.reject(&["app", "new.bapp", "store", "held", "camera", "alice"]);
+}
+
+#[test]
+fn torn_related_entity_evolution_restores_second_version_and_hides_new_graph() {
+    let f = Fixture::new();
+    enter_second_version(&f);
+    third_version(&f);
+    let before = fs::read(f.wal()).unwrap();
+    f.expect(
+        &["app-evolve", "new.bapp", "v3.bapp", "store"],
+        r#"{"result":"evolved"}"#,
+    );
+    let after = fs::read(f.wal()).unwrap();
+    assert!(after.len() > before.len() + 1);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(f.wal())
+        .unwrap()
+        .set_len((before.len() + (after.len() - before.len()) / 2) as u64)
+        .unwrap();
+    f.expect(
+        &["app", "new.bapp", "store", "held", "camera", "alice"],
+        r#"{"held":1}"#,
+    );
+    f.expect(
+        &[
+            "app",
+            "new.bapp",
+            "store",
+            "inspect-condition",
+            "projector",
+            "damaged",
+        ],
+        r#"{"matches":1}"#,
+    );
+    assert_eq!(fs::read(f.wal()).unwrap(), before);
+    {
+        let store = f.store();
+        for name in [
+            "Depot", "Region", "depots", "home", "remote", "central", "east", "area", "location",
+        ] {
+            assert!(store.symbols().resolve(name).is_none(), "leaked {name}");
+        }
+    }
+    f.reject(&[
+        "app",
+        "v3.bapp",
+        "store",
+        "inspect-location",
+        "camera",
+        "home",
+    ]);
+    f.expect(
+        &["app-evolve", "new.bapp", "v3.bapp", "store"],
+        r#"{"result":"evolved"}"#,
+    );
+    f.expect(
+        &["app", "v3.bapp", "store", "inspect-area", "home", "central"],
+        r#"{"matches":1}"#,
+    );
+}
+
+#[test]
+fn new_subgraph_can_reference_existing_values_without_new_fields_on_existing_classes() {
+    let f = Fixture::new();
+    let old_id = f.store().symbols().resolve("staff").unwrap();
+    let next = OLD.to_owned() + "class Depot registered:Tag\nobject Depot home registered=staff\ncollection depots Depot home\nop inspect-registration registration.bina Depot,Tag - depots:r - 0 matches\n";
+    fs::write(f.0.join("side.bapp"), next).unwrap();
+    fs::write(
+        f.0.join("registration.bina"),
+        CONDITION.replace("condition", "registered"),
+    )
+    .unwrap();
+    f.expect(
+        &["app-evolve", "old.bapp", "side.bapp", "store"],
+        r#"{"result":"evolved"}"#,
+    );
+    assert_eq!(f.store().symbols().resolve("staff"), Some(old_id));
+    f.expect(
+        &[
+            "app",
+            "side.bapp",
+            "store",
+            "inspect-registration",
+            "home",
+            "staff",
+        ],
+        r#"{"matches":1}"#,
+    );
+    f.expect(
+        &["app", "side.bapp", "store", "held", "camera", "alice"],
         r#"{"held":1}"#,
     );
 }

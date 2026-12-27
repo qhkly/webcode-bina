@@ -192,16 +192,22 @@ is an explicit operator-requested transition, not ordinary app startup.
 Existing class fields, seed identities, collection membership, operation input
 types, scopes and write budgets must remain compatible. New required fields
 need a typed explicit `default Class field object` declaration; omitted
-seed values are filled from that declaration (not guessed). New classes and
-objects are limited to fieldless value types. Existing data is not rebuilt.
-A single WAL change set appends the new definition/default relations and
-retargets the current fingerprint alias on the same application identity.
+seed values are filled from that declaration (not guessed). New classes can
+have their own typed fields, seed objects and collections. Existing classes
+can receive new fields, but existing collections keep their members; adding
+new seed objects to old classes is not supported by this pilot.
+One WAL change set installs the new definition, seed, membership and default
+relations and retargets the current fingerprint alias on the same application
+identity. Existing object IDs and stored values are not replaced.
 A repeated exact transition is a no-op; an old declaration cannot be used as
 the current one. No optional-field semantics, general schema migration,
 permission subsystem, distributed migration, or source-code signing is added.
-Mac ARM64 local acceptance on the isolated 9ac040a candidate: both
+Mac ARM64 local acceptance on the isolated candidate: five
 `app_evolution` CLI tests passed, including original node identity/relations,
-explicit defaults, old binding rejection, idempotence, damaged-device rule,
-reopen and simulated torn-WAL recovery. Related existing language/service
+two successive upgrades, new related entities with collection membership,
+a new subgraph referencing an existing value without modifying an old class,
+explicit defaults, old binding rejection, idempotence, persisted operation
+results and simulated torn-WAL recovery. Related existing language/service
 tests: 49 passed (one explicit child-process helper ignored); storage tests:
 15 passed. No failures. This is not full cross-platform validation or a release.
+See [the three-version comparison](RELATION-EVOLUTION-COMPARISON.md).

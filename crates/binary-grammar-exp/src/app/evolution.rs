@@ -1,5 +1,5 @@
-//! Narrow additive declaration evolution. No migration of existing values,
-//! constructors, publications, optimization artifacts, or value-domain apps.
+//! Additive declaration evolution: extend existing classes and install new
+//! class/seed/collection subgraphs without rewriting existing values.
 use super::*;
 use binary_storage::Op;
 
@@ -53,15 +53,11 @@ fn plan(old: &App, new: &App) -> R<Vec<Addition>> {
             additions.push((class.clone(), field.clone(), ty.clone(), default.clone()));
         }
     }
-    if additions.is_empty() {
-        return Err("no additive fields".into());
+    if additions.is_empty() && new.classes.len() == old.classes.len() {
+        return Err("no additive schema changes".into());
     }
-    if new
-        .classes
-        .iter()
-        .any(|(class, fields)| !old.classes.contains_key(class) && !fields.is_empty())
-    {
-        return Err("new classes must be fieldless value types".into());
+    if new.classes.values().any(|fields| fields.len() > 32) {
+        return Err("class field budget".into());
     }
     for (key, value) in &old.defaults {
         if new.defaults.get(key) != Some(value) {
@@ -69,7 +65,8 @@ fn plan(old: &App, new: &App) -> R<Vec<Addition>> {
         }
     }
     for key in new.defaults.keys() {
-        if !old.defaults.contains_key(key)
+        if old.classes.contains_key(&key.0)
+            && !old.defaults.contains_key(key)
             && !additions
                 .iter()
                 .any(|(c, f, _, _)| c == &key.0 && f == &key.1)
@@ -101,20 +98,21 @@ fn plan(old: &App, new: &App) -> R<Vec<Addition>> {
         return Err("evolution default budget".into());
     }
     for (name, object) in &new.objects {
-        if !old.objects.contains_key(name)
-            && (old.classes.contains_key(&object.class) || !object.values.is_empty())
-        {
-            return Err("new objects must belong to a new fieldless value type".into());
+        if !old.objects.contains_key(name) && old.classes.contains_key(&object.class) {
+            return Err("new seed objects must belong to a new class".into());
         }
     }
-    if old.collections.len() != new.collections.len()
-        || old.collections.iter().any(|(name, collection)| {
-            new.collections.get(name).is_none_or(|next| {
-                collection.class != next.class || collection.members != next.members
-            })
-        })
-    {
+    if old.collections.iter().any(|(name, collection)| {
+        new.collections
+            .get(name)
+            .is_none_or(|next| collection.class != next.class || collection.members != next.members)
+    }) {
         return Err("existing collection identity or membership changed".into());
+    }
+    if new.collections.iter().any(|(name, collection)| {
+        !old.collections.contains_key(name) && old.classes.contains_key(&collection.class)
+    }) {
+        return Err("new collections must belong to a new class".into());
     }
     for (name, operation) in &old.operations {
         let next = new
@@ -135,8 +133,8 @@ fn plan(old: &App, new: &App) -> R<Vec<Addition>> {
             return Err("existing operation signature, scope, or budget changed".into());
         }
     }
-    // New operation grants may target only existing collections and are
-    // explicitly declared by the trusted local operator. No new grant model.
+    // New operations use explicitly declared grants under the existing model;
+    // old grants and old collection membership remain unchanged.
     Ok(additions)
 }
 
@@ -187,6 +185,17 @@ pub fn evolve_cli(old_path: &Path, new_path: &Path, dir: &Path) -> R<String> {
         .keys()
         .filter(|c| !old.classes.contains_key(*c))
         .chain(new.objects.keys().filter(|o| !old.objects.contains_key(*o)))
+        .chain(
+            new.collections
+                .keys()
+                .filter(|r| !old.collections.contains_key(*r)),
+        )
+        .chain(
+            new.classes
+                .iter()
+                .filter(|(c, _)| !old.classes.contains_key(*c))
+                .flat_map(|(_, fields)| fields.keys()),
+        )
         .chain(additions.iter().map(|(_, field, _, _)| field))
     {
         if store.symbols().resolve(name).is_some() {
@@ -194,11 +203,36 @@ pub fn evolve_cli(old_path: &Path, new_path: &Path, dir: &Path) -> R<String> {
         }
         world.intern(name);
     }
+    for (class, fields) in &new.classes {
+        if !old.classes.contains_key(class) {
+            let c = world.intern(class);
+            for (field, ty) in fields {
+                let f = world.intern(field);
+                let t = world.intern(ty);
+                world.assert_fact_raw(FactSpec::new(c, has_field, f));
+                world.assert_fact_raw(FactSpec::new(f, value_type, t));
+            }
+        }
+    }
     for (name, object) in &new.objects {
         if !old.objects.contains_key(name) {
             let o = world.intern(name);
             let class = world.intern(&object.class);
             world.assert_fact_raw(FactSpec::new(o, instance, class));
+            for (field, value) in &object.values {
+                let f = world.intern(field);
+                let v = world.intern(value);
+                world.assert_fact_raw(FactSpec::new(o, f, v));
+            }
+        }
+    }
+    for (name, collection) in &new.collections {
+        if !old.collections.contains_key(name) {
+            let root = world.intern(name);
+            for member in &collection.members {
+                let m = world.intern(member);
+                world.graph.connect(root, m).map_err(|e| e.to_string())?;
+            }
         }
     }
     for (class, field, ty, default) in &additions {

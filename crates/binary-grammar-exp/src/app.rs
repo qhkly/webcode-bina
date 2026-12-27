@@ -488,8 +488,8 @@ impl App {
         }
         for name in &self.point_operations {
             let op = self.operations.get(name).ok_or("unknown point operation")?;
-            if op.create.is_some() || op.scopes.is_empty() {
-                return Err("point operation needs an existing collection scope without creation".into());
+            if op.scopes.is_empty() {
+                return Err("point operation needs an existing collection scope".into());
             }
         }
         for (name,b) in &self.artifacts{
@@ -707,8 +707,9 @@ impl App {
         }
         let revision = store.commits();
         let value = if self.point_operations.contains(operation) {
+            let create=op.create.as_ref().map(|root| -> R<CreateGrant>{Ok(CreateGrant{root:Self::id(store,root)?,class:Self::id(store,&self.collections[root].class)?})}).transpose()?;
             let result = run_typed_point_collection(program, store, revision, vocabulary,
-                &extra, &scopes, 16384,4096,op.writes)
+                &extra, &scopes, create,op.create_limit,16384,4096,op.writes)
                 .map_err(|message|format!("app {operation}: {message}"))?;
             if result.commit.is_some(){if let Some(banks)=session.as_deref_mut(){banks.clear();}}
             result.value

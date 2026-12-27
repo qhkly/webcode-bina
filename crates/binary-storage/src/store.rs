@@ -400,6 +400,11 @@ impl Store {
         &self.graph
     }
 
+    /// Prepare only an in-memory graph access path. No WAL or revision change.
+    pub fn prepare_incoming_tag(&mut self, tag:NodeId, max_links:usize)->bool{
+        self.graph.prepare_incoming_tag(tag,max_links)
+    }
+
     pub fn symbols(&self) -> &SymbolTable {
         &self.symbols
     }

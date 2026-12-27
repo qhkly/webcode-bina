@@ -221,13 +221,23 @@ against actual root membership and validates that member's field/type
 relationships. Values reached by a field can be returned, but do not become
 additional property owners unless explicitly supplied and in scope.
 
-Only typed `refs.input/named/get/set` imports are accepted. Full-collection
-`find/count/select/rows/snapshot`, positional numeric get/set, constructors,
-published interfaces, value domains and cached authority are not available in
-point mode. There is no silent fallback to a full grant. An ordinary operation
-without the marker retains the original complete-collection semantics and
-validation; point mode validates the selected subgraph, not unrelated rows.
-The edge and call budgets are unchanged.
+Only typed `refs.input/named/get/set` and explicitly granted durable
+`refs.create(field,value,...)->Ref` imports are accepted. A point constructor
+creates new members under its declared collection without exposing preexisting
+members not explicitly supplied. The existing per-operation creation quota,
+field/target type checks and atomic commit remain in force. Full-collection
+`find/count/select/rows/snapshot`, positional numeric get/set, published
+interfaces, value domains and cached authority are not available in point mode.
+There is no silent fallback to a full grant. An ordinary operation without the
+marker retains the original complete-collection semantics and validation; point
+mode validates the selected subgraph, not unrelated rows. Edge and call budgets
+are unchanged. The graph maintains an optional bounded in-memory join index
+for exact role/marker relationships; it is rebuilt from the graph, not stored
+as another data format.
+
+See [10,000 durable dynamic records](DYNAMIC-RELATION-DATA-PILOT.md).
+Additive evolution of apps with constructors remains unsupported at this
+stage; the dynamic records are not seed declarations.
 
 A point marker can be added through `app-evolve` without changing a class or
 rewriting old data; an existing marker cannot be removed by additive evolution.

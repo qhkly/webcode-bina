@@ -722,6 +722,97 @@ fn five_hundred_devices_activate_point_operations_and_evolve_through_three_versi
     assert_eq!(fs::read(&wal).unwrap(), after);
 }
 
+fn dynamic_batch_program(count: usize) -> String {
+    let mut source = "import refs.input(index:Int)->Ref; import refs.create(field:Bytes,value:Ref)->Ref; fn main()->Int {let value:Ref=refs.input(1);".to_owned();
+    for n in 0..count {
+        source.push_str(&format!("let item{n}:Ref=refs.create(\"condition\",value);"));
+    }
+    source.push_str(&format!("{count}}}"));
+    source
+}
+
+const DYNAMIC_DATA: &str = "bapp 1\nclass DeviceCondition\nclass Device condition:DeviceCondition\nobjects DeviceCondition good bad\ncollection equipment Device\nop append append.bina DeviceCondition - equipment:r equipment:64 0 created\npoint append\nop count count-dynamic.bina DeviceCondition - equipment:r - 0 matching\n";
+
+#[test]
+fn dynamic_point_constructor_grows_data_without_source_declarations() {
+    let f = Fixture::new();
+    fs::create_dir(f.0.join("dynamic-store")).unwrap();
+    fs::write(f.0.join("dynamic.bapp"), DYNAMIC_DATA).unwrap();
+    fs::write(f.0.join("append.bina"), dynamic_batch_program(64)).unwrap();
+    fs::write(f.0.join("count-dynamic.bina"), SCALE_COUNT.replace("held-by","condition")).unwrap();
+    f.expect(&["app","dynamic.bapp","dynamic-store","init"],r#"{"result":"initialized"}"#);
+    let started=std::time::Instant::now();
+    for _ in 0..16 {
+        f.expect(&["app","dynamic.bapp","dynamic-store","append","good"],r#"{"created":64}"#);
+    }
+    eprintln!("1024 dynamic devices through point constructor: {:?}",started.elapsed());
+    let wal=f.0.join("dynamic-store/wal/current.log");
+    let before=fs::read(&wal).unwrap();
+    let (root, first);
+    {
+        let store=Store::open(&f.0.join("dynamic-store")).unwrap();
+        root=store.symbols().resolve("equipment").unwrap();
+        assert_eq!(store.graph().out_degree(root),1024);
+        first=store.graph().outgoing(root)[0];
+        assert_eq!(store.commits(),17);
+    }
+    assert_eq!(fs::read_to_string(f.0.join("dynamic.bapp")).unwrap(),DYNAMIC_DATA);
+    fs::write(f.0.join("append.bina"), dynamic_batch_program(65)).unwrap();
+    f.reject(&["app","dynamic.bapp","dynamic-store","append","good"]);
+    assert_eq!(fs::read(&wal).unwrap(),before);
+    {
+        let store=Store::open(&f.0.join("dynamic-store")).unwrap();
+        assert_eq!(store.graph().outgoing(root)[0],first);
+        assert_eq!(store.graph().out_degree(root),1024);
+    }
+}
+
+#[test]
+fn ten_thousand_dynamic_devices_persist_without_growing_declaration() {
+    use std::io::Write;
+    use std::process::Stdio;
+    use binary_grammar_exp::typed_reference_io::{inspect_property,Vocabulary};
+    let f=Fixture::new();
+    fs::create_dir(f.0.join("bulk-store")).unwrap();
+    let app=DYNAMIC_DATA.to_owned()+"op append16 append16.bina DeviceCondition - equipment:r equipment:16 0 created\npoint append16\n";
+    fs::write(f.0.join("bulk.bapp"),&app).unwrap();
+    fs::write(f.0.join("append.bina"),dynamic_batch_program(64)).unwrap();
+    fs::write(f.0.join("append16.bina"),dynamic_batch_program(16)).unwrap();
+    fs::write(f.0.join("count-dynamic.bina"),SCALE_COUNT.replace("held-by","condition")).unwrap();
+    let started=std::time::Instant::now();
+    let mut child=Command::new(env!("CARGO_BIN_EXE_bina")).current_dir(&f.0)
+        .args(["app-session","bulk.bapp","bulk-store"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let script="init\n".to_owned()+&"append good\n".repeat(156)+"append16 good\nquit\n";
+    child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    let output=child.wait_with_output().unwrap();
+    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+    let text=String::from_utf8(output.stdout).unwrap();
+    assert_eq!(text.lines().filter(|l|*l==r#"{"created":64}"#).count(),156);
+    assert_eq!(text.lines().filter(|l|*l==r#"{"created":16}"#).count(),1);
+    eprintln!("10000 dynamic devices, {} declaration bytes, app-session: {:?}",app.len(),started.elapsed());
+    let wal=f.0.join("bulk-store/wal/current.log");
+    let committed=fs::read(&wal).unwrap();
+    {
+        let store=Store::open(&f.0.join("bulk-store")).unwrap();
+        let id=|label:&str|store.symbols().resolve(label).unwrap();
+        let root=id("equipment");
+        let members=store.graph().outgoing(root);
+        assert_eq!(members.len(),10000);
+        assert_eq!(store.commits(),158);
+        let vocab=Vocabulary{instance_of:id("instance-of"),has_field:id("has-field"),value_type:id("value-type")};
+        for owner in [members[0],members[4999],members[9999]] {
+            let property=inspect_property(&store,store.commits(),vocab,owner,id("condition"),262144).unwrap();
+            assert_eq!(property.value,id("good"));
+        }
+    }
+    assert_eq!(fs::read_to_string(f.0.join("bulk.bapp")).unwrap(),app);
+    let full=f.run(&["app","bulk.bapp","bulk-store","count","good"]);
+    assert!(!full.status.success());
+    assert!(String::from_utf8_lossy(&full.stderr).contains("collection grant budget"));
+    assert_eq!(fs::read(&wal).unwrap(),committed);
+}
+
 #[test]
 fn point_scope_preserves_full_queries_and_rejects_unselected_owners() {
     let f = Fixture::new();

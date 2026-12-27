@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type R<T> = Result<T, String>;
 const MAX_EDGES: usize = 262_144;
+// Separate bounded lifecycle work, not an increase to any invocation budget.
+const MAX_TAG_INDEX_LINKS: usize = 262_144;
 
 /// Ordinary vocabulary nodes, chosen by the trusted host. These are not
 /// new kernel roles. Their declarations and values live in the same graph.
@@ -171,6 +173,15 @@ impl Reader<'_, '_> {
         {
             return Err("invalid semantic node".into());
         }
+        if let Some(degree) = self.graph.incoming_tagged_degree(node, MARKER_STATEMENT) {
+            self.charge(degree)?;
+            let owners=self.graph.incoming_tagged(node,MARKER_STATEMENT).unwrap();
+            if owners.into_iter().any(|owner|is_statement(self.graph,owner)) {
+                return Err("structural binding is not a semantic node".into());
+            }
+            self.semantic_cache.insert(node);
+            return Ok(());
+        }
         let incident = self.incoming(node)?;
         if incident.iter().any(|&owner| is_statement(self.graph, owner)) {
             return Err("structural binding is not a semantic node".into());
@@ -190,9 +201,15 @@ impl Reader<'_, '_> {
             let mut facts = Vec::new();
             let mut rows = Vec::new();
             let mut seen = BTreeSet::new();
-            let incident = match self.semantic_incoming.remove(&subject) {
-                Some(incident) => incident,
-                None => self.incoming(subject)?,
+            let incident = if let Some(degree)=self.graph.incoming_tagged_degree(subject,ROLE_SUBJECT){
+                self.charge(degree)?;
+                self.semantic_incoming.remove(&subject);
+                self.graph.incoming_tagged(subject,ROLE_SUBJECT).unwrap()
+            }else{
+                match self.semantic_incoming.remove(&subject) {
+                    Some(incident) => incident,
+                    None => self.incoming(subject)?,
+                }
             };
             for b in incident {
                 if !self.graph.exists(b, ROLE_SUBJECT) {
@@ -509,19 +526,24 @@ pub(crate) fn run_typed_collection_impl(
 pub(crate) fn run_typed_point_collection(
     program: &Program, store: &mut Store, revision: u64, vocabulary: Vocabulary,
     extra_handles: &[NodeId], scopes: &[CollectionGrant],
+    create: Option<CreateGrant>, create_limit: usize,
     max_edges: usize, max_calls: usize, max_writes: usize,
 ) -> R<ReferenceRun> {
-    if program.imports().iter().any(|i| i.alias != "refs" || !matches!(
+    if program.imports().iter().any(|i| i.alias != "refs" || !(matches!(
         (i.name.as_str(), i.parameters.as_slice(), i.returns),
         ("input", [Ty::Int], Ty::Ref)
             | ("named", [Ty::Bytes], Ty::Ref)
             | ("get", [Ty::Ref, Ty::Ref | Ty::Bytes], Ty::Ref)
             | ("set", [Ty::Ref, Ty::Ref | Ty::Bytes, Ty::Ref], Ty::Bool)
+    ) || (create.is_some() && i.name == "create" && i.returns == Ty::Ref
+        && !i.parameters.is_empty() && i.parameters.len() <= 32
+        && i.parameters.len() % 2 == 0
+        && i.parameters.chunks_exact(2).all(|p|matches!(p[0],Ty::Bytes|Ty::Ref)&&p[1]==Ty::Ref))
     )) {
         return Err("point operation requires direct typed reference imports".into());
     }
     run_typed_collection_with_values(program, store, revision, vocabulary, extra_handles, scopes,
-        None, 0, max_edges, max_calls, max_writes, None, None, None, true)
+        create, create_limit, max_edges, max_calls, max_writes, None, None, None, true)
 }
 
 pub(crate) fn run_typed_collection_with_values(
@@ -541,11 +563,18 @@ pub(crate) fn run_typed_collection_with_values(
         return Err("stale revision or collection budget".into());
     }
     if create.is_some()!=(create_limit>0)||create_limit>MAX_HANDLES||create_limit>1&&create_limit>max_calls||create.is_some_and(|g|!scopes.iter().any(|s|s.root==g.root&&s.class==g.class)){return Err("invalid collection creation grant or budget".into());}
-    if point && (create.is_some() || binding.is_some() || session.is_some() || authority.is_some()) {
-        return Err("point operation cannot create or reuse full-scope authority".into());
+    if point && (binding.is_some() || session.is_some() || authority.is_some()) {
+        return Err("point operation cannot reuse full-scope authority".into());
     }
     if binding.is_some()&&(session.is_some()||authority.is_some()){
         return Err("value binding cannot reuse existing session authority".into());
+    }
+    // Optional exact joins over the graph's existing edges. The Store
+    // maintains them across commits; oversized indexes remain unavailable.
+    // Never broaden scope or skip the original structural/type checks.
+    if binding.is_none() {
+        store.prepare_incoming_tag(MARKER_STATEMENT,MAX_TAG_INDEX_LINKS);
+        store.prepare_incoming_tag(ROLE_SUBJECT,MAX_TAG_INDEX_LINKS);
     }
     let values=binding.map(|b|PreparedValues::prepare(store,b,vocabulary.instance_of)).transpose()?;
     if values.as_ref().is_some_and(|v| v.quota()>0&&create.is_none()) {
@@ -956,7 +985,8 @@ fn run_typed_creation_impl(
         remaining: max_edges,
         cache,
         semantic_cache,
-        semantic_incoming:BTreeMap::new(),    };
+        semantic_incoming:BTreeMap::new(),
+    };
     validate_vocabulary(&mut reader, vocabulary)?;
     let mut types = BTreeMap::new();
     for &node in handles {

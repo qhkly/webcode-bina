@@ -12,9 +12,8 @@ fn plain_local(app: &App) -> bool {
     app.interface.is_none()
         && app.interface_versions.is_empty()
         && app.interface_command.is_none()
-        && app.value_domains.is_empty()
-        && app.value_uses.is_empty()
         && app.artifacts.is_empty()
+        && app.value_uses.values().all(|usage|usage.mode==ValueUseMode::Exact)
 }
 
 fn output_compatible(old: &Output, new: &Output) -> bool {
@@ -32,6 +31,15 @@ fn output_compatible(old: &Output, new: &Output) -> bool {
 fn plan(old: &App, new: &App, shared_defaults:bool) -> R<Vec<Addition>> {
     if !plain_local(old) || !plain_local(new) {
         return Err("additive evolution supports plain local apps".into());
+    }
+    // Persisted dynamic identities are part of the same graph. Only the
+    // ordinary schema may evolve here; their layouts and existing operation
+    // bindings stay byte-for-byte equivalent in meaning.
+    if old.value_domains!=new.value_domains {
+        return Err("existing value domains must remain unchanged".into());
+    }
+    if old.operations.keys().any(|name|old.value_uses.get(name)!=new.value_uses.get(name)){
+        return Err("existing operation value binding changed".into());
     }
     let mut additions = Vec::new();
     for (class, fields) in &old.classes {

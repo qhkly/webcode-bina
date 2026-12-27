@@ -1403,3 +1403,56 @@ fn current_declaration_dispatch_is_exact_and_never_probes_business_operations(){
     f.expect(&["app-current","store","borrow","old.bapp","new.bapp","--","projector","bob"],r#"{"result":"borrowed"}"#);
     f.expect(&["app-current","store","held","new.bapp","old.bapp","--","projector","bob"],r#"{"held":1}"#);
 }
+
+#[test]
+fn exact_dynamic_identity_apps_evolve_with_existing_graph_and_constructor(){
+    let f=Fixture::new();
+    let fixtures=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/dynamic-ticket-evolution");
+    for name in ["v1.bapp","v2.bapp","register.bina","status.bina","get-priority.bina"]{
+        fs::copy(fixtures.join(name),f.0.join(name)).unwrap();
+    }
+    let old="text:5449434b45542d39373432";
+    let other="text:7469636b65742d39373432";
+    let fresh="text:5449434b45542d31313131";
+    f.expect(&["app","v1.bapp","text-store","init"],r#"{"result":"initialized"}"#);
+    for value in [old,other]{
+        f.expect(&["app","v1.bapp","text-store","register",value],r#"{"result":"registered"}"#);
+        f.expect(&["app","v1.bapp","text-store","register",value],r#"{"result":"exists"}"#);
+    }
+    let snapshot=||{
+        let s=Store::open(f.0.join("text-store")).unwrap();
+        let ids=|name|s.symbols().resolve(name).unwrap();
+        (s.graph().outgoing(ids("tickets")), s.graph().outgoing(ids("bval-members-printed-ids")))
+    };
+    let prior=snapshot();
+    assert_eq!(prior.0.len(),2);
+    assert_eq!(prior.1.len(),2);
+    let wal=f.0.join("text-store/wal/current.log");
+    let initial=fs::read(&wal).unwrap();
+    let next=fs::read_to_string(f.0.join("v2.bapp")).unwrap();
+    for (bad,reason) in [
+        (next.replace("printed-ids","another-domain"),"existing value domains must remain unchanged"),
+        (next.replace("value-use register printed-ids 1","value-use register printed-ids 2"),"existing operation value binding changed"),
+    ] {
+        fs::write(f.0.join("invalid.bapp"),bad).unwrap();
+        let r=f.run(&["app-evolve","v1.bapp","invalid.bapp","text-store","--shared-defaults"]);
+        assert!(!r.status.success());
+        assert!(String::from_utf8_lossy(&r.stderr).contains(reason),"{}",String::from_utf8_lossy(&r.stderr));
+        assert_eq!(fs::read(&wal).unwrap(),initial);
+    }
+    f.expect(&["app-evolve","v1.bapp","v2.bapp","text-store","--shared-defaults"],r#"{"result":"evolved"}"#);
+    assert_eq!(snapshot(),prior);
+    for value in [old,other]{
+        f.expect(&["app","v2.bapp","text-store","register",value],r#"{"result":"exists"}"#);
+        f.expect(&["app","v2.bapp","text-store","status",value],r#"{"result":"pending"}"#);
+        f.expect(&["app","v2.bapp","text-store","get-priority",value],r#"{"result":"normal"}"#);
+    }
+    f.expect(&["app","v2.bapp","text-store","register",fresh],r#"{"result":"registered"}"#);
+    f.expect(&["app","v2.bapp","text-store","get-priority",fresh],r#"{"result":"normal"}"#);
+    f.expect(&["app-evolve","v1.bapp","v2.bapp","text-store","--shared-defaults"],r#"{"result":"already-evolved"}"#);
+    let after=snapshot();
+    assert_eq!(after.0.len(),3);
+    assert_eq!(after.1.len(),3);
+    assert!(prior.0.iter().all(|n|after.0.contains(n)));
+    assert!(prior.1.iter().all(|n|after.1.contains(n)));
+}

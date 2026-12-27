@@ -1359,7 +1359,7 @@ fn run_typed_creation_impl(
             if targets.is_empty()&&!dynamic {
                 return Err("constructor has no valid visible value".into());
             }
-            if reader.policy.is_none()&&values.is_none(){
+            if reader.policy.is_none()&&!dynamic{
                 if let Some(default)=reader.declared_default(vocabulary,field,ty)?{
                     if targets.contains(&default){defaults.insert(field,default);}
                 }

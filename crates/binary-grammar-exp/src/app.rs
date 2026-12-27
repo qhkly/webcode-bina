@@ -70,13 +70,13 @@ struct ArtifactBinding{
 }
 #[derive(Clone)]
 struct ArtifactIdentity{receipt_anchor:NodeId,key:String,dependency_hash:Vec<u8>}
-#[derive(Debug)]
+#[derive(Debug,PartialEq,Eq)]
 struct ValueDomainDecl{kind:String,scope:String,encoding:ValueEncoding}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum ValueUseMode{Exact,Slice,Read,Sequence,Query}
-#[derive(Debug)]
+#[derive(Debug,PartialEq,Eq)]
 struct SequenceDecl{ordered_fields:Vec<String>,extent_field:String,extents:Vec<String>}
-#[derive(Debug)]
+#[derive(Debug,PartialEq,Eq)]
 struct ValueUseDecl{domain:String,quota:usize,fields:BTreeSet<String>,mode:ValueUseMode,sequence:Option<SequenceDecl>}
 fn value_members(root:&str)->String{format!("bval-members-{root}")}
 #[derive(Debug)]

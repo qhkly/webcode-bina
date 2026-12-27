@@ -1,0 +1,13 @@
+bapp 1
+class PrintedId
+class Scope
+class RepairState
+class Ticket printed-id:PrintedId status:RepairState
+objects Scope ticket-scope
+objects RepairState pending assigned
+collection tickets Ticket
+text-domain printed-ids PrintedId ticket-scope
+op register register.bina PrintedId pending tickets:r tickets 0 result=1:registered,2:exists
+value-use register printed-ids 1 printed-id
+op status status.bina PrintedId pending,assigned tickets:r - 0 result=0:missing,1:pending,2:assigned
+value-use status printed-ids 0 -

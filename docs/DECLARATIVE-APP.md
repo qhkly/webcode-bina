@@ -237,6 +237,14 @@ tests: 49 passed (one explicit child-process helper ignored); storage tests:
 15 passed. No failures. This is not full cross-platform validation or a release.
 See [the three-version comparison](RELATION-EVOLUTION-COMPARISON.md).
 
+### Additive evolution with exact dynamic identities
+
+Existing key/text-domain layouts and existing operations' value bindings
+must remain unchanged. Exact-value uses may coexist with an additive ordinary
+field upgrade. Static shared defaults also apply to constructors that bind
+dynamic identities; dynamic identity fields themselves remain explicit.
+Slice/sequence/readback-specific value-use modes are not covered.
+
 ### Dispatch against the persisted declaration
 
 `bina app-current STORE OPERATION OLD.bapp NEW.bapp -- INPUTS...` accepts

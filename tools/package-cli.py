@@ -29,6 +29,8 @@ DOCS = {
     "README.md": "README.md",
     "README.zh-CN.md": "README.zh-CN.md",
     "LICENSE": "LICENSE",
+    "THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt",
+    "docs/RUST-STANDARD-LIBRARY-COPYRIGHT.html": "RUST-STANDARD-LIBRARY-COPYRIGHT.html",
     "docs/PORTABLE-PACKAGE.md": "INSTALL.md",
     "examples/binary-programming/variables.bina": "examples/variables.bina",
 }

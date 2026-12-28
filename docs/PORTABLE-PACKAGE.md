@@ -55,8 +55,16 @@ python3 tools/package-cli.py --target aarch64-apple-darwin \
 Use the SHA of the commit actually used to compile those binaries. The
 archive name and BUILD-INFO distinguish local-smoke from release-optimized
 CI candidates; no binaries are built by the packager. It only includes
-the explicit binaries, README files, LICENSE, this install note, a sample
+the explicit binaries, README files, LICENSE, third-party notices, the Rust
+standard library copyright report, this install note, a sample
 and build info. It checks binary format/architecture, exact archive
 readback, and check/run from the unpacked tree without Rust on PATH.
 Linux/macOS archives are tar.gz; Windows archives are zip. A formal
 version/tag and any OS-specific installer or signing are separate decisions.
+
+Keep the included LICENSE, THIRD-PARTY-NOTICES.txt and
+RUST-STANDARD-LIBRARY-COPYRIGHT.html with redistributed copies. The project
+license remains MITNC-1.0, with its stated exclusions; these third-party notices
+identify separate upstream licenses and do not alter the project license or
+provide additional commercial-use authorization. The alpha.2 standard-library
+notice corresponds to Rust 1.101.0.

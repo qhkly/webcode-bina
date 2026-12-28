@@ -11,6 +11,20 @@ spec.loader.exec_module(packager)
 
 
 class PortablePackageTests(unittest.TestCase):
+    def test_third_party_notice_members_cover_lockfile(self):
+        import tomllib
+        self.assertEqual(packager.DOCS["THIRD-PARTY-NOTICES.txt"], "THIRD-PARTY-NOTICES.txt")
+        self.assertEqual(packager.DOCS["docs/RUST-STANDARD-LIBRARY-COPYRIGHT.html"],
+                         "RUST-STANDARD-LIBRARY-COPYRIGHT.html")
+        notice = (packager.ROOT / "THIRD-PARTY-NOTICES.txt").read_text()
+        lock = tomllib.loads((packager.ROOT / "Cargo.lock").read_text())
+        for crate in lock["package"]:
+            if "source" in crate:
+                self.assertIn(f'=== {crate["name"]} {crate["version"]} ===', notice)
+                self.assertIn(f'Archive SHA256: {crate["checksum"]}', notice)
+        rust = (packager.ROOT / "docs/RUST-STANDARD-LIBRARY-COPYRIGHT.html").read_text()
+        self.assertIn("Copyright notices for The Rust Standard Library", rust)
+
     def test_target_headers(self):
         elf, macho, pe = bytearray(128), bytearray(128), bytearray(128)
         elf[:6] = b"\x7fELF\x02\x01"

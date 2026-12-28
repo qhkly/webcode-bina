@@ -96,3 +96,6 @@ Bina 希望为 AI 时代的软件建立新的基础：以稳定的节点身份�
 ## 许可证
 
 此版本采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)，源码可见，但不是标准 MIT 许可证。该许可证不向 Anthropic, PBC 或其中定义的其他排除对象授予使用权。此前版本已经按 MIT 授予的许可不受此次变更影响。 [为什么我们保留这一许可证](docs/LICENSE-RATIONALE.md#中文)。
+
+便携 SDK 随包提供 THIRD-PARTY-NOTICES.txt 与 Rust 标准库版权清单。第三方
+许可声明不改变 Bina 项目 LICENSE 的适用范围，也不构成额外商业使用授权。

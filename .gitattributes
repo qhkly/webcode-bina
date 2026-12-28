@@ -2,3 +2,7 @@
 *.bina text eol=lf
 *.plan text eol=lf
 *.s text eol=lf
+
+# Preserve upstream license/notice bytes exactly in every SDK archive.
+/THIRD-PARTY-NOTICES.txt -text
+/docs/RUST-STANDARD-LIBRARY-COPYRIGHT.html -text

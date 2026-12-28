@@ -1,7 +1,7 @@
 {
   "profile": "bina-agent-core",
   "profile_version": 1,
-  "language_version": "0.1.0-alpha.1",
+  "language_version": "0.1.0-alpha.2",
   "status": "experimental; checked subset, not full grammar or stable ABI",
   "license": "LicenseRef-MITNC-1.0",
   "entry": {

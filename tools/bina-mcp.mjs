@@ -114,7 +114,7 @@ for await (const line of createInterface({input:process.stdin,crlfDelay:Infinity
   try {
     if(msg.method==='initialize'){
       const requested=msg.params?.protocolVersion;
-      reply(msg.id,{protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(requested)?requested:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'webcode-bina',version:'0.1.0-alpha.1'}});
+      reply(msg.id,{protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(requested)?requested:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'webcode-bina',version:'0.1.0-alpha.2'}});
     } else if(msg.method==='ping') reply(msg.id,{});
     else if(!initialized) error(msg.id,-32002,'server not initialized');
     else if(msg.method==='tools/list') reply(msg.id,{tools});

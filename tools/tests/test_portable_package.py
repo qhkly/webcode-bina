@@ -11,6 +11,27 @@ spec.loader.exec_module(packager)
 
 
 class PortablePackageTests(unittest.TestCase):
+    def test_third_party_notice_members_cover_lockfile(self):
+        import tomllib
+        self.assertEqual(packager.DOCS["THIRD-PARTY-NOTICES.txt"], "THIRD-PARTY-NOTICES.txt")
+        self.assertEqual(packager.DOCS["docs/RUST-STANDARD-LIBRARY-COPYRIGHT.html"],
+                         "RUST-STANDARD-LIBRARY-COPYRIGHT.html")
+        notice_bytes = (packager.ROOT / "THIRD-PARTY-NOTICES.txt").read_bytes()
+        notice = notice_bytes.decode("utf-8")
+        lock = tomllib.loads((packager.ROOT / "Cargo.lock").read_text(encoding="utf-8"))
+        for crate in lock["package"]:
+            if "source" in crate:
+                self.assertIn(f'=== {crate["name"]} {crate["version"]} ===', notice)
+                self.assertIn(f'Archive SHA256: {crate["checksum"]}', notice)
+        rust_bytes = (packager.ROOT / "docs/RUST-STANDARD-LIBRARY-COPYRIGHT.html").read_bytes()
+        rust = rust_bytes.decode("utf-8")
+        self.assertIn("Copyright notices for The Rust Standard Library", rust)
+        # Release notice originals must survive checkout on every OS, including CRLF defaults.
+        self.assertEqual(packager.sha(notice_bytes),
+                         "b2bb72ad5d26a6b6eabefa95349b9335f9f021c39fc9640c84e3953ec6de0e41")
+        self.assertEqual(packager.sha(rust_bytes),
+                         "6ff267b906703be75054cd9148037ad347f3afa78f189108e60bd9933a0e3766")
+
     def test_target_headers(self):
         elf, macho, pe = bytearray(128), bytearray(128), bytearray(128)
         elf[:6] = b"\x7fELF\x02\x01"
